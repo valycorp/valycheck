@@ -1,0 +1,282 @@
+//! The monitor repository.
+
+use sqlx::{Row, sqlite::SqliteRow};
+use valycheck_core::{Interval, Labels, Monitor, MonitorId, Source};
+
+use crate::{
+    Error, Result, Store,
+    codec::{source_from_db, source_to_db},
+};
+
+/// A monitor's columns, encoded.
+struct Encoded {
+    interval: String,
+    labels: String,
+    check: String,
+}
+
+impl Encoded {
+    fn new(monitor: &Monitor) -> Result<Self> {
+        let json = |what, value: Result<String, serde_json::Error>| {
+            value.map_err(|e| Error::encode(what, e))
+        };
+        Ok(Self {
+            interval: monitor.interval.to_string(),
+            labels: json("labels", serde_json::to_string(&monitor.labels))?,
+            check: json("check", serde_json::to_string(&monitor.check))?,
+        })
+    }
+}
+
+fn decode(row: &SqliteRow) -> Result<Monitor> {
+    let interval: String = row.try_get("interval")?;
+    let retries: i64 = row.try_get("retries")?;
+    let labels: String = row.try_get("labels")?;
+    let source: String = row.try_get("source")?;
+    let check: String = row.try_get("check_json")?;
+    Ok(Monitor {
+        id: MonitorId::new(row.try_get::<String, _>("id")?),
+        name: row.try_get("name")?,
+        interval: interval.parse::<Interval>().map_err(|e| Error::corrupt("interval", e))?,
+        retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
+        labels: serde_json::from_str::<Labels>(&labels).map_err(|e| Error::corrupt("labels", e))?,
+        source: source_from_db(&source)?,
+        check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
+    })
+}
+
+/// Whether `e` is a unique-constraint violation.
+fn is_unique_violation(e: &sqlx::Error) -> bool {
+    e.as_database_error().is_some_and(sqlx::error::DatabaseError::is_unique_violation)
+}
+
+impl Store {
+    /// Adds `monitor`.
+    ///
+    /// # Errors
+    ///
+    /// When a monitor with the same id or name exists, or the query fails.
+    pub async fn insert_monitor(&self, monitor: &Monitor) -> Result<()> {
+        let enc = Encoded::new(monitor)?;
+        sqlx::query(
+            "INSERT INTO monitors (id, name, interval, retries, labels, source, check_json) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(monitor.id.as_str())
+        .bind(&monitor.name)
+        .bind(enc.interval)
+        .bind(i64::from(monitor.retries))
+        .bind(enc.labels)
+        .bind(source_to_db(monitor.source))
+        .bind(enc.check)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Replaces the stored monitor that has `monitor.id`; false when there
+    /// is none.
+    ///
+    /// # Errors
+    ///
+    /// When another monitor has the new name, or the query fails.
+    pub async fn update_monitor(&self, monitor: &Monitor) -> Result<bool> {
+        let enc = Encoded::new(monitor)?;
+        let done = sqlx::query(
+            "UPDATE monitors SET name = ?, interval = ?, retries = ?, labels = ?, source = ?, \
+             check_json = ? WHERE id = ?",
+        )
+        .bind(&monitor.name)
+        .bind(enc.interval)
+        .bind(i64::from(monitor.retries))
+        .bind(enc.labels)
+        .bind(source_to_db(monitor.source))
+        .bind(enc.check)
+        .bind(monitor.id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Adds or updates a monitor declared in the config file, matched by
+    /// name, which is its id. Upserting an unchanged monitor changes
+    /// nothing, and an update keeps the monitor's beats and state.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFromFile`] when `monitor` is not file-sourced or its id
+    /// is not its name, [`Error::NameTaken`] when a UI monitor has the name,
+    /// or when the query fails.
+    pub async fn upsert_file_monitor(&self, monitor: &Monitor) -> Result<()> {
+        if monitor.source != Source::File || monitor.id.as_str() != monitor.name {
+            return Err(Error::NotFromFile(monitor.id.clone()));
+        }
+        let enc = Encoded::new(monitor)?;
+        let done = sqlx::query(
+            "INSERT INTO monitors (id, name, interval, retries, labels, source, check_json) \
+             VALUES (?, ?, ?, ?, ?, 'file', ?) \
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, interval = excluded.interval, \
+             retries = excluded.retries, labels = excluded.labels, check_json = excluded.check_json \
+             WHERE monitors.source = 'file'",
+        )
+        .bind(monitor.id.as_str())
+        .bind(&monitor.name)
+        .bind(enc.interval)
+        .bind(i64::from(monitor.retries))
+        .bind(enc.labels)
+        .bind(enc.check)
+        .execute(&self.pool)
+        .await;
+        match done {
+            Ok(done) if done.rows_affected() > 0 => Ok(()),
+            Ok(_) => Err(Error::NameTaken(monitor.name.clone())),
+            Err(e) if is_unique_violation(&e) => Err(Error::NameTaken(monitor.name.clone())),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The monitor with `id`, if any.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or the stored monitor no longer decodes.
+    pub async fn monitor(&self, id: &MonitorId) -> Result<Option<Monitor>> {
+        sqlx::query("SELECT id, name, interval, retries, labels, source, check_json FROM monitors WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(decode)
+            .transpose()
+    }
+
+    /// Every monitor, by name.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored monitor no longer decodes.
+    pub async fn monitors(&self) -> Result<Vec<Monitor>> {
+        sqlx::query("SELECT id, name, interval, retries, labels, source, check_json FROM monitors ORDER BY name")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(decode)
+            .collect()
+    }
+
+    /// Deletes the monitor with `id` together with its beats, state and
+    /// rollups; false when there was none.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub async fn delete_monitor(&self, id: &MonitorId) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM monitors WHERE id = ?")
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::BTreeMap;
+
+    use valycheck_core::{Check, HttpCheck, Method, TcpCheck, TlsPolicy};
+
+    use super::*;
+    use crate::test_support::fresh;
+
+    /// A file-sourced TCP monitor named `name`.
+    pub fn tcp(name: &str) -> Monitor {
+        Monitor {
+            id: MonitorId::new(name),
+            name: name.to_owned(),
+            interval: "30s".parse().unwrap(),
+            retries: 2,
+            labels: Labels::from([("env".to_owned(), "prod".to_owned())]),
+            source: Source::File,
+            check: Check::Tcp(TcpCheck { host: "db.internal".to_owned(), port: 5432 }),
+        }
+    }
+
+    fn http_ui(id: &str, name: &str) -> Monitor {
+        Monitor {
+            id: MonitorId::new(id),
+            name: name.to_owned(),
+            interval: "1h 30m".parse().unwrap(),
+            retries: 0,
+            labels: Labels::new(),
+            source: Source::Ui,
+            check: Check::Http(HttpCheck {
+                url: "https://example.com".to_owned(),
+                method: Method::Head,
+                headers: BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]),
+                timeout: "5s".parse().unwrap(),
+                tls: TlsPolicy::Insecure,
+                assertions: vec![],
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn crud_round_trips_monitors() {
+        let (store, _dir) = fresh().await;
+        let (a, mut b) = (tcp("a"), http_ui("ui-1", "b"));
+        store.insert_monitor(&b).await.unwrap();
+        store.insert_monitor(&a).await.unwrap();
+        assert_eq!(store.monitor(&a.id).await.unwrap(), Some(a.clone()));
+        assert_eq!(store.monitors().await.unwrap(), [a.clone(), b.clone()]);
+
+        b.name = "c".to_owned();
+        b.retries = 5;
+        assert!(store.update_monitor(&b).await.unwrap());
+        assert_eq!(store.monitor(&b.id).await.unwrap(), Some(b.clone()));
+        assert!(!store.update_monitor(&http_ui("missing", "m")).await.unwrap());
+
+        assert!(store.delete_monitor(&a.id).await.unwrap());
+        assert!(!store.delete_monitor(&a.id).await.unwrap());
+        assert_eq!(store.monitor(&a.id).await.unwrap(), None);
+        assert_eq!(store.monitors().await.unwrap(), [b]);
+    }
+
+    #[tokio::test]
+    async fn names_are_unique() {
+        let (store, _dir) = fresh().await;
+        store.insert_monitor(&tcp("a")).await.unwrap();
+        let err = store.insert_monitor(&http_ui("ui-1", "a")).await.unwrap_err();
+        assert!(matches!(err, Error::Db(e) if is_unique_violation(&e)));
+    }
+
+    #[tokio::test]
+    async fn file_monitors_upsert_idempotently_by_name() {
+        let (store, _dir) = fresh().await;
+        let mut api = tcp("api");
+        store.upsert_file_monitor(&api).await.unwrap();
+        store.upsert_file_monitor(&api).await.unwrap();
+        assert_eq!(store.monitors().await.unwrap(), [api.clone()]);
+
+        api.retries = 7;
+        api.labels.insert("team".to_owned(), "core".to_owned());
+        store.upsert_file_monitor(&api).await.unwrap();
+        assert_eq!(store.monitors().await.unwrap(), [api]);
+    }
+
+    #[tokio::test]
+    async fn file_upsert_rejects_ui_monitors_and_their_names() {
+        let (store, _dir) = fresh().await;
+        store.insert_monitor(&http_ui("ui-1", "web")).await.unwrap();
+        let err = store.upsert_file_monitor(&tcp("web")).await.unwrap_err();
+        assert!(matches!(err, Error::NameTaken(name) if name == "web"));
+
+        let ui = http_ui("same", "same");
+        store.insert_monitor(&ui).await.unwrap();
+        let err = store.upsert_file_monitor(&tcp("same")).await.unwrap_err();
+        assert!(matches!(err, Error::NameTaken(_)));
+        assert_eq!(store.monitor(&ui.id).await.unwrap(), Some(ui.clone()));
+
+        let err = store.upsert_file_monitor(&ui).await.unwrap_err();
+        assert!(matches!(err, Error::NotFromFile(_)));
+    }
+}

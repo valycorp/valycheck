@@ -1,0 +1,113 @@
+//! Conversions between domain values and their column representations.
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+use valycheck_core::{Health, Source};
+
+use crate::{Error, Result};
+
+/// A health as its `health` and `attempt` columns.
+pub fn health_to_db(health: Health) -> (&'static str, i64) {
+    match health {
+        Health::Up => ("up", 0),
+        Health::Down => ("down", 0),
+        Health::Pending { attempt } => ("pending", i64::from(attempt)),
+        Health::Maintenance => ("maintenance", 0),
+        Health::Paused => ("paused", 0),
+    }
+}
+
+/// A health from its `health` and `attempt` columns.
+pub fn health_from_db(health: &str, attempt: i64) -> Result<Health> {
+    match (health, attempt) {
+        ("up", 0) => Ok(Health::Up),
+        ("down", 0) => Ok(Health::Down),
+        ("maintenance", 0) => Ok(Health::Maintenance),
+        ("paused", 0) => Ok(Health::Paused),
+        ("pending", n) if n > 0 => u8::try_from(n)
+            .map(|attempt| Health::Pending { attempt })
+            .map_err(|e| Error::corrupt("attempt", e)),
+        _ => Err(Error::corrupt(
+            "health",
+            format!("unknown health `{health}` with attempt {attempt}"),
+        )),
+    }
+}
+
+/// A source as its column text.
+pub const fn source_to_db(source: Source) -> &'static str {
+    match source {
+        Source::File => "file",
+        Source::Ui => "ui",
+    }
+}
+
+/// A source from its column text.
+pub fn source_from_db(source: &str) -> Result<Source> {
+    match source {
+        "file" => Ok(Source::File),
+        "ui" => Ok(Source::Ui),
+        other => Err(Error::corrupt("source", format!("unknown source `{other}`"))),
+    }
+}
+
+/// A timestamp as microseconds since the Unix epoch.
+///
+/// Sub-microsecond precision is dropped.
+pub fn time_to_db(at: Timestamp) -> i64 {
+    at.as_microsecond()
+}
+
+/// A timestamp from microseconds since the Unix epoch.
+pub fn time_from_db(column: &'static str, micros: i64) -> Result<Timestamp> {
+    Timestamp::from_microsecond(micros).map_err(|e| Error::corrupt(column, e))
+}
+
+/// A duration as whole microseconds; sub-microsecond precision is dropped.
+pub fn duration_to_db(duration: Duration) -> Result<i64> {
+    i64::try_from(duration.as_micros())
+        .map_err(|_| Error::encode("duration", format!("{duration:?} is too long to store")))
+}
+
+/// A duration from whole microseconds.
+pub fn duration_from_db(column: &'static str, micros: i64) -> Result<Duration> {
+    u64::try_from(micros).map(Duration::from_micros).map_err(|e| Error::corrupt(column, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_health_round_trips() {
+        for health in [
+            Health::Up,
+            Health::Down,
+            Health::Pending { attempt: 1 },
+            Health::Pending { attempt: u8::MAX },
+            Health::Maintenance,
+            Health::Paused,
+        ] {
+            let (name, attempt) = health_to_db(health);
+            assert_eq!(health_from_db(name, attempt).unwrap(), health);
+        }
+    }
+
+    #[test]
+    fn inconsistent_health_is_corrupt() {
+        for (name, attempt) in [("pending", 0), ("pending", 256), ("up", 1), ("sideways", 0)] {
+            assert!(matches!(health_from_db(name, attempt), Err(Error::Corrupt { .. })));
+        }
+    }
+
+    #[test]
+    fn durations_and_times_round_trip_at_microsecond_precision() {
+        let d = Duration::from_micros(1_234_567);
+        assert_eq!(duration_from_db("d", duration_to_db(d).unwrap()).unwrap(), d);
+        assert!(duration_to_db(Duration::MAX).is_err());
+        assert!(duration_from_db("d", -1).is_err());
+        let at = Timestamp::from_microsecond(1_764_000_000_123_456).unwrap();
+        assert_eq!(time_from_db("at", time_to_db(at)).unwrap(), at);
+    }
+}

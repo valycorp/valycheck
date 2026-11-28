@@ -200,6 +200,11 @@ own random token.
   parsed with jiff's friendly format (`"30s"`, `"500ms"`, `"1h30m"`), since jiff is core's time crate
   anyway (`Beat` timestamps). `BodyContains { text, negate }` became two assertions, `body_contains` and
   `body_not_contains`, so the plan's `{ body_contains = "ok" }` stays a one-liner. A file monitor's id is its name.
+- 2026-11-28: the store uses runtime-checked `sqlx::query` throughout, not the `query!` macros, so builds and CI
+  need no `DATABASE_URL` and no committed `.sqlx` data; repository tests against a migrated temp database
+  check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
+  JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
+  `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
 
 ## Handoff: next session
 
