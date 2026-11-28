@@ -1,0 +1,72 @@
+name: CI
+
+# CI runs the two gates a developer runs before pushing, `ops verify` and `ops qa`,
+# as .ops.toml defines them, with the tools mise.toml pins. A check is added there,
+# never here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # .cargo/config.toml sets sccache as the rustc-wrapper. A hosted runner starts on a
+  # fresh disk, so sccache's local cache would hold nothing; target/ is cached with
+  # Swatinem/rust-cache instead and the wrapper is switched off.
+  RUSTC_WRAPPER: ""
+
+# Each job: check out, install mise.toml's tools (jdx/mise-action caches them and
+# trusts the checkout's config), install ops (not pinned in mise.toml), cache target/
+# after mise so the key sees the pinned toolchain, then run one gate.
+#
+# jdx/mise-action's `version` pins mise itself and setup-ops's `version` pins ops;
+# Dependabot moves neither, so bump them by hand.
+jobs:
+  verify:
+    name: ops verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          version: 2026.11.10
+      - name: Install ops
+        uses: rsvalerio/forge/actions/setup-ops@e63b91a8c5f245be0885f453d1d77722151ef182 # v1
+        with:
+          version: 0.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: verify
+      - run: ops verify
+
+  qa:
+    name: ops qa
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          version: 2026.11.10
+      - name: Install ops
+        uses: rsvalerio/forge/actions/setup-ops@e63b91a8c5f245be0885f453d1d77722151ef182 # v1
+        with:
+          version: 0.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: qa
+      - run: ops qa
