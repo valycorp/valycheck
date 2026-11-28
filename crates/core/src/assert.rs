@@ -1,0 +1,314 @@
+//! Evaluating [`Assertion`]s against what an HTTP check received.
+
+use std::{cmp::Ordering, fmt, time::Duration};
+
+use jiff::{SignedDuration, Timestamp};
+use serde_json::Value;
+
+use crate::{Assertion, Cmp};
+
+/// What an HTTP check saw, as much of it as assertions look at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    /// The status code.
+    pub status: u16,
+    /// The body, as received.
+    pub body: Vec<u8>,
+    /// How long the response took to arrive.
+    pub elapsed: Duration,
+    /// When the server's TLS certificate expires; `None` over plain HTTP.
+    pub cert_expires_at: Option<Timestamp>,
+}
+
+/// The first assertion a response failed, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssertionFailure<'a> {
+    /// The assertion that failed.
+    pub assertion: &'a Assertion,
+    /// Why, for the beat message: `"status 503 not in 2xx"`.
+    pub reason: String,
+}
+
+impl fmt::Display for AssertionFailure<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+/// The first of `assertions`, in order, that `response` fails, or `None`
+/// when it meets them all. `now` is the time certificate expiry is measured
+/// from.
+#[must_use]
+pub fn first_failure<'a>(
+    assertions: &'a [Assertion],
+    response: &HttpResponse,
+    now: Timestamp,
+) -> Option<AssertionFailure<'a>> {
+    assertions.iter().find_map(|assertion| {
+        assertion.evaluate(response, now).err().map(|reason| AssertionFailure { assertion, reason })
+    })
+}
+
+impl Assertion {
+    /// Whether `response` meets this assertion, measuring certificate expiry
+    /// from `now`; the error is the reason it does not.
+    ///
+    /// The reason strings are stable, since they become beat messages:
+    ///
+    /// - `status 503 not in 2xx`
+    /// - `body does not contain "ok"` and `body contains "error"`
+    /// - `body is not JSON`, `no JSON value at /status`,
+    ///   `/status is "down", expected == "ok"` and
+    ///   `/count is "x", which cannot be compared with < 3`
+    /// - `response took 812ms, over the 500ms limit`
+    /// - `no TLS certificate`, `certificate expired at 2026-01-01T00:00:00Z` and
+    ///   `certificate expires at 2026-01-05T00:00:00Z, less than 14 days away`
+    ///
+    /// JSON numbers compare by value, so `3` equals `3.0`; strings order
+    /// lexicographically; any other pair only compares for (in)equality.
+    ///
+    /// # Errors
+    ///
+    /// The reason, when the response does not meet the assertion.
+    pub fn evaluate(&self, response: &HttpResponse, now: Timestamp) -> Result<(), String> {
+        match self {
+            Self::Status(range) if range.contains(response.status) => Ok(()),
+            Self::Status(range) => Err(format!("status {} not in {range}", response.status)),
+            Self::BodyContains(text) if contains(&response.body, text) => Ok(()),
+            Self::BodyContains(text) => Err(format!("body does not contain {text:?}")),
+            Self::BodyNotContains(text) if contains(&response.body, text) => {
+                Err(format!("body contains {text:?}"))
+            }
+            Self::BodyNotContains(_) => Ok(()),
+            Self::JsonPointer { pointer, op, value } => {
+                json_pointer(&response.body, pointer, *op, value)
+            }
+            Self::ResponseTime { max } if response.elapsed <= max.as_duration() => Ok(()),
+            Self::ResponseTime { max } => Err(format!(
+                "response took {}ms, over the {max} limit",
+                response.elapsed.as_millis()
+            )),
+            Self::CertExpiresAfter { days } => cert_expires_after(response, *days, now),
+        }
+    }
+}
+
+/// Whether `body` contains the bytes of `text`; the body need not be UTF-8.
+fn contains(body: &[u8], text: &str) -> bool {
+    let needle = text.as_bytes();
+    needle.is_empty() || body.windows(needle.len()).any(|window| window == needle)
+}
+
+fn json_pointer(body: &[u8], pointer: &str, op: Cmp, expected: &Value) -> Result<(), String> {
+    let json: Value = serde_json::from_slice(body).map_err(|_| "body is not JSON".to_owned())?;
+    let actual = json.pointer(pointer).ok_or_else(|| format!("no JSON value at {pointer}"))?;
+    let symbol = symbol(op);
+    match holds(op, actual, expected) {
+        Some(true) => Ok(()),
+        Some(false) => Err(format!("{pointer} is {actual}, expected {symbol} {expected}")),
+        None => {
+            Err(format!("{pointer} is {actual}, which cannot be compared with {symbol} {expected}"))
+        }
+    }
+}
+
+/// Whether `actual op expected` holds; `None` when an ordering is asked of
+/// values that have none.
+fn holds(op: Cmp, actual: &Value, expected: &Value) -> Option<bool> {
+    let ordered = || ordering(actual, expected);
+    match op {
+        Cmp::Eq => Some(equal(actual, expected)),
+        Cmp::Ne => Some(!equal(actual, expected)),
+        Cmp::Lt => ordered().map(Ordering::is_lt),
+        Cmp::Le => ordered().map(Ordering::is_le),
+        Cmp::Gt => ordered().map(Ordering::is_gt),
+        Cmp::Ge => ordered().map(Ordering::is_ge),
+    }
+}
+
+fn equal(a: &Value, b: &Value) -> bool {
+    ordering(a, b).map_or_else(|| a == b, Ordering::is_eq)
+}
+
+/// Numbers order by value, strings lexicographically; nothing else orders.
+fn ordering(a: &Value, b: &Value) -> Option<Ordering> {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        _ => None,
+    }
+}
+
+const fn symbol(op: Cmp) -> &'static str {
+    match op {
+        Cmp::Eq => "==",
+        Cmp::Ne => "!=",
+        Cmp::Lt => "<",
+        Cmp::Le => "<=",
+        Cmp::Gt => ">",
+        Cmp::Ge => ">=",
+    }
+}
+
+fn cert_expires_after(response: &HttpResponse, days: u16, now: Timestamp) -> Result<(), String> {
+    let expires_at = response.cert_expires_at.ok_or_else(|| "no TLS certificate".to_owned())?;
+    let left = expires_at.duration_since(now);
+    if !left.is_positive() {
+        return Err(format!("certificate expired at {expires_at}"));
+    }
+    let wanted = SignedDuration::from_hours(i64::from(days).saturating_mul(24));
+    if left < wanted {
+        return Err(format!("certificate expires at {expires_at}, less than {days} days away"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn now() -> Timestamp {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    fn response(body: &str) -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            body: body.as_bytes().to_vec(),
+            elapsed: Duration::from_millis(120),
+            cert_expires_at: Some("2026-03-01T00:00:00Z".parse().unwrap()),
+        }
+    }
+
+    fn check(assertion: &Assertion, response: &HttpResponse) -> Result<(), String> {
+        assertion.evaluate(response, now())
+    }
+
+    fn pointer(pointer: &str, op: Cmp, value: Value) -> Assertion {
+        Assertion::JsonPointer { pointer: pointer.to_owned(), op, value }
+    }
+
+    #[test]
+    fn status() {
+        let assertion = Assertion::Status("2xx".parse().unwrap());
+        assert_eq!(check(&assertion, &response("")), Ok(()));
+        let unavailable = HttpResponse { status: 503, ..response("") };
+        assert_eq!(check(&assertion, &unavailable), Err("status 503 not in 2xx".to_owned()));
+        let exact = Assertion::Status("204".parse().unwrap());
+        assert_eq!(check(&exact, &response("")), Err("status 200 not in 204".to_owned()));
+    }
+
+    #[test]
+    fn body_contains() {
+        let assertion = Assertion::BodyContains("ok".to_owned());
+        assert_eq!(check(&assertion, &response("all ok here")), Ok(()));
+        assert_eq!(
+            check(&assertion, &response("nope")),
+            Err(r#"body does not contain "ok""#.to_owned())
+        );
+        assert_eq!(check(&Assertion::BodyContains(String::new()), &response("")), Ok(()));
+    }
+
+    #[test]
+    fn body_contains_works_on_bytes_that_are_not_utf8() {
+        let raw = HttpResponse { body: vec![0xff, b'o', b'k', 0xfe], ..response("") };
+        assert_eq!(check(&Assertion::BodyContains("ok".to_owned()), &raw), Ok(()));
+    }
+
+    #[test]
+    fn body_not_contains() {
+        let assertion = Assertion::BodyNotContains("error".to_owned());
+        assert_eq!(check(&assertion, &response("fine")), Ok(()));
+        assert_eq!(
+            check(&assertion, &response("an error occurred")),
+            Err(r#"body contains "error""#.to_owned())
+        );
+    }
+
+    #[test]
+    fn json_pointer_passes() {
+        let body = response(r#"{"status":"ok","count":3,"ratio":0.5,"tags":["a"]}"#);
+        let passing = [
+            pointer("/status", Cmp::Eq, json!("ok")),
+            pointer("/status", Cmp::Ne, json!("down")),
+            pointer("/count", Cmp::Eq, json!(3.0)),
+            pointer("/count", Cmp::Ge, json!(3)),
+            pointer("/count", Cmp::Gt, json!(2)),
+            pointer("/count", Cmp::Le, json!(3)),
+            pointer("/ratio", Cmp::Lt, json!(1)),
+            pointer("/tags", Cmp::Eq, json!(["a"])),
+            pointer("/tags/0", Cmp::Ge, json!("a")),
+        ];
+        for assertion in passing {
+            assert_eq!(check(&assertion, &body), Ok(()), "{assertion:?}");
+        }
+    }
+
+    #[test]
+    fn json_pointer_fails_with_stable_reasons() {
+        let body = response(r#"{"status":"down","count":2,"name":"x"}"#);
+        let cases = [
+            (pointer("/status", Cmp::Eq, json!("ok")), r#"/status is "down", expected == "ok""#),
+            (pointer("/count", Cmp::Ge, json!(3)), "/count is 2, expected >= 3"),
+            (pointer("/count", Cmp::Ne, json!(2.0)), "/count is 2, expected != 2.0"),
+            (pointer("/missing", Cmp::Eq, json!(1)), "no JSON value at /missing"),
+            (
+                pointer("/name", Cmp::Lt, json!(3)),
+                r#"/name is "x", which cannot be compared with < 3"#,
+            ),
+        ];
+        for (assertion, reason) in cases {
+            assert_eq!(check(&assertion, &body), Err(reason.to_owned()));
+        }
+        let not_json = pointer("/status", Cmp::Eq, json!("ok"));
+        assert_eq!(check(&not_json, &response("<html>")), Err("body is not JSON".to_owned()));
+    }
+
+    #[test]
+    fn response_time() {
+        let assertion = Assertion::ResponseTime { max: "500ms".parse().unwrap() };
+        assert_eq!(check(&assertion, &response("")), Ok(()));
+        let at_limit = HttpResponse { elapsed: Duration::from_millis(500), ..response("") };
+        assert_eq!(check(&assertion, &at_limit), Ok(()));
+        let slow = HttpResponse { elapsed: Duration::from_micros(812_400), ..response("") };
+        assert_eq!(
+            check(&assertion, &slow),
+            Err("response took 812ms, over the 500ms limit".to_owned())
+        );
+    }
+
+    #[test]
+    fn cert_expires_after() {
+        let assertion = Assertion::CertExpiresAfter { days: 14 };
+        let expiring =
+            |at: &str| HttpResponse { cert_expires_at: Some(at.parse().unwrap()), ..response("") };
+        assert_eq!(check(&assertion, &response("")), Ok(()));
+        assert_eq!(check(&assertion, &expiring("2026-01-15T00:00:00Z")), Ok(()));
+        assert_eq!(
+            check(&assertion, &expiring("2026-01-14T23:59:59Z")),
+            Err("certificate expires at 2026-01-14T23:59:59Z, less than 14 days away".to_owned())
+        );
+        assert_eq!(
+            check(&assertion, &expiring("2026-01-01T00:00:00Z")),
+            Err("certificate expired at 2026-01-01T00:00:00Z".to_owned())
+        );
+        let plain = HttpResponse { cert_expires_at: None, ..response("") };
+        assert_eq!(check(&assertion, &plain), Err("no TLS certificate".to_owned()));
+    }
+
+    #[test]
+    fn first_failure_is_the_first_in_order() {
+        let assertions = [
+            Assertion::Status("2xx".parse().unwrap()),
+            Assertion::BodyContains("ok".to_owned()),
+            Assertion::BodyNotContains("error".to_owned()),
+        ];
+        assert_eq!(first_failure(&assertions, &response("ok"), now()), None);
+        let failure = first_failure(&assertions, &response("error"), now()).unwrap();
+        assert_eq!(failure.assertion, &assertions[1]);
+        assert_eq!(failure.to_string(), r#"body does not contain "ok""#);
+        assert_eq!(first_failure(&[], &response(""), now()), None);
+    }
+}
