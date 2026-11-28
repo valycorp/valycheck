@@ -1,6 +1,6 @@
 # valycheck: plan
 
-Status: draft, 2026-11-28.
+Status: draft, 2026-11-28 (aligned with the backlog the same day).
 
 valycheck is a self-hosted uptime monitor in Rust. Uptime Kuma is its inspiration: a reference
 for which features are worth having. It is **not** a compatibility target, so there is no shared
@@ -48,7 +48,9 @@ outgrows server-rendered HTML, the axum handlers stay and the views change.
 ### Domain (`crates/core`, pure, no I/O)
 
 ```rust
-pub struct Monitor { id: MonitorId, name: String, interval: Interval, retries: u8, check: Check, notify: Vec<NotifierId> }
+pub struct Monitor { id: MonitorId, name: String, interval: Interval, retries: u8, labels: Labels, source: Source, check: Check }
+
+pub enum Source { File, Ui }   // File monitors are read-only in the UI
 
 pub enum Check {
     Http(HttpCheck),   // method, url, headers, timeout, tls policy, assertions
@@ -73,20 +75,22 @@ pub fn step(prev: Health, outcome: &Outcome, retries: u8) -> (Health, Option<Tra
 ```
 
 The `step` function holds all of the retry, pending and important-beat logic in one place.
-A `Transition` (e.g. Up→Down) is the only thing that triggers notifications.
+A `Transition` (e.g. Up→Down) is the only thing that triggers notifications. Monitors carry no
+list of notifiers: routes pick receivers by matching the monitor's labels (see Alerting).
 
 ### Crates
 
 | Crate | Holds | Depends on |
 |---|---|---|
 | `crates/core` | domain types, `step`, assertions, rollup maths (uptime %, avg/p95) | serde, jiff |
-| `crates/checks` | `async fn run(&Check) -> Outcome` per kind | reqwest (rustls), hickory-resolver, surge-ping, tokio |
+| `crates/checks` | `async fn run(&Check) -> Outcome` per kind (ping prefers unprivileged ICMP sockets, falls back to `CAP_NET_RAW`) | reqwest (rustls), hickory-resolver, surge-ping, tokio |
 | `crates/store` | sqlx SQLite, migrations, repositories, retention + rollups | sqlx |
 | `crates/notify` | Alertmanager-style alerting: routes (label matchers) → receivers (`enum Receiver { Email, Webhook, Alertmanager }`), grouping, repeat interval, minijinja templates | reqwest, lettre |
 | `crates/web` | axum routes, maud views, SSE, auth, status pages, `/metrics` | axum, maud, tower-sessions, argon2 |
 | `valycheck` (root) | binary: config, wiring, scheduler supervisor, graceful shutdown | clap, tracing, tokio-util |
 
-The scheduler lives in the binary crate until it needs to be reused.
+The scheduler lives in the binary crate until it needs to be reused. `crates/web` starts in phase 1 as
+a minimal axum server (push endpoint, `/healthz`, both `/metrics` endpoints), and phase 2 adds auth and views to it.
 
 ### Config
 
@@ -97,7 +101,8 @@ The scheduler lives in the binary crate until it needs to be reused.
 
 **Monitors-as-code is in the MVP.** `valycheck.toml` declares monitors, receivers and routes,
 deserialized straight into the core types with `deny_unknown_fields`, and validated once at
-startup (and on SIGHUP reload). Monitors from the file carry `source = File` and are read-only in
+startup (and on SIGHUP reload). Phase 1 parses `[[monitor]]` and reserves `[[receiver]]`/`[[route]]`
+so the example below loads, and phase 3 parses and validates those two. Monitors from the file carry `source = File` and are read-only in
 the UI. Monitors created in the UI are `source = Ui` and live only in SQLite. Example:
 
 ```toml
@@ -125,7 +130,8 @@ repeat = "4h"
   An edit in the UI sends `Command::Restart(id)` over an mpsc channel. Shared mutable state is
   limited to the store pool and a `broadcast` channel the SSE handlers subscribe to.
 - Beats stay raw for `VALYCHECK_RETENTION` (default 30d) and roll up minutely → hourly → daily, the
-  same idea as Kuma's `stat_*` tables, so charts never scan raw beats.
+  same idea as Kuma's `stat_*` tables, so charts never scan raw beats. The rollup and retention jobs
+  are therefore part of phase 1, ahead of the phase-2 charts.
 
 ### Alerting and Prometheus (decided 2026-11-28)
 
@@ -164,13 +170,13 @@ own random token.
 | # | Delivers | Done when |
 |---|---|---|
 | 0 | Scaffold from event0 conventions (edition 2024, workspace lints, ops, mise, nextest, deny, backlog, AGENTS.md), CI, repo pushed | `ops verify` + `ops qa` green on an empty workspace |
-| 1 | **Core loop**: core types + `step` + **all MVP check kinds** (http incl. assertions + TLS expiry, tcp, dns, ping, push) + SQLite store + scheduler + `valycheck.toml` loading/reload; `/metrics` and `/metrics/monitors` | Fixture-server tests per kind: up / down / flapping / slow / retries give the expected transitions; metrics snapshot test |
+| 1 | **Core loop**: core types + `step` + **all MVP check kinds** (http incl. assertions + TLS expiry, tcp, dns, ping, push) + SQLite store + rollup/retention jobs + scheduler + `valycheck.toml` loading/reload; minimal axum server with push endpoint, `/metrics` and `/metrics/monitors` | Fixture-server tests per kind: up / down / flapping / slow / retries give the expected transitions; metrics snapshot test; retention test over synthetic months of beats |
 | 2 | **Dashboard**: login, monitor list with live status (SSE), detail page with beats + uptime bars + sparkline, add/edit/pause/delete | Monitors can be managed from a browser; axum handler tests + a smoke test with a headless client |
 | 3 | **Alerting**: alerts page, routes + receivers (email, webhook, alertmanager), grouping/repeat, templates, test-send button, send history | Mock SMTP/HTTP tests assert payloads; a transition fires once, resolves once, repeats on schedule |
 | 4 | **More checks**: docker, postgres/mysql/redis probes, mqtt, websocket, smtp, snmp, … ("all": ordered by demand) | Each kind has fixture or testcontainers tests |
-| 5 | **Public**: status pages, badges (SVG), `/metrics` | Snapshot tests (insta) of rendered HTML/SVG |
-| 6 | **Operations**: maintenance windows, tags, groups, retention/rollup jobs, backup (SQLite `VACUUM INTO`), Docker image | Retention test over synthetic months of beats |
-| 7 | **Breadth**: further check kinds and notifiers by demand (docker, postgres/mysql/redis probes, mqtt, slack/discord/telegram/…), TOTP, API tokens, optional Postgres store | Per item |
+| 5 | **Public**: status pages, badges (SVG) | Snapshot tests (insta) of rendered HTML/SVG |
+| 6 | **Operations**: maintenance windows (= silences), tags, groups, backup (SQLite `VACUUM INTO`), Docker image | DST test for recurring windows; backup passes `integrity_check`; image serves `/healthz` |
+| 7 | **Breadth**: further notifiers by demand (slack/discord/telegram/ntfy/…), TOTP, API tokens, optional Postgres store. Further check kinds are tracked under phase 4 | Per item |
 
 ## Explicitly not doing
 
@@ -185,12 +191,20 @@ own random token.
   is the main channel, and Prometheus endpoints are split into `/metrics` (self) and `/metrics/monitors`.
 - 2026-11-28: monitors-as-code (`valycheck.toml`) is in the MVP.
 - 2026-11-28: licence Apache-2.0. The README credits Uptime Kuma and Alertmanager as inspiration.
+- 2026-11-28: plan aligned with the backlog. `Monitor` gains `labels` + `source` and drops `notify`
+  (routing is label-based). Rollup/retention jobs and a minimal web server move into phase 1. The
+  duplicates are removed: `/metrics` now appears only in phase 1, and the extra check kinds only in phase 4.
+- 2026-11-28: work is tracked as `ops backlog` tasks (TASK-0001…0056): one parent task per phase,
+  with dependencies set so independent work runs in parallel.
 
 ## Handoff: next session
 
 The GitHub repo `valycorp/valycheck` is defined in `~/projects/my-cloud/terraform/github/valycheck.tf`.
 It is created with `make plan && make apply` there (it needs `PG_CONN_STR`, `GITHUB_TOKEN` and 1Password).
 Then: `git remote add origin git@github.com:valycorp/valycheck.git`.
+
+The work is in `.backlog/` (`ops backlog` for the overview). The tasks ready now are TASK-0009 (workspace scaffold)
+and TASK-0010 (docs). TASK-0013 (core types) is the bottleneck for phase 1.
 
 Next step is **phase 0**: scaffold this workspace from `~/projects/event0` conventions (Cargo workspace
 with edition 2024 + `[workspace.lints]`, `clippy.toml`, `rustfmt.toml`, `.ops.toml`, `mise.toml`,
