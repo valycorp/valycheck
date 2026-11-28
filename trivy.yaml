@@ -1,0 +1,13 @@
+# Trivy configuration, loaded automatically from the repository root (`ops sec`).
+
+pkg:
+  # Scan only real dependencies. Workspace members are unpublished path crates,
+  # but Trivy matches them by name against crates.io advisories, so a member
+  # that shares a name with an unrelated published crate would be reported
+  # with that crate's advisories. Direct and indirect dependencies stay fully
+  # scanned.
+  relationships:
+    - root
+    - direct
+    - indirect
+    - unknown
