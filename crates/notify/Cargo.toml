@@ -1,0 +1,12 @@
+[package]
+name = "valycheck-notify"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "valycheck notify: alertmanager-style alerting"
+publish = false
+
+[lints]
+workspace = true

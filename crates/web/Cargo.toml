@@ -1,0 +1,12 @@
+[package]
+name = "valycheck-web"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "valycheck web: hTTP server"
+publish = false
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "valycheck-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "valycheck core: domain types, the health state machine and rollup maths. Pure"
+publish = false
+
+[lints]
+workspace = true
