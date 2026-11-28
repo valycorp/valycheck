@@ -1,0 +1,163 @@
+[package]
+name = "valycheck"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A self-hosted uptime monitor"
+publish = false
+
+[lints]
+workspace = true
+
+[workspace]
+members = [
+    "crates/core",
+    "crates/checks",
+    "crates/store",
+    "crates/notify",
+    "crates/web",
+]
+
+[workspace.package]
+authors = ["Rodrigo Valeri <rsvalerio@gmail.com>"]
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.100.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Workspace members. Each is declared once, here, and inherited with
+# `<crate>.workspace = true`; a member's manifest never spells a sibling's path.
+# `default-features = false` so a default feature added to a member later is
+# something each consumer opts into, not something every consumer inherits.
+valycheck-core = { path = "crates/core", version = "0.1.0", default-features = false }
+valycheck-checks = { path = "crates/checks", version = "0.1.0", default-features = false }
+valycheck-store = { path = "crates/store", version = "0.1.0", default-features = false }
+valycheck-notify = { path = "crates/notify", version = "0.1.0", default-features = false }
+valycheck-web = { path = "crates/web", version = "0.1.0", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"           # "thin" is faster than "fat" with ~same results
+codegen-units = 1
+strip = "symbols"      # Smaller binaries
+
+# Tuned for build cost, not runtime. No incremental: sccache
+# (.cargo/config.toml) cannot cache incremental compilations. No debuginfo:
+# it is most of target/'s size and backtraces still name functions. `test`
+# inherits all of this, so build and test share one set of artifacts.
+[profile.dev]
+opt-level = 0
+debug = false
+incremental = false
+
+[workspace.metadata]
+# The tools the gates run, exactly the ones `mise.toml` pins (besides the
+# toolchain). Install them all with `mise install`. Advisories are checked by
+# cargo-deny under deny.toml, the one advisory policy.
+[workspace.metadata.tools]
+cargo-machete = { description = "Check unused dependencies. Usage: cargo machete." }
+cargo-nextest = { description = "Run tests with nextest for better user interface. Usage: cargo nextest." }
+cargo-edit = { description = "Dependency edits and the upgrade check `ops deps` runs. Usage: cargo upgrade." }
+cargo-deny = { description = "Advisories, licenses, bans and sources, as configured by deny.toml. Usage: cargo deny check." }
+cargo-llvm-cov = { description = "Check for code coverage. Usage: cargo llvm-cov.", rustup-component = "llvm-tools-preview" }
+trivy = { description = "Security scans `ops sec` runs, as configured by trivy.yaml. Usage: trivy fs ." }
+sccache = { description = "Compilation cache; `.cargo/config.toml` sets it as the rustc-wrapper, so every build needs it. Usage: sccache --show-stats." }
+
+[workspace.metadata.project]
+name = "valycheck"
+slug = "vc"
+
+# Rust foundation lint policy, written by `ops init --rust`.
+#
+# `ops init --rust --check` compares these tables with the copy built into the
+# running ops: every lint below must be set at least this strictly (`deny` or
+# `forbid` satisfy `warn`), and lints you add are yours. Record a deliberate
+# divergence under `[foundation.waivers]` in `.ops.toml`.
+#
+# In a workspace every member opts in with `[lints] workspace = true`; without
+# it this table configures nothing. No crate sets its own lint levels.
+#
+# `warn` rather than `deny` so a repo can adopt the policy before clearing its
+# findings; CI's `-D warnings` still fails on them. Tighten to `deny` once the
+# backlog is clear.
+[workspace.lints.rust]
+elided_lifetimes_in_paths = "warn"
+# A mechanical unsafe policy: the check reports a repo with no `unsafe_code`
+# level, and `deny` or `forbid` passes as stricter. `warn` rather than `deny`
+# so a repo with FFI adopts the policy first and scopes its exceptions with a
+# local `#[allow(unsafe_code, reason = "..")]`; a crate with no unsafe at all
+# tightens to `#![forbid(unsafe_code)]` at its root.
+unsafe_code = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_lifetimes = "warn"
+# A public type without `Debug` cannot be `expect`ed, logged or asserted on
+# by dependants.
+missing_debug_implementations = "warn"
+# NOT `rust_2018_idioms`: it implies `unused_extern_crates`, which fires on the
+# deliberate `extern crate` lines that keep link-time-only crates (a `linkme`
+# registry, for instance) from being dropped by the linker.
+
+# Broken intra-doc links fail `cargo doc` under `-D warnings`.
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
+
+# `priority = -1` is mandatory on the groups: Cargo rejects a manifest where a
+# group and a lint inside it share a priority, and the negative value makes the
+# groups apply first so the named lints override them.
+[workspace.lints.clippy]
+# `all` sits below `correctness` (priority -2 against -1) so the `deny` there
+# survives it.
+all = { level = "warn", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+# Pedantic and nursery lints this workspace does not hold itself to, each with
+# why. Anything not listed here is on.
+#
+# `as_conversions`, set to warn below, is stricter than the pedantic cast
+# lints: every `as` is gone or allowed with a reason where it stands, and these
+# four would only flag those allowed sites a second time.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# A helper type or const is declared beside the statements that use it, mostly
+# in tests; hoisting it to the top of the function parts it from its one use.
+items_after_statements = "allow"
+# Nursery. `const` on a public fn is a promise to keep it const-evaluable; it
+# is made per function, not wherever the body happens to allow it today.
+missing_const_for_fn = "allow"
+# Nursery. Its `map_or_else` form of a `match` or `if let` reads worse and
+# cannot hold a `?` or an early return.
+option_if_let_else = "allow"
+# Nursery. Contradicts rustc's `unreachable_pub`: it would make every
+# crate-private item `pub`, so widening a module later would publish them.
+redundant_pub_crate = "allow"
+# Fires on the paired names tests use on purpose (`tx`/`rx`).
+similar_names = "allow"
+
+# Panics and silent wrap-around in production code. Test code opts out through
+# the `allow-*-in-tests` keys in clippy.toml. An exception belongs at the call
+# site, as `#[allow(clippy::x, reason = "...")]`, never as a blanket allow here.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+panic_in_result_fn = "warn"
+indexing_slicing = "warn"
+string_slice = "warn"
+arithmetic_side_effects = "warn"
+as_conversions = "warn"
+unchecked_time_subtraction = "warn"
+exit = "warn"
+# A suppression says why, as `reason = "..."`.
+allow_attributes_without_reason = "warn"
+# The companion to `unsafe_code = "warn"`: an unsafe block that remains carries
+# a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"

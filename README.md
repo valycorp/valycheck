@@ -1,0 +1,61 @@
+# valycheck
+
+valycheck is a self-hosted uptime monitor: one Rust binary and one SQLite file.
+The web UI is server-rendered HTML (maud) with htmx for forms and partial updates
+and Server-Sent Events for live status. The only JavaScript is the vendored htmx
+file.
+
+## Status
+
+Early. The workspace is being scaffolded and nothing is usable yet. The plan is in
+[plans/PLAN.md](plans/PLAN.md) and the work is tracked in `.backlog/`.
+
+## Planned features
+
+- Checks: HTTP (status, body, JSON pointer, response-time and TLS-expiry assertions),
+  TCP, DNS, ping and push; more kinds later.
+- Monitors as code in `valycheck.toml`, alongside monitors created in the UI.
+- A dashboard with live status, beats, uptime bars and response-time sparklines.
+- Alerting on Alertmanager's model: label-matching routes pick receivers (email,
+  webhook, an external Alertmanager), with grouping, repeat intervals and templates.
+- Prometheus endpoints: `/metrics` for valycheck itself and `/metrics/monitors`
+  for what it monitors.
+- Later: public status pages and badges, maintenance windows, backups, a Docker image.
+
+## Configuration
+
+Every flag can also be set through a `VALYCHECK_*` environment variable:
+
+| Variable | Meaning |
+|---|---|
+| `VALYCHECK_DATA_DIR` | Directory holding the SQLite file |
+| `VALYCHECK_LISTEN` | Listen address (default `127.0.0.1:3001`) |
+| `VALYCHECK_LOG` | tracing filter |
+| `VALYCHECK_BASE_URL` | Public URL, used for links in notifications |
+| `VALYCHECK_CONFIG` | Path to `valycheck.toml` |
+| `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
+
+## Development
+
+The toolchain and gate tools are pinned in `mise.toml`:
+
+```sh
+mise trust && mise install
+ops verify          # fast gate: fmt, clippy, build, doc and file checks
+ops qa              # full gate: dependencies, tests, security scan
+ops backlog         # the task overview
+```
+
+Use `ops`, not raw cargo. See [AGENTS.md](AGENTS.md) for the crate layout and workflow.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).
+
+## Credits
+
+valycheck takes its inspiration from [Uptime Kuma](https://github.com/louislam/uptime-kuma)
+for which features are worth having, and from
+[Prometheus Alertmanager](https://github.com/prometheus/alertmanager) for its alerting
+model. No code is copied from either, and valycheck is not compatible with Uptime Kuma's
+database, API or configuration.

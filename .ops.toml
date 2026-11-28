@@ -1,0 +1,99 @@
+# Command overrides for `ops`. Everything not defined here comes from the rust
+# stack defaults; `ops --help` lists the merged set.
+
+# Pin every cargo gate to the committed Cargo.lock. Without `--locked` a
+# manifest edit or registry update silently re-resolves the lockfile mid-gate
+# and the build passes against versions nobody reviewed; with it the gate fails
+# instead. ops adds `--locked` to every cargo command that resolves the lockfile,
+# the rust stack defaults and the commands below alike.
+[cargo]
+locked = true
+
+# Two doc legs, both with rustdoc warnings denied. The public leg is what a
+# dependant's `cargo doc` renders: links into private items and links that only
+# resolve with private items present are warnings there and nowhere else. The
+# private leg additionally checks the docs on private items.
+[commands.doc]
+# `parallel = true` because `verify` runs it in its parallel group, whose
+# flag a composite must match; cargo's build-directory lock still runs the
+# two legs one after the other.
+commands = ["doc-public", "doc-private"]
+parallel = true
+fail_fast = true
+help = "Build public and private-items docs; any rustdoc warning fails"
+category = "Code Quality"
+
+[commands.doc-public]
+program = "cargo"
+args = ["doc", "--workspace", "--no-deps", "--all-features"]
+env = { RUSTDOCFLAGS = "-D warnings" }
+help = "Build public docs; any rustdoc warning fails"
+category = "Code Quality"
+
+[commands.doc-private]
+program = "cargo"
+args = ["doc", "--workspace", "--no-deps", "--document-private-items", "--all-features"]
+env = { RUSTDOCFLAGS = "-D warnings" }
+help = "Build docs including private items; any rustdoc warning fails"
+category = "Code Quality"
+
+# The stack's `verify` and `qa` both run cargo in the dev profile, so neither
+# ever compiles a `#[cfg(not(debug_assertions))]` arm. This leg is the one gate
+# that sees them, and it is a full optimized build, so it belongs in `qa`.
+[commands.release-lint]
+program = "cargo"
+args = ["clippy", "--release", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
+help = "Clippy the workspace in the release profile (-D warnings)"
+category = "Code Quality"
+
+# Every other cargo leg runs `--all-features` or builds dev targets. This leg
+# lints every member's lib and bins with default features and no dev targets,
+# so dev-dependency features stay out of resolution and a non-test call to a
+# test-only helper fails here.
+[commands.default-features]
+program = "cargo"
+args = ["clippy", "--workspace", "--lib", "--bins", "--", "-D", "warnings"]
+help = "Clippy every member's lib and bins with default features and no dev targets"
+category = "Code Quality"
+
+# `ops msrv` on its own fails on a machine that lacks the MSRV toolchain, and
+# mise.toml's rust pin is the gate toolchain, not the MSRV. `--install` has
+# rustup install the toolchain `rust-version` names (minimal profile) before
+# building, so the qa leg needs no manual setup and the version stays declared
+# only in Cargo.toml (and clippy.toml's `msrv`, which `ops msrv` checks
+# against it).
+[commands.msrv-install]
+program = "ops"
+args = ["msrv", "--install"]
+help = "Install the rust-version toolchain if missing, then build the workspace on it"
+category = "Code Quality"
+
+# `qa` is the stack's full gate (deps, test, test-doc, sec), extended rather
+# than redeclared so it keeps meaning what it means in every Rust repo.
+# `foundation` is the ops builtin `ops foundation` (`ops init --rust --check`).
+[extend.qa]
+commands = ["release-lint", "test-ignored", "foundation", "msrv-install", "default-features"]
+
+# `ops doc-ids` (an ops builtin) fails on a task or review-rule id in a `///`
+# or `//!` comment: such ids rot in the rendered docs once the task closes.
+# It needs no build, so it belongs in `verify`, where every change runs it.
+[extend.verify]
+commands = ["doc-ids"]
+
+# Deliberate divergences from the ops foundation templates. clippy.toml,
+# deny.toml, rustfmt.toml, .config/nextest.toml, mise.toml and the
+# [workspace.lints] policy start from the templates built into ops; the
+# `foundation` leg of `qa` compares them with the running ops's copy (offline)
+# and fails on drift not waived here. Each key names one setting, so anything
+# the next ops release adds still shows up as drift.
+[foundation.waivers]
+"clippy.toml:cognitive-complexity-threshold" = "tightened to 10: past ~10 branches a function stops fitting in a reader's head and is split instead"
+"clippy.toml:too-many-lines-threshold" = "tightened to 50: a longer function usually mixes abstraction levels, so its low-level steps become named helpers"
+"deny.toml:advisories.yanked" = "tightened to deny: a yanked release was withdrawn by its author, usually for a soundness or security reason"
+"deny.toml:bans.wildcards" = "tightened to deny so a `*` requirement cannot let `cargo update` jump major versions"
+"mise.toml:tools.ops" = "ops is installed outside this repo, not pinned through its mise.toml"
+"mise.toml:tool_alias.ops" = "ops is not a mise tool here, so it needs no alias"
+"mise.toml:tools.rust.components" = "adds llvm-tools: without it rust-objcopy aborts stripping debug info, and mise's pin overrides rust-toolchain.toml's components"
+
+[output]
+theme = "studio"

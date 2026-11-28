@@ -1,9 +1,10 @@
 ---
 id: TASK-0009
 title: 'Scaffold Cargo workspace and tooling from event0 conventions'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 21:11'
 labels:
   - phase-0
   - scaffold
@@ -32,7 +33,8 @@ Create the Cargo workspace (edition 2024, `[workspace.lints]`, `[workspace.depen
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Workspace builds with the six members and shared lints
-- [ ] #2 All config files present and adapted (no event0-specific names)
-- [ ] #3 `ops verify` and `ops qa` are green
+- [x] #1 Workspace builds with the six members and shared lints
+- [x] #2 All config files present and adapted (no event0-specific names)
+- [x] #3 `ops verify` and `ops qa` are green
+
 <!-- AC:END -->
