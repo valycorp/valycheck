@@ -196,6 +196,10 @@ own random token.
   duplicates are removed: `/metrics` now appears only in phase 1, and the extra check kinds only in phase 4.
 - 2026-11-28: work is tracked as `ops backlog` tasks (TASK-0001…0056): one parent task per phase,
   with dependencies set so independent work runs in parallel.
+- 2026-11-28: core types landed. Every duration is one `Interval` type (a positive `std::time::Duration`)
+  parsed with jiff's friendly format (`"30s"`, `"500ms"`, `"1h30m"`), since jiff is core's time crate
+  anyway (`Beat` timestamps). `BodyContains { text, negate }` became two assertions, `body_contains` and
+  `body_not_contains`, so the plan's `{ body_contains = "ok" }` stays a one-liner. A file monitor's id is its name.
 
 ## Handoff: next session
 
