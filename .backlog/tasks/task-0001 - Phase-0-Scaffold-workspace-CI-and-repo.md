@@ -1,9 +1,10 @@
 ---
 id: TASK-0001
 title: 'Phase 0: Scaffold workspace, CI and repo'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:31'
 labels:
   - phase-0
   - epic
@@ -22,6 +23,7 @@ Umbrella for phase 0 of plans/PLAN.md. Scaffold from ~/projects/event0 conventio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `ops verify` and `ops qa` are green on the empty workspace
-- [ ] #2 Repo is pushed to valycorp/valycheck and CI runs on it
+- [x] #1 `ops verify` and `ops qa` are green on the empty workspace
+- [x] #2 Repo is pushed to valycorp/valycheck and CI runs on it
+
 <!-- AC:END -->
