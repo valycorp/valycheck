@@ -6,13 +6,14 @@
 #![forbid(unsafe_code)]
 
 mod dns;
+mod ping;
 mod tcp;
 
 use std::time::Duration;
 
 use valycheck_core::{Check, Outcome, Verdict};
 
-/// How long a TCP connect or a DNS lookup may take before the
+/// How long a TCP connect, a DNS lookup or one ICMP echo may take before the
 /// check counts as down. HTTP checks carry their own timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -26,7 +27,7 @@ pub async fn run(check: &Check) -> Outcome {
         Check::Http(_) => down("the HTTP check is not implemented yet"),
         Check::Tcp(tcp) => tcp::run(tcp, DEFAULT_TIMEOUT).await,
         Check::Dns(dns) => dns::run(dns, DEFAULT_TIMEOUT).await,
-        Check::Ping(_) => down("the ping check is not implemented yet"),
+        Check::Ping(ping) => ping::run(ping, DEFAULT_TIMEOUT).await,
         Check::Push(_) => down("push checks are passive: they wait for the push URL to be called"),
     }
 }
