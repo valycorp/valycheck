@@ -8,5 +8,15 @@ rust-version.workspace = true
 description = "valycheck web: hTTP server"
 publish = false
 
+[dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+tokio = { workspace = true, features = ["net"] }
+tokio-util.workspace = true
+tower-http = { workspace = true, features = ["trace"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
+tower = { workspace = true, features = ["util"] }
+
 [lints]
 workspace = true

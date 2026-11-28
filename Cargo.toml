@@ -38,6 +38,14 @@ valycheck-store = { path = "crates/store", version = "0.1.0", default-features =
 valycheck-notify = { path = "crates/notify", version = "0.1.0", default-features = false }
 valycheck-web = { path = "crates/web", version = "0.1.0", default-features = false }
 
+# Third-party dependencies, in alphabetical order. Features are enabled here
+# only when every consumer needs them; a member adds its own on top.
+axum = { version = "0.8.9", default-features = false }
+tokio = { version = "1.54.1", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false }
+tower = { version = "0.5.3", default-features = false }
+tower-http = { version = "0.7.1", default-features = false }
+
 [profile.release]
 opt-level = 3
 lto = "thin"           # "thin" is faster than "fat" with ~same results
