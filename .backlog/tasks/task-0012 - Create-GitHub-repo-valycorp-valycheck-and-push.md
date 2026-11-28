@@ -1,9 +1,10 @@
 ---
 id: TASK-0012
 title: 'Create GitHub repo valycorp/valycheck and push'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:02'
 labels:
   - phase-0
   - manual
@@ -25,6 +26,7 @@ Needs the user (credentials): in ~/projects/my-cloud/terraform/github run `make 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Repo exists on GitHub
-- [ ] #2 main is pushed and CI ran green
+- [x] #1 Repo exists on GitHub
+- [x] #2 main is pushed and CI ran green
+
 <!-- AC:END -->

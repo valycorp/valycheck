@@ -1,9 +1,10 @@
 ---
 id: TASK-0011
 title: 'Add GitHub Actions CI running ops verify and ops qa'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:02'
 labels:
   - phase-0
   - ci
@@ -25,6 +26,7 @@ Workflow installs the toolchain via mise and runs `ops verify` + `ops qa` on PRs
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 CI workflow runs ops verify + ops qa
-- [ ] #2 `ops lint-actions` passes
+- [x] #1 CI workflow runs ops verify + ops qa
+- [x] #2 `ops lint-actions` passes
+
 <!-- AC:END -->
