@@ -1,0 +1,55 @@
+//! Server-rendered HTML views, as maud functions over typed values.
+
+pub mod layout;
+
+use axum::http::StatusCode;
+use maud::{Markup, html};
+
+pub use layout::{Flash, FlashKind, page};
+
+/// An error page: the status, a sentence for the reader, in the base layout.
+///
+/// Answered with `status` and an HTML body, so a browser shows a page instead
+/// of a bare status line.
+#[must_use]
+pub fn error_page(status: StatusCode, message: &str) -> (StatusCode, Markup) {
+    let reason = status.canonical_reason().unwrap_or("Error");
+    let content = html! {
+        section.error-page {
+            p.status { (status.as_str()) }
+            h1 { (reason) }
+            p { (message) }
+            p { a href="/" { "Back to the dashboard" } }
+        }
+    };
+    (status, page(reason, None, &content))
+}
+
+/// The router's fallback: `404 Not Found` as an error page.
+pub async fn not_found() -> (StatusCode, Markup) {
+    error_page(StatusCode::NOT_FOUND, "There is no page at this address.")
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    use crate::{AppState, router};
+
+    #[tokio::test]
+    async fn unknown_route_is_an_html_error_page() {
+        let request = Request::get("/nope").body(Body::empty()).unwrap();
+        let response = router(AppState::default()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.starts_with("<!DOCTYPE html>"), "{body}");
+        assert!(body.contains("<h1>Not Found</h1>"), "{body}");
+    }
+}
