@@ -1,9 +1,10 @@
 ---
 id: TASK-0013
 title: 'core: domain types (Monitor, Check, Assertion, Health, Outcome) with serde'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:05'
 labels:
   - phase-1
   - core
@@ -27,7 +28,14 @@ This is the critical-path unblocker for most of phase 1: keep it small and land 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The plan's TOML monitor example deserializes into `Monitor`
-- [ ] #2 Unknown fields are rejected with a useful error
-- [ ] #3 StatusRange/Interval parsing has unit tests incl. invalid input
+- [x] #1 The plan's TOML monitor example deserializes into `Monitor`
+- [x] #2 Unknown fields are rejected with a useful error
+- [x] #3 StatusRange/Interval parsing has unit tests incl. invalid input
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Landed on feat/core-types. Interval is one positive-duration type parsed via jiff friendly format; body_contains/body_not_contains replace BodyContains{negate}; file monitor id = name; Monitor is Deserialize-only (Check and below also Serialize). Decision recorded in plans/PLAN.md.
+<!-- SECTION:NOTES:END -->
