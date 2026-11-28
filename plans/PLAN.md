@@ -1,0 +1,199 @@
+# valycheck: plan
+
+Status: draft, 2026-11-28.
+
+valycheck is a self-hosted uptime monitor in Rust. Uptime Kuma is its inspiration: a reference
+for which features are worth having. It is **not** a compatibility target, so there is no shared
+DB schema, Socket.IO protocol, frontend or `UPTIME_KUMA_*` config. No Kuma code is copied,
+and the README credits it as inspiration.
+
+## Principles
+
+1. **One language.** Rust end to end, so no Node toolchain, no SPA build and no WASM.
+2. **Low cognitive load.** Few crates, few concepts, and boring dependencies. When unsure, pick the
+   idiomatic Rust construct over a feature.
+3. **Types carry the rules.** Check kinds and health states are enums, not `type: string` + nullable
+   columns. Configuration is parsed into types once, at the edge.
+4. **Single binary, single file of state.** `valycheck` + one SQLite file. Postgres is a later option, not
+   a day-one abstraction.
+
+## Architecture
+
+```
+                ┌─────────── valycheck (one binary) ────────────┐
+ browser ──────▶│ web: axum + maud (HTML) + htmx + SSE          │
+                │        │ reads/writes                         │
+                │        ▼                                      │
+                │ store: sqlx/SQLite (monitors, beats, rollups) │
+                │        ▲ appends beats                        │
+                │ scheduler: one tokio task per monitor ──────▶ │ checks (http, tcp, dns, …)
+                │        │ state transitions                    │
+                │        ▼                                      │
+                │ notify: Notifier trait (webhook, smtp, ntfy…) │
+                └───────────────────────────────────────────────┘
+```
+
+### Frontend
+
+Server-rendered HTML with **maud**: a compile-checked Rust `html!` macro, so templates are
+ordinary Rust functions taking typed values. Add **htmx** for forms and partial updates, and
+**Server-Sent Events** (axum `Sse`) for live heartbeats. Charts (uptime bars, response-time
+sparklines) are SVG rendered on the server. Static assets (htmx.min.js, one CSS file) are embedded
+in the binary with `rust-embed`. The JavaScript is limited to the vendored htmx file.
+
+Why not Leptos/Dioxus: they're full-Rust too, but they bring a WASM build, hydration and a
+reactive model. That's more to hold in your head than an uptime dashboard needs. If it ever
+outgrows server-rendered HTML, the axum handlers stay and the views change.
+
+### Domain (`crates/core`, pure, no I/O)
+
+```rust
+pub struct Monitor { id: MonitorId, name: String, interval: Interval, retries: u8, check: Check, notify: Vec<NotifierId> }
+
+pub enum Check {
+    Http(HttpCheck),   // method, url, headers, timeout, tls policy, assertions
+    Tcp(TcpCheck),     // host, port
+    Dns(DnsCheck),     // name, record type, resolver, expected
+    Ping(PingCheck),   // host, count
+    Push(PushCheck),   // token, grace period: passive, the scheduler waits
+}
+
+pub enum Assertion {   // Kuma's http / keyword / json-query / conditions collapse into this
+    Status(StatusRange),
+    BodyContains { text: String, negate: bool },
+    JsonPointer { pointer: String, op: Cmp, value: serde_json::Value },
+    ResponseTime { max: Duration },
+    CertExpiresAfter { days: u16 },
+}
+
+pub enum Health { Up, Down, Pending { attempt: u8 }, Maintenance, Paused }
+
+/// The heart of it: a pure state machine, unit- and property-tested.
+pub fn step(prev: Health, outcome: &Outcome, retries: u8) -> (Health, Option<Transition>);
+```
+
+The `step` function holds all of the retry, pending and important-beat logic in one place.
+A `Transition` (e.g. Up→Down) is the only thing that triggers notifications.
+
+### Crates
+
+| Crate | Holds | Depends on |
+|---|---|---|
+| `crates/core` | domain types, `step`, assertions, rollup maths (uptime %, avg/p95) | serde, jiff |
+| `crates/checks` | `async fn run(&Check) -> Outcome` per kind | reqwest (rustls), hickory-resolver, surge-ping, tokio |
+| `crates/store` | sqlx SQLite, migrations, repositories, retention + rollups | sqlx |
+| `crates/notify` | Alertmanager-style alerting: routes (label matchers) → receivers (`enum Receiver { Email, Webhook, Alertmanager }`), grouping, repeat interval, minijinja templates | reqwest, lettre |
+| `crates/web` | axum routes, maud views, SSE, auth, status pages, `/metrics` | axum, maud, tower-sessions, argon2 |
+| `valycheck` (root) | binary: config, wiring, scheduler supervisor, graceful shutdown | clap, tracing, tokio-util |
+
+The scheduler lives in the binary crate until it needs to be reused.
+
+### Config
+
+`clap` derive with `env`, so every flag also reads from `VALYCHECK_*`. The essentials:
+`VALYCHECK_DATA_DIR`, `VALYCHECK_LISTEN` (default `127.0.0.1:3001`), `VALYCHECK_LOG`
+(tracing filter), `VALYCHECK_BASE_URL` (for links in notifications) and `VALYCHECK_CONFIG`
+(path to `valycheck.toml`).
+
+**Monitors-as-code is in the MVP.** `valycheck.toml` declares monitors, receivers and routes,
+deserialized straight into the core types with `deny_unknown_fields`, and validated once at
+startup (and on SIGHUP reload). Monitors from the file carry `source = File` and are read-only in
+the UI. Monitors created in the UI are `source = Ui` and live only in SQLite. Example:
+
+```toml
+[[monitor]]
+name = "api"
+interval = "30s"
+retries = 2
+labels = { team = "core", env = "prod" }
+check = { http = { url = "https://api.example.com/health", assert = [{ status = "2xx" }, { body_contains = "ok" }] } }
+
+[[receiver]]
+name = "oncall-mail"
+email = { to = ["ops@example.com"] }
+
+[[route]]
+match = { env = "prod" }
+receiver = "oncall-mail"
+repeat = "4h"
+```
+
+### Runtime
+
+- Supervisor owns a `JoinSet` + `CancellationToken`. Each monitor runs
+  `loop { tick.await; outcome = checks::run(); store.append(); step(); maybe notify }`.
+  An edit in the UI sends `Command::Restart(id)` over an mpsc channel. Shared mutable state is
+  limited to the store pool and a `broadcast` channel the SSE handlers subscribe to.
+- Beats stay raw for `VALYCHECK_RETENTION` (default 30d) and roll up minutely → hourly → daily, the
+  same idea as Kuma's `stat_*` tables, so charts never scan raw beats.
+
+### Alerting and Prometheus (decided 2026-11-28)
+
+Two Prometheus-format endpoints, kept apart so each has a clear meaning:
+
+- `/metrics` is about **valycheck itself**: check durations, scheduler lag, store latency, HTTP
+  requests, and notification send results.
+- `/metrics/monitors` is about **what is monitored**, one series set per monitor, labelled
+  `monitor`, `kind` and the user's own labels: `valycheck_monitor_up` (0/1),
+  `valycheck_monitor_health` (enum as label), `valycheck_monitor_response_seconds`,
+  `valycheck_monitor_cert_expiry_timestamp_seconds`, and `valycheck_monitor_last_check_timestamp_seconds`.
+  An existing Prometheus + Alertmanager can scrape this and alert on its own, with no valycheck
+  notifications involved.
+
+Built-in notifications copy **Alertmanager's model**, scaled down:
+
+- A `Transition` from `core::step` becomes an `Alert { labels, state: Firing|Resolved, started_at, … }`.
+- **Routes** match on labels (first match wins, `continue = true` to fall through) and pick a
+  **receiver**. They also carry `group_by`, `group_wait` and `repeat`.
+- A **receiver** is a provider: `Email` (lettre SMTP), `Webhook` (Alertmanager-compatible JSON
+  body, so existing webhook consumers work), and `Alertmanager` (POST to an external
+  Alertmanager's `/api/v2/alerts`, which hands routing over to it entirely).
+- Templates use minijinja, with a default subject and body per receiver kind.
+- The web UI is the primary channel: an alerts page (firing / resolved / history) fed by the same
+  `Alert` stream over SSE. Receivers are optional.
+- Silences = maintenance windows (phase 6), matched by labels the same way.
+
+### Auth
+
+Single admin account for the MVP: argon2id password, `tower-sessions` cookie on the SQLite store,
+CSRF via SameSite=Strict + htmx header check. TOTP and API tokens come later. Push URLs carry their
+own random token.
+
+## Phases (most-needed first)
+
+| # | Delivers | Done when |
+|---|---|---|
+| 0 | Scaffold from event0 conventions (edition 2024, workspace lints, ops, mise, nextest, deny, backlog, AGENTS.md), CI, repo pushed | `ops verify` + `ops qa` green on an empty workspace |
+| 1 | **Core loop**: core types + `step` + **all MVP check kinds** (http incl. assertions + TLS expiry, tcp, dns, ping, push) + SQLite store + scheduler + `valycheck.toml` loading/reload; `/metrics` and `/metrics/monitors` | Fixture-server tests per kind: up / down / flapping / slow / retries give the expected transitions; metrics snapshot test |
+| 2 | **Dashboard**: login, monitor list with live status (SSE), detail page with beats + uptime bars + sparkline, add/edit/pause/delete | Monitors can be managed from a browser; axum handler tests + a smoke test with a headless client |
+| 3 | **Alerting**: alerts page, routes + receivers (email, webhook, alertmanager), grouping/repeat, templates, test-send button, send history | Mock SMTP/HTTP tests assert payloads; a transition fires once, resolves once, repeats on schedule |
+| 4 | **More checks**: docker, postgres/mysql/redis probes, mqtt, websocket, smtp, snmp, … ("all": ordered by demand) | Each kind has fixture or testcontainers tests |
+| 5 | **Public**: status pages, badges (SVG), `/metrics` | Snapshot tests (insta) of rendered HTML/SVG |
+| 6 | **Operations**: maintenance windows, tags, groups, retention/rollup jobs, backup (SQLite `VACUUM INTO`), Docker image | Retention test over synthetic months of beats |
+| 7 | **Breadth**: further check kinds and notifiers by demand (docker, postgres/mysql/redis probes, mqtt, slack/discord/telegram/…), TOTP, API tokens, optional Postgres store | Per item |
+
+## Explicitly not doing
+
+- Being compatible with Kuma's DB, API, Socket.IO or config.
+- Porting all of Kuma's 114 notifiers and ~30 monitor types. Breadth grows by demand (phase 7).
+- Multi-user / RBAC before there's a need.
+
+## Decisions
+
+- 2026-11-28: all check kinds wanted; the MVP set is in phase 1, the rest in phase 4.
+- 2026-11-28: notifications follow Alertmanager's model (routes → receivers). Email first, the web UI
+  is the main channel, and Prometheus endpoints are split into `/metrics` (self) and `/metrics/monitors`.
+- 2026-11-28: monitors-as-code (`valycheck.toml`) is in the MVP.
+- 2026-11-28: licence Apache-2.0. The README credits Uptime Kuma and Alertmanager as inspiration.
+
+## Handoff: next session
+
+The GitHub repo `valycorp/valycheck` is defined in `~/projects/my-cloud/terraform/github/valycheck.tf`.
+It is created with `make plan && make apply` there (it needs `PG_CONN_STR`, `GITHUB_TOKEN` and 1Password).
+Then: `git remote add origin git@github.com:valycorp/valycheck.git`.
+
+Next step is **phase 0**: scaffold this workspace from `~/projects/event0` conventions (Cargo workspace
+with edition 2024 + `[workspace.lints]`, `clippy.toml`, `rustfmt.toml`, `.ops.toml`, `mise.toml`,
+`.cargo/config.toml`, `.config/nextest.toml`, `deny.toml`, `backlog.config.yml`, `AGENTS.md` +
+`CLAUDE.md`, `.gitignore`, `LICENSE` Apache-2.0, `README.md`), with empty crates
+`core`, `checks`, `store`, `notify` and `web` plus the root binary, until `ops verify` and `ops qa` are green.
