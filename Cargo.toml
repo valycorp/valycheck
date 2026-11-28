@@ -41,6 +41,7 @@ valycheck-web = { path = "crates/web", version = "0.1.0", default-features = fal
 # Third-party dependencies, in alphabetical order. Features are enabled here
 # only when every consumer needs them; a member adds its own on top.
 axum = { version = "0.8.9", default-features = false }
+hickory-resolver = { version = "0.26.4", default-features = false }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

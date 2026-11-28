@@ -10,3 +10,11 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+hickory-resolver = { workspace = true, features = ["system-config", "tokio"] }
+tokio = { workspace = true, features = ["net", "time"] }
+valycheck-core.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
