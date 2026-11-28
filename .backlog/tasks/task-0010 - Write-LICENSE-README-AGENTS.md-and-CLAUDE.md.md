@@ -1,9 +1,10 @@
 ---
 id: TASK-0010
 title: 'Write LICENSE, README, AGENTS.md and CLAUDE.md'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 21:11'
 labels:
   - phase-0
   - docs
@@ -27,7 +28,8 @@ LICENSE Apache-2.0. README: what valycheck is, quick start placeholder, credits 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 LICENSE is Apache-2.0
-- [ ] #2 README credits Kuma and Alertmanager as inspiration
-- [ ] #3 AGENTS.md/CLAUDE.md describe the crate layout and the ops/backlog workflow
+- [x] #1 LICENSE is Apache-2.0
+- [x] #2 README credits Kuma and Alertmanager as inspiration
+- [x] #3 AGENTS.md/CLAUDE.md describe the crate layout and the ops/backlog workflow
+
 <!-- AC:END -->
