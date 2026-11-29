@@ -4,7 +4,8 @@
 //! foreign keys, and runs the embedded migrations. The repositories are
 //! methods on [`Store`]: monitors, beats, each monitor's current health,
 //! alerts and the notification log, and the admin account;
-//! [`Store::sessions`] is the login session store.
+//! [`Store::sessions`] is the login session store, and [`Store::backup`]
+//! writes a consistent copy of the live database.
 //! The rollup and retention jobs ([`Store::roll_up`], [`Store::prune`]) and
 //! the chart query ([`Store::rollups`]) are methods too; scheduling them is
 //! the caller's job.
@@ -16,6 +17,7 @@
 
 mod admin;
 mod alerts;
+mod backup;
 mod beats;
 mod codec;
 mod error;

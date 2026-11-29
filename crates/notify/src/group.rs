@@ -197,6 +197,12 @@ impl Groups {
         }
     }
 
+    /// Every alert in a group, once each.
+    pub fn alerts(&self) -> BTreeMap<Fingerprint, Alert> {
+        let all = self.groups.values().flat_map(|g| g.alerts.iter());
+        all.map(|(fp, alert)| (*fp, alert.clone())).collect()
+    }
+
     /// When the next group is due, if any group exists.
     pub fn next_due(&self) -> Option<Timestamp> {
         self.groups.values().map(|g| g.next).min()

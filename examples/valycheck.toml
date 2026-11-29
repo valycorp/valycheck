@@ -71,6 +71,15 @@ interval = "24h"
 labels = { team = "infra", env = "prod" }
 check = { push = { token = "replace-me-with-a-long-random-token", grace = "1h" } }
 
+# The SMTP server every email receiver sends through; required when there is
+# one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
+# password out of this file with `password_env`, read once at startup.
+[smtp]
+host = "smtp.example.com"
+from = "valycheck <valycheck@example.com>"
+# username = "valycheck"
+# password_env = "VALYCHECK_SMTP_PASSWORD"
+
 # Where alerts go. Without receivers, alerts show in the web UI only.
 [[receiver]]
 name = "oncall-mail"
