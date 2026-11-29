@@ -10,3 +10,11 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+valycheck-core.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
