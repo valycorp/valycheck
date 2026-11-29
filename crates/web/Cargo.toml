@@ -11,14 +11,16 @@ publish = false
 [dependencies]
 argon2.workspace = true
 axum = { workspace = true, features = ["form", "http1", "tokio"] }
+futures-util.workspace = true
 jiff.workspace = true
 maud = { workspace = true, features = ["axum"] }
 rust-embed.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["net", "rt"] }
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
 tokio-util.workspace = true
 tower-http = { workspace = true, features = ["trace"] }
 tower-sessions.workspace = true
+tracing.workspace = true
 valycheck-core.workspace = true
 valycheck-store.workspace = true
 

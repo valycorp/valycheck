@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod charts;
 pub mod layout;
+pub mod monitors;
 
 use axum::http::StatusCode;
 use maud::{Markup, html};
