@@ -71,7 +71,7 @@ pub enum Assertion {   // Kuma's http / keyword / json-query / conditions collap
 pub enum Health { Up, Down, Pending { attempt: u8 }, Maintenance, Paused }
 
 /// The heart of it: a pure state machine, unit- and property-tested.
-pub fn step(prev: Health, outcome: &Outcome, retries: u8) -> (Health, Option<Transition>);
+pub fn step(prev: Health, outcome: &Outcome, retries: u8, at: Timestamp) -> (Health, Option<Transition>);
 ```
 
 The `step` function holds all of the retry, pending and important-beat logic in one place.
@@ -200,6 +200,14 @@ own random token.
   parsed with jiff's friendly format (`"30s"`, `"500ms"`, `"1h30m"`), since jiff is core's time crate
   anyway (`Beat` timestamps). `BodyContains { text, negate }` became two assertions, `body_contains` and
   `body_not_contains`, so the plan's `{ body_contains = "ok" }` stays a one-liner. A file monitor's id is its name.
+- 2026-11-28: core logic landed. `step` takes the beat's `at: Timestamp`, since `Transition { from, to, at }` needs a
+  time and `Outcome` carries none. A transition is a change of health *kind* (Up, Pending, Down); a retry that only
+  raises the pending attempt is not one. Alerts fire on a transition to Down and resolve on one from Down, so a
+  monitor recovering while pending notifies nobody. Maintenance and Paused ignore outcomes; the caller sets them, and
+  a monitor leaving either starts again from Up. Rollup uptime counts check verdicts (a pending failure is down) and
+  excludes beats in maintenance or paused; latency stats cover up beats only; p95 comes from a fixed 2^(1/4)-step
+  histogram per bucket (1 ms to ~65.5 s), merged by adding counts, which within that range overstates p95 by at most
+  19%; latencies under 1 ms report 1 ms and those beyond ~65.5 s report ~65.5 s.
 
 ## Handoff: next session
 

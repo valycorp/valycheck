@@ -52,6 +52,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 insta = "1.49.0"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 maud = "0.27.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rust-embed = "8.14.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
