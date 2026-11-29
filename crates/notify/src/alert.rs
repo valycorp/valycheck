@@ -132,6 +132,9 @@ const fn check_kind(check: &Check) -> &'static str {
         Check::Dns(_) => "dns",
         Check::Ping(_) => "ping",
         Check::Push(_) => "push",
+        Check::Postgres(_) => "postgres",
+        Check::Mysql(_) => "mysql",
+        Check::Redis(_) => "redis",
     }
 }
 

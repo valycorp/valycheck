@@ -172,3 +172,49 @@ async fn push_monitors() {
     }
     app.stop().await;
 }
+
+fn redis(addr: impl std::fmt::Display, timeout: &str) -> String {
+    format!("{{ redis = {{ url = \"redis://{addr}\", timeout = \"{timeout}\" }} }}")
+}
+
+fn sql(kind: &str, port: u16) -> String {
+    format!("{{ {kind} = {{ url = \"{kind}://valycheck:pw@127.0.0.1:{port}/app\" }} }}")
+}
+
+/// Redis against a fixture speaking just enough RESP. Postgres and MySQL
+/// need a real server to be up, so here they only go down against a closed
+/// port; their containers are tested in the checks crate.
+#[tokio::test(flavor = "multi_thread")]
+async fn database_monitors() {
+    let up = fixtures::redis_server(fixtures::Redis::Up).await;
+    let flapping = fixtures::redis_server(fixtures::Redis::Flapping).await;
+    let slow = fixtures::redis_server(fixtures::Redis::Slow).await;
+    let closed = fixtures::closed_port().await;
+    let config = [
+        monitor("redis-up", 0, &redis(up, "5s")),
+        monitor("redis-down", 0, &redis(format!("127.0.0.1:{closed}"), "5s")),
+        monitor("redis-flapping", 0, &redis(flapping, "5s")),
+        monitor("redis-slow", 0, &redis(slow, "100ms")),
+        monitor("redis-retries", 2, &redis(format!("127.0.0.1:{closed}"), "5s")),
+        monitor("postgres-down", 0, &sql("postgres", closed)),
+        monitor("mysql-down", 0, &sql("mysql", closed)),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    app.expect(&store, "redis-up", UP, &[]).await;
+    let down = app.expect(&store, "redis-down", DOWN, TO_DOWN).await;
+    assert!(reason(&down[0]).contains("connecting to 127.0.0.1"), "{down:?}");
+    let flaps = app.expect(&store, "redis-flapping", FLAPPING, FLAPS).await;
+    assert!(reason(&flaps[1]).starts_with("PING failed: LOADING"), "{flaps:?}");
+    let slow = app.expect(&store, "redis-slow", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&slow[0]), "timed out after 100ms");
+    app.expect(&store, "redis-retries", RETRIES, RETRIED).await;
+    for name in ["postgres-down", "mysql-down"] {
+        let down = app.expect(&store, name, DOWN, TO_DOWN).await;
+        assert!(reason(&down[0]).starts_with("connecting failed"), "{down:?}");
+        assert!(!reason(&down[0]).contains("pw@"), "{down:?}");
+    }
+    app.stop().await;
+}

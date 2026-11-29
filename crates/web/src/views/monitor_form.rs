@@ -187,8 +187,35 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                     (text("Grace", "grace", &form.grace,
                         Some("Extra time after the interval before a missing push counts; blank for none.")))
                 }
+                Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
             }
         }
+    }
+}
+
+/// A database check's fields: the connection URL, the query (not for
+/// Redis, which sends `PING`) and the timeout.
+fn database_fields(form: &MonitorForm) -> Markup {
+    let (example, timeout) = match form.kind {
+        Kind::Postgres => (
+            "Such as postgres://user:password@host:5432/db?sslmode=require.",
+            "For connecting and the query together.",
+        ),
+        Kind::Mysql => (
+            "Such as mysql://user:password@host:3306/db?ssl-mode=required.",
+            "For connecting and the query together.",
+        ),
+        _ => (
+            "Such as redis://:password@host:6379/0. No TLS (rediss://) yet.",
+            "For connecting, AUTH, SELECT and PING together.",
+        ),
+    };
+    html! {
+        (text("Connection URL", "url", &form.url, Some(example)))
+        @if form.kind != Kind::Redis {
+            (text("Query", "query", &form.query, Some("Run once connected; blank for SELECT 1.")))
+        }
+        (text("Timeout", "timeout", &form.timeout, Some(timeout)))
     }
 }
 

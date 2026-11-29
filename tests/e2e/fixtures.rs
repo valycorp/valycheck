@@ -178,3 +178,46 @@ pub fn pusher(
         }
     })
 }
+
+/// How a [`redis_server`] answers `PING`.
+#[derive(Clone, Copy)]
+pub enum Redis {
+    /// `+PONG`.
+    Up,
+    /// `+PONG` and an error in turn.
+    Flapping,
+    /// `+PONG` after [`SLOW`].
+    Slow,
+}
+
+/// A Redis server that answers each `PING` as `mode` says.
+pub async fn redis_server(mode: Redis) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(answer_redis(stream, mode, Arc::clone(&calls)));
+        }
+    });
+    addr
+}
+
+async fn answer_redis(mut stream: TcpStream, mode: Redis, calls: Arc<AtomicUsize>) {
+    let mut buf = [0_u8; 512];
+    while let Ok(1..) = stream.read(&mut buf).await {
+        let reply: &[u8] = match mode {
+            Redis::Up => b"+PONG\r\n",
+            Redis::Flapping if flip(&calls) => b"+PONG\r\n",
+            Redis::Flapping => b"-LOADING Redis is loading the dataset in memory\r\n",
+            Redis::Slow => {
+                sleep(SLOW).await;
+                b"+PONG\r\n"
+            }
+        };
+        if stream.write_all(reply).await.is_err() {
+            return;
+        }
+    }
+}

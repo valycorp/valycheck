@@ -71,6 +71,29 @@ interval = "24h"
 labels = { team = "infra", env = "prod" }
 check = { push = { token = "replace-me-with-a-long-random-token", grace = "1h" } }
 
+# Databases: connect, run `query` (default SELECT 1; Redis sends PING) and
+# disconnect, all within `timeout` (default 10s). The URL is the driver's, TLS
+# options included; a password in it is shown as *** in logs and errors.
+[[monitor]]
+name = "postgres"
+interval = "1m"
+labels = { team = "core", env = "prod" }
+check = { postgres = { url = "postgres://monitor:secret@db.example.com:5432/app?sslmode=require" } }
+
+[[monitor]]
+name = "mysql"
+interval = "1m"
+labels = { team = "core", env = "prod" }
+check = { mysql = { url = "mysql://monitor:secret@mysql.example.com:3306/app", query = "SELECT 1", timeout = "5s" } }
+
+# Redis: AUTH when the URL has a password, SELECT when it has a database.
+# rediss:// (TLS) is not supported yet.
+[[monitor]]
+name = "cache"
+interval = "30s"
+labels = { team = "core", env = "prod" }
+check = { redis = { url = "redis://:secret@cache.example.com:6379/0" } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.
