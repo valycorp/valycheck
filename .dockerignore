@@ -1,0 +1,15 @@
+# The build context is the workspace sources; everything else stays out.
+.git
+.github
+.backlog
+.claude
+.cursor
+.env
+.env.*
+plans
+reports
+target
+**/target
+Dockerfile
+.dockerignore
+*.profraw

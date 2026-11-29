@@ -36,6 +36,8 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
 | `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open) |
+| `VALYCHECK_BACKUP_INTERVAL` | Back up into `<data dir>/backups` this often, such as `1d` (default: off) |
+| `VALYCHECK_BACKUP_KEEP` | How many scheduled backups to keep (default `7`) |
 
 `examples/valycheck.toml` shows every check kind, receivers and routes;
 `valycheck --check-config --config examples/valycheck.toml` validates a file and
@@ -43,19 +45,76 @@ prints the effective settings. The admin account is created on the `/setup` page
 first start, or with `valycheck admin set-password --username <name>`, which reads the
 password from standard input and also resets a lost one (ending every session).
 
+## Backups
+
+All of valycheck's state is one SQLite file, `<data dir>/valycheck.db`. Back it up
+while valycheck runs (the copy is consistent, made with SQLite's `VACUUM INTO`):
+
+```sh
+valycheck backup /backups/valycheck-$(date -u +%Y%m%d).db   # refuses an existing file
+```
+
+With `VALYCHECK_BACKUP_INTERVAL` set, valycheck also backs up on its own into
+`<data dir>/backups` as `valycheck-<UTC time>.db` and keeps only the newest
+`VALYCHECK_BACKUP_KEEP`. Copy them off the machine: a backup on the same disk does
+not survive the disk.
+
+To restore, stop valycheck, replace the database with the backup and delete the old
+write-ahead log beside it, then start valycheck again:
+
+```sh
+cp /backups/valycheck-20261129.db data/valycheck.db
+rm -f data/valycheck.db-wal data/valycheck.db-shm
+```
+
 ## Ping checks
 
 Ping checks send ICMP echo requests. valycheck first opens an unprivileged ICMP
 datagram socket, which Linux allows when the process's group is in
 `net.ipv4.ping_group_range` (many distributions set `0 2147483647`, everyone), and
 falls back to a raw socket, which needs `CAP_NET_RAW`. When neither is allowed the
-check is down with a message saying so. To allow one:
+check is down with a message saying so. To allow one (for the Docker image, see
+[Running with Docker](#running-with-docker)):
 
 ```sh
 sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"   # unprivileged ping
 sudo setcap cap_net_raw+ep "$(command -v valycheck)"      # or: raw sockets
-docker run --cap-add NET_RAW ...                          # or, in Docker
 ```
+
+## Running with Docker
+
+The `Dockerfile` builds a release binary and runs it on Debian slim as a non-root
+user (uid 10001). Its SQLite file lives in the `/data` volume
+(`VALYCHECK_DATA_DIR=/data`) and it listens on `0.0.0.0:3001`. No image is published
+yet, so build it from a checkout:
+
+```sh
+docker build -t valycheck .
+docker run -d --name valycheck -p 3001:3001 -v valycheck-data:/data \
+  -e VALYCHECK_SECURE_COOKIE=false \
+  valycheck
+```
+
+`VALYCHECK_SECURE_COOKIE=false` is for plain HTTP; leave it out behind an HTTPS reverse
+proxy. To use a `valycheck.toml`, mount it and point `VALYCHECK_CONFIG` at it
+(`-v ./valycheck.toml:/etc/valycheck.toml:ro -e VALYCHECK_CONFIG=/etc/valycheck.toml`).
+A bind-mounted data directory must be writable by uid 10001.
+
+The image's `HEALTHCHECK` asks `/healthz` on port 3001 (with bash's `/dev/tcp`, as the
+image has no curl). If you change `VALYCHECK_LISTEN`'s port, override it with
+`--health-cmd` or turn it off with `--no-healthcheck`. Kubernetes ignores it: use an
+`httpGet` probe on `/healthz`.
+
+**Ping checks** need unprivileged ICMP sockets, as the process runs as a non-root user
+and so cannot use `CAP_NET_RAW` (Docker grants capabilities to root only). Docker
+20.10 and later, and Podman, already set `net.ipv4.ping_group_range` to
+`0 2147483647` inside each container. Elsewhere, set it per container:
+
+```sh
+docker run --sysctl net.ipv4.ping_group_range="0 2147483647" ...
+```
+
+In Kubernetes it is a safe sysctl, set in the pod's `securityContext.sysctls`.
 
 ## Development
 
