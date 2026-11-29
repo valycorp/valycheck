@@ -1,9 +1,10 @@
 ---
 id: TASK-0019
 title: 'checks: ICMP ping check'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:32'
 labels:
   - phase-1
   - checks
@@ -25,6 +26,13 @@ surge-ping with count + timeout. Prefer unprivileged ICMP datagram sockets (Linu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ping to 127.0.0.1 works in CI or the test is gated with a clear skip reason
-- [ ] #2 Permission failure yields a Down outcome with an actionable message
+- [x] #1 Ping to 127.0.0.1 works in CI or the test is gated with a clear skip reason
+- [x] #2 Permission failure yields a Down outcome with an actionable message
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+surge-ping Client opens an ICMP datagram socket first and itself falls back to a raw socket; when both fail with PermissionDenied the outcome is down with a message naming net.ipv4.ping_group_range, CAP_NET_RAW (setcap) and Docker --cap-add NET_RAW. Up when at least one of count echoes is answered (like ping(8)'s exit status), latency is the mean RTT; each echo waits checks::DEFAULT_TIMEOUT since PingCheck has no timeout field. The loopback test uses a runtime skip (eprintln + return) when the environment permits no ICMP socket; locally it pinged 127.0.0.1 for real. Documented in README "Ping checks"; TASK-0053 already lists ping permissions.
+<!-- SECTION:NOTES:END -->
