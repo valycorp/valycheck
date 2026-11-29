@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand, builder::BoolishValueParser};
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
-use valycheck_notify::{Alerting, NamedReceiver, RouteDef};
+use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp};
 use valycheck_web::StatusPage;
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
@@ -150,6 +150,7 @@ impl Settings {
             ),
             ("monitors", names.join(", ")),
             ("receivers", receivers.join(", ")),
+            ("smtp", file.smtp.as_ref().map_or_else(none, |s| format!("{}:{}", s.host, s.port))),
             ("routes", file.alerting.routes().routes().len().to_string()),
             ("status_pages", slugs.join(", ")),
         ] {
@@ -196,14 +197,17 @@ impl fmt::Display for Retention {
     }
 }
 
-/// `valycheck.toml`: the monitors, receivers, routes and status pages
-/// declared as code.
+/// `valycheck.toml`: the monitors, receivers, routes, SMTP server and
+/// status pages declared as code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
     /// The `[[monitor]]` tables, in file order, all [`Source::File`].
     pub monitors: Vec<Monitor>,
     /// The `[[receiver]]` and `[[route]]` tables, validated together.
     pub alerting: Alerting,
+    /// The `[smtp]` table, which every email receiver sends through; there
+    /// is one whenever there is an email receiver.
+    pub smtp: Option<Smtp>,
     /// The `[[status_page]]` tables, in file order, with unique slugs.
     pub status_pages: Vec<StatusPage>,
 }
@@ -218,6 +222,7 @@ struct FileDef {
     receiver: Vec<NamedReceiver>,
     #[serde(default)]
     route: Vec<RouteDef>,
+    smtp: Option<Smtp>,
     #[serde(default)]
     status_page: Vec<StatusPage>,
 }
@@ -234,7 +239,8 @@ impl FileConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
         let alerting = Alerting::new(def.receiver, def.route)?;
-        let config = Self { monitors: def.monitor, alerting, status_pages: def.status_page };
+        let config =
+            Self { monitors: def.monitor, alerting, smtp: def.smtp, status_pages: def.status_page };
         config.validate()?;
         Ok(config)
     }
@@ -254,6 +260,14 @@ impl FileConfig {
                 return Err(format!("status page slug `{}` is used more than once", page.slug));
             }
             page.check().map_err(|e| format!("status page `{}`: {e}", page.slug))?;
+        }
+        if self.smtp.is_none() {
+            let mut receivers = self.alerting.receivers().iter();
+            if let Some((name, _)) = receivers.find(|(_, r)| matches!(r, Receiver::Email(_))) {
+                return Err(format!(
+                    "receiver `{name}` sends email, which needs an [smtp] table: there is none"
+                ));
+            }
         }
         Ok(())
     }
