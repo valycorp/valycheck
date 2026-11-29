@@ -24,6 +24,7 @@ valycheck-checks.workspace = true
 valycheck-core.workspace = true
 valycheck-notify.workspace = true
 valycheck-store.workspace = true
+valycheck-web.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

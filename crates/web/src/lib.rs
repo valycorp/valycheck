@@ -7,6 +7,7 @@
 
 mod assets;
 mod auth;
+mod push;
 pub mod views;
 
 use std::io;
@@ -23,6 +24,7 @@ use tower_http::trace::TraceLayer;
 use valycheck_store::Store;
 
 pub use crate::auth::AuthConfig;
+pub use crate::push::{PushSink, UnknownToken};
 
 /// What every handler can reach.
 ///
@@ -35,13 +37,21 @@ pub struct AppState {
     store: Store,
     auth: AuthConfig,
     limiter: Arc<auth::Limiter>,
+    push: Arc<dyn PushSink>,
 }
 
 impl AppState {
     /// The state over `store`, with sessions set up by `auth`.
     #[must_use]
     pub fn new(store: Store, auth: AuthConfig) -> Self {
-        Self { store, auth, limiter: Arc::default() }
+        Self { store, auth, limiter: Arc::default(), push: Arc::new(push::NoPushes) }
+    }
+
+    /// Sends push reports to `sink`; without one every push token is unknown.
+    #[must_use]
+    pub fn with_push(mut self, sink: Arc<dyn PushSink>) -> Self {
+        self.push = sink;
+        self
     }
 }
 
@@ -56,6 +66,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/assets/{*path}", get(assets::serve))
         .merge(auth::routes())
+        .merge(push::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn(auth::csrf))
