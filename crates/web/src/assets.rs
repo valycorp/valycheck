@@ -1,4 +1,5 @@
-//! Static files embedded in the binary: the stylesheet and the vendored htmx.
+//! Static files embedded in the binary: the stylesheet, the vendored htmx and
+//! its SSE extension.
 //!
 //! Pages link to [`url`], which carries a content hash in its query (`?v=…`).
 //! A request whose `v` matches the embedded file is cached for a year as
@@ -18,6 +19,8 @@ use crate::views;
 pub const STYLESHEET: &str = "app.css";
 /// The vendored htmx release (see `assets/README.md`).
 pub const HTMX: &str = "htmx.min.js";
+/// The vendored htmx SSE extension (see `assets/README.md`).
+pub const HTMX_SSE: &str = "htmx-ext-sse.min.js";
 
 /// `Cache-Control` for a request that names the current version.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -113,13 +116,17 @@ mod tests {
     use axum::response::Response;
     use tower::ServiceExt;
 
-    use super::{Assets, HTMX, STYLESHEET, hex, url};
+    use super::{Assets, HTMX, HTMX_SSE, STYLESHEET, hex, url};
     use crate::router;
     use crate::test_support::state;
 
     /// The embedded sha256 recorded in `assets/README.md` for the vendored htmx
     /// 2.0.11: the upstream file plus the final newline the EOF gate requires.
     const HTMX_SHA256: &str = "7f14135fe8ee3ed5f1a85fea21ba4dfba8236d697c4f95ab575d1c9091bb06ca";
+    /// The embedded sha256 recorded in `assets/README.md` for the vendored htmx
+    /// SSE extension 2.2.4, again with a final newline.
+    const HTMX_SSE_SHA256: &str =
+        "cd2a733fbe906a4d4f905cc1d8040d0a06504a6ee005bbcfafea8aac157e48fe";
 
     async fn get(uri: &str, if_none_match: Option<&str>) -> Response {
         let mut request = Request::get(uri);
@@ -141,11 +148,19 @@ mod tests {
         assert_eq!(hex(&file.metadata.sha256_hash()), HTMX_SHA256);
     }
 
+    #[test]
+    fn vendored_htmx_sse_matches_the_pinned_checksum() {
+        let file = Assets::get(HTMX_SSE).unwrap();
+        assert_eq!(hex(&file.metadata.sha256_hash()), HTMX_SSE_SHA256);
+    }
+
     #[tokio::test]
     async fn assets_are_served_with_their_content_type() {
-        for (name, content_type) in
-            [(STYLESHEET, "text/css; charset=utf-8"), (HTMX, "text/javascript; charset=utf-8")]
-        {
+        for (name, content_type) in [
+            (STYLESHEET, "text/css; charset=utf-8"),
+            (HTMX, "text/javascript; charset=utf-8"),
+            (HTMX_SSE, "text/javascript; charset=utf-8"),
+        ] {
             let response = get(&format!("/assets/{name}"), None).await;
             assert_eq!(response.status(), StatusCode::OK, "{name}");
             assert_eq!(header_of(&response, header::CONTENT_TYPE), content_type);
