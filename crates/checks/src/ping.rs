@@ -12,11 +12,15 @@ use std::{
     time::Duration,
 };
 
-use surge_ping::{Client, Config, ICMP, PingIdentifier, PingSequence};
+use surge_ping::{Client, Config, ICMP, IcmpPacket, PingIdentifier, PingSequence};
 use tokio::net::lookup_host;
 use valycheck_core::{Outcome, PingCheck};
 
 use crate::{down, up};
+
+/// The ICMP type of an echo reply, for IPv4 and for IPv6.
+const ECHO_REPLY_V4: u8 = 0;
+const ECHO_REPLY_V6: u8 = 129;
 
 /// The echo payload; its content does not matter.
 const PAYLOAD: [u8; 16] = [0; 16];
@@ -43,8 +47,11 @@ pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
     let mut last_error = None;
     for seq in 0..check.count.get() {
         match pinger.ping(PingSequence(u16::from(seq)), &PAYLOAD).await {
-            Ok((_reply, rtt)) => rtts.push(rtt),
-            Err(err) => last_error = Some(err),
+            Ok((reply, rtt)) => match not_echo_reply(&reply) {
+                None => rtts.push(rtt),
+                Some(reason) => last_error = Some(reason),
+            },
+            Err(err) => last_error = Some(err.to_string()),
         }
     }
     match (mean(&rtts), last_error) {
@@ -52,9 +59,30 @@ pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
         (None, err) => down(format!(
             "no reply from {ip} to {} echo request(s): {}",
             check.count,
-            err.map_or_else(|| "no error reported".to_owned(), |err| err.to_string())
+            err.unwrap_or_else(|| "no error reported".to_owned())
         )),
     }
+}
+
+/// Why `reply` does not answer an echo request, or `None` when it is an echo
+/// reply. surge-ping also hands back the ICMP errors a router sends about the
+/// request (destination unreachable, time exceeded); those are failed probes.
+fn not_echo_reply(reply: &IcmpPacket) -> Option<String> {
+    let (kind, code, echo_reply, from) = match reply {
+        IcmpPacket::V4(packet) => (
+            packet.get_icmp_type().0,
+            packet.get_icmp_code().0,
+            ECHO_REPLY_V4,
+            IpAddr::V4(packet.get_source()),
+        ),
+        IcmpPacket::V6(packet) => (
+            packet.get_icmpv6_type().0,
+            packet.get_icmpv6_code().0,
+            ECHO_REPLY_V6,
+            IpAddr::V6(packet.get_source()),
+        ),
+    };
+    (kind != echo_reply).then(|| format!("ICMP type {kind} code {code} from {from}"))
 }
 
 /// The address to ping: `host` itself when it is an IP address, else the
@@ -101,7 +129,9 @@ fn mean(rtts: &[Duration]) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU8;
+    use std::{net::Ipv6Addr, num::NonZeroU8};
+
+    use surge_ping::Icmpv6Packet;
 
     use valycheck_core::Verdict;
 
@@ -139,6 +169,31 @@ mod tests {
     fn other_socket_errors_are_reported_as_is() {
         let err = io::Error::other("boom");
         assert_eq!(socket_error(&err), "cannot open an ICMP socket: boom");
+    }
+
+    /// An IPv6 ICMP message of `kind` and `code` quoting an echo request to
+    /// `target`, as a router sends it; for an echo reply the quote is ignored.
+    fn icmpv6(kind: u8, code: u8, target: Ipv6Addr) -> Vec<u8> {
+        let mut icmp = vec![kind, code, 0, 0, 0, 0, 0, 0];
+        icmp.extend_from_slice(&[0x60, 0, 0, 0, 0, 8, 58, 64]);
+        icmp.extend_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        icmp.extend_from_slice(&target.octets());
+        icmp.extend_from_slice(&[128, 0, 0, 0, 0, 1, 0, 0]);
+        icmp
+    }
+
+    #[test]
+    fn only_an_echo_reply_counts() {
+        let target: Ipv6Addr = "2001:db8::2".parse().unwrap();
+        let router: Ipv6Addr = "2001:db8::1".parse().unwrap();
+
+        let reply = Icmpv6Packet::decode(&icmpv6(ECHO_REPLY_V6, 0, target), target).unwrap();
+        assert_eq!(not_echo_reply(&IcmpPacket::V6(reply)), None);
+
+        // Destination unreachable, no route.
+        let error = Icmpv6Packet::decode(&icmpv6(1, 0, target), router).unwrap();
+        let reason = not_echo_reply(&IcmpPacket::V6(error)).unwrap();
+        assert_eq!(reason, "ICMP type 1 code 0 from 2001:db8::1");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::{
 
 use hickory_resolver::{
     TokioResolver,
-    config::{ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts},
+    config::{ConnectionConfig, NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts},
     net::{NetError, runtime::TokioRuntimeProvider},
     proto::rr::RecordType as WireType,
 };
@@ -48,7 +48,8 @@ pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
 }
 
 /// A resolver for one lookup: `server`, over UDP then TCP, or the system's
-/// resolver when `None`. No cache, so every run asks the server.
+/// resolver when `None`. No cache and no hosts file, so every run asks the
+/// server.
 fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolver, NetError> {
     let mut builder = match server {
         Some(addr) => {
@@ -71,6 +72,7 @@ fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolv
     opts.timeout = timeout;
     opts.attempts = 1;
     opts.cache_size = 0;
+    opts.use_hosts_file = ResolveHosts::Never;
     builder.build()
 }
 
@@ -242,6 +244,33 @@ mod tests {
         let dns = check(server, "www.example.test.", RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
         assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{outcome:?}");
+    }
+
+    /// A name the system hosts file maps to an IPv4 address, other than the
+    /// `localhost` names, which the resolver answers itself (RFC 6761).
+    fn hosts_file_name() -> Option<String> {
+        let hosts = std::fs::read_to_string("/etc/hosts").ok()?;
+        hosts.lines().find_map(|line| {
+            let mut fields = line.split('#').next()?.split_whitespace();
+            fields.next()?.parse::<Ipv4Addr>().ok()?;
+            fields.find(|name| !name.contains("localhost")).map(|name| format!("{name}."))
+        })
+    }
+
+    /// Where the hosts file has no such name, the test is skipped at run time,
+    /// saying so: that is the environment, not the check.
+    #[tokio::test]
+    async fn hosts_file_does_not_answer_for_the_server() {
+        let Some(name) = hosts_file_name() else {
+            eprintln!("skipped: /etc/hosts maps no non-localhost name to an IPv4 address");
+            return;
+        };
+        // The silent server must still be asked, and its silence fail the check.
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server = silent.local_addr().unwrap();
+        let dns = check(server, &name, RecordType::A, &[]);
+        let outcome = run(&dns, Duration::from_millis(300)).await;
+        assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{name}: {outcome:?}");
     }
 
     #[test]
