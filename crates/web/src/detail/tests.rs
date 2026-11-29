@@ -54,12 +54,22 @@ async fn detail_shows_health_cert_charts_and_beats() {
     let api = http("my api");
     store.insert_monitor(&api).await.unwrap();
     let now = Timestamp::now();
+    // Both beats in the last complete 15-minute bar, whatever the wall clock says,
+    // so that bar is degraded (half up) rather than one down bar and one up bar.
+    let bar = 15 * 60;
+    let into_bar = now.as_second().rem_euclid(bar);
     let down = Verdict::Down { reason: "status 503 not in 2xx".to_owned() };
     store
-        .append_beat(&beat(&api, ago(now, 30 * 60), down, Health::Pending { attempt: 1 }, 7))
+        .append_beat(&beat(
+            &api,
+            ago(now, into_bar + bar - 60),
+            down,
+            Health::Pending { attempt: 1 },
+            7,
+        ))
         .await
         .unwrap();
-    let mut up = beat(&api, ago(now, 20 * 60), Verdict::Up, Health::Up, 42);
+    let mut up = beat(&api, ago(now, into_bar + bar - 6 * 60), Verdict::Up, Health::Up, 42);
     up.outcome.cert_expires_at =
         Some(now.checked_add(SignedDuration::from_hours(30 * 24 + 1)).unwrap());
     store.append_beat(&up).await.unwrap();
