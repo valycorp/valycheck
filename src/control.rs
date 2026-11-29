@@ -1,6 +1,9 @@
-//! The web UI's [`MonitorControl`] over the scheduler's command channel.
+//! The web UI's [`MonitorControl`] over the scheduler's command channel,
+//! and [`Control`], which also resolves a deleted monitor's open alert.
 
+use jiff::Timestamp;
 use valycheck_core::{Monitor, MonitorId};
+use valycheck_notify::DispatchHandle;
 use valycheck_web::{ControlFuture, MonitorControl, SchedulerStopped};
 
 use crate::scheduler::{Command, Handle};
@@ -25,13 +28,58 @@ impl MonitorControl for Handle {
     }
 }
 
+/// The web UI's control: the scheduler's, plus the dispatcher, so that a
+/// monitor about to be deleted has its open alert resolved (and the
+/// receivers told) before its alerts are deleted with it.
+#[derive(Debug, Clone)]
+pub struct Control {
+    scheduler: Handle,
+    alerts: DispatchHandle,
+}
+
+impl Control {
+    /// Controls the monitors through `scheduler` and their alerts through
+    /// `alerts`.
+    pub const fn new(scheduler: Handle, alerts: DispatchHandle) -> Self {
+        Self { scheduler, alerts }
+    }
+
+    /// The scheduler's handle.
+    pub const fn scheduler(&self) -> &Handle {
+        &self.scheduler
+    }
+}
+
+impl MonitorControl for Control {
+    fn add(&self, monitor: Monitor) -> ControlFuture<'_> {
+        self.scheduler.add(monitor)
+    }
+
+    fn restart(&self, id: MonitorId) -> ControlFuture<'_> {
+        self.scheduler.restart(id)
+    }
+
+    /// Stops the monitor, then resolves its open alert and waits until that
+    /// is stored. Removing is only done to delete.
+    fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
+        Box::pin(async move {
+            self.scheduler.remove(id.clone()).await?;
+            if self.alerts.resolve(&id, Timestamp::now()).await.is_err() {
+                tracing::debug!(monitor = %id, "the dispatcher has stopped; alert not resolved");
+            }
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use tokio::sync::broadcast;
     use tokio_util::sync::CancellationToken;
-    use valycheck_core::{Check, Health, Labels, Source, TcpCheck};
+    use valycheck_core::{Check, Health, Labels, Source, TcpCheck, Transition};
+    use valycheck_notify::{AlertStore, Clock, Dispatcher, Notification, Notifier, RouteTree};
     use valycheck_store::Store;
 
     use super::*;
@@ -49,10 +97,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap()
     }
 
-    #[tokio::test]
-    async fn the_handle_controls_the_scheduler_until_it_stops() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    /// A stored UI monitor, paused, so its task runs no check and needs no
+    /// network.
+    async fn paused_monitor(store: &Store) -> Monitor {
         let monitor = Monitor {
             id: MonitorId::new("ui-1"),
             name: "db".to_owned(),
@@ -63,8 +110,15 @@ mod tests {
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
         };
         store.insert_monitor(&monitor).await.unwrap();
-        // Paused, so the task runs no check and needs no network.
         store.set_state(&monitor.id, Health::Paused).await.unwrap();
+        monitor
+    }
+
+    #[tokio::test]
+    async fn the_handle_controls_the_scheduler_until_it_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let monitor = paused_monitor(&store).await;
 
         let shutdown = CancellationToken::new();
         let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
@@ -83,6 +137,53 @@ mod tests {
         shutdown.cancel();
         supervisor.await.unwrap();
         assert_eq!(control.restart(monitor.id.clone()).await, Err(SchedulerStopped));
+        store.close().await;
+    }
+
+    /// Sends nothing anywhere.
+    struct Quiet;
+
+    #[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
+    impl Notifier for Quiet {
+        async fn notify(&self, _: &Notification) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_resolves_the_open_alert_before_it_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let monitor = paused_monitor(&store).await;
+        let shutdown = CancellationToken::new();
+        let (dispatcher, alerts) = Dispatcher::new(
+            RouteTree::default(),
+            store.clone(),
+            Quiet,
+            Clock::system(),
+            shutdown.clone(),
+        );
+        let dispatcher = tokio::spawn(dispatcher.run());
+        let down = Transition { from: Health::Up, to: Health::Down, at: Timestamp::now() };
+        alerts.transition(&monitor, down).await.unwrap();
+        let open = async || AlertStore::open_alerts(&store).await.unwrap().len();
+        let wait = async {
+            while open().await == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap();
+
+        let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
+        let supervisor = tokio::spawn(scheduler.run());
+        let control = Control::new(handle, alerts);
+        control.remove(monitor.id.clone()).await.unwrap();
+        // Stored as resolved already, so deleting the monitor loses nothing.
+        assert_eq!(open().await, 0);
+
+        shutdown.cancel();
+        supervisor.await.unwrap();
+        dispatcher.await.unwrap();
         store.close().await;
     }
 }

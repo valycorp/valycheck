@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use valycheck_core::{Monitor, MonitorId, Transition};
@@ -199,7 +199,9 @@ impl std::error::Error for Stopped {}
 #[derive(Debug)]
 enum Input {
     Transition(Box<Monitor>, Transition),
-    Resolve(MonitorId, Timestamp),
+    /// Answered once the alert is resolved and stored.
+    Resolve(MonitorId, Timestamp, oneshot::Sender<()>),
+    Routes(RouteTree),
 }
 
 /// The cheap, cloneable side of the dispatcher.
@@ -225,16 +227,35 @@ impl DispatchHandle {
         self.inputs.send(input).await.map_err(|_| Stopped)
     }
 
-    /// Resolves `monitor`'s open alert, if any, at `at`. For a monitor
-    /// that enters maintenance, is paused or is removed: none of those emits
-    /// a transition, and leaving them starts again from up, so without this
-    /// its alert would fire forever.
+    /// Resolves `monitor`'s open alert, if any, at `at`, and returns once
+    /// the resolved alert is stored. For a monitor that enters maintenance,
+    /// is paused or is removed: none of those emits a transition, and leaving
+    /// them starts again from up, so without this its alert would fire
+    /// forever. A monitor about to be deleted is resolved first, so the
+    /// write lands before its alerts are deleted with it.
     ///
     /// # Errors
     ///
     /// [`Stopped`] when the dispatcher has stopped.
     pub async fn resolve(&self, monitor: &MonitorId, at: Timestamp) -> Result<(), Stopped> {
-        self.inputs.send(Input::Resolve(monitor.clone(), at)).await.map_err(|_| Stopped)
+        let (done, stored) = oneshot::channel();
+        self.inputs.send(Input::Resolve(monitor.clone(), at, done)).await.map_err(|_| Stopped)?;
+        stored.await.map_err(|_| Stopped)
+    }
+
+    /// Routes every alert by `routes` from now on: the open alerts, and
+    /// the resolved ones not yet notified, are regrouped at once. A group
+    /// whose key and receiver stay the same keeps its notification log, so
+    /// it is not notified again; a receiver that gains a group hears about
+    /// it after the group's `group_wait`, counted from each alert's start. A
+    /// receiver that loses a group is not told about it again, as
+    /// Alertmanager does on a reload.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] when the dispatcher has stopped.
+    pub async fn set_routes(&self, routes: RouteTree) -> Result<(), Stopped> {
+        self.inputs.send(Input::Routes(routes)).await.map_err(|_| Stopped)
     }
 }
 
@@ -356,12 +377,30 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                     self.update(monitor.id, alert).await;
                 }
             }
-            Input::Resolve(monitor, at) => {
+            Input::Resolve(monitor, at, done) => {
                 if let Some(mut alert) = self.open.get(&monitor).cloned() {
                     alert.resolve(at);
                     self.update(monitor, alert).await;
                 }
+                // The caller may have given up waiting; nothing to do then.
+                let _ = done.send(());
             }
+            Input::Routes(routes) => self.regroup(routes),
+        }
+    }
+
+    /// Swaps in `routes` and puts every alert in a group, or open, into
+    /// the groups `routes` give it.
+    fn regroup(&mut self, routes: RouteTree) {
+        let now = self.clock.now();
+        let mut alerts = self.groups.alerts();
+        for alert in self.open.values() {
+            alerts.insert(alert.fingerprint(), alert.clone());
+        }
+        self.routes = routes;
+        self.groups = Groups::default();
+        for alert in alerts.values() {
+            self.groups.insert(&self.routes, alert, now);
         }
     }
 

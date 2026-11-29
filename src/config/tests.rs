@@ -35,6 +35,10 @@ retries = 2
 labels = { team = "core", env = "prod" }
 check = { http = { url = "https://api.example.com/health", assert = [{ status = "2xx" }, { body_contains = "ok" }] } }
 
+[smtp]
+host = "smtp.example.com"
+from = "valycheck@example.com"
+
 [[receiver]]
 name = "oncall-mail"
 email = { to = ["ops@example.com"] }
@@ -157,6 +161,23 @@ fn plan_example_parses_and_validates() {
     let routes: Vec<&str> =
         alerting.routes().matches(alert.labels()).iter().map(|r| r.receiver()).collect();
     assert_eq!(routes, ["oncall-mail"]);
+
+    let smtp = config.smtp.as_ref().unwrap();
+    assert_eq!((smtp.host.as_str(), smtp.port), ("smtp.example.com", 587));
+    let summary = settings(&[]).summary(&config);
+    assert!(summary.contains("smtp = smtp.example.com:587\n"), "{summary}");
+}
+
+#[test]
+fn an_email_receiver_needs_the_smtp_table() {
+    let without = PLAN_EXAMPLE
+        .replace("[smtp]\nhost = \"smtp.example.com\"\nfrom = \"valycheck@example.com\"\n", "");
+    assert_ne!(without, PLAN_EXAMPLE);
+    assert_invalid(&without, &["receiver `oncall-mail` sends email", "[smtp]"]);
+    // Webhooks alone need none.
+    let hook = "[[receiver]]\nname = \"r\"\nwebhook = { url = \"https://h\" }\n";
+    assert_eq!(FileConfig::parse(hook).unwrap().smtp, None);
+    assert_invalid("[smtp]\nhost = \"h\"\nfrom = \"a@b.c\"\nport = \"x\"", &["port"]);
 }
 
 #[test]

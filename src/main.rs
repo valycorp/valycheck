@@ -3,12 +3,13 @@
 
 mod admin;
 mod app;
+mod backup;
 mod config;
 mod control;
 mod jobs;
 mod scheduler;
 
-use std::{error::Error, process::ExitCode};
+use std::{error::Error, path::Path, process::ExitCode};
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
@@ -18,8 +19,10 @@ use crate::config::{AdminCommand, Command, Settings};
 
 fn main() -> ExitCode {
     let settings = Settings::parse();
-    if let Some(Command::Admin { action }) = &settings.command {
-        return admin_command(&settings, action);
+    match &settings.command {
+        Some(Command::Admin { action }) => return admin_command(&settings, action),
+        Some(Command::Backup { path }) => return backup_command(&settings, path),
+        None => {}
     }
     let file = match settings.load_file() {
         Ok(file) => file,
@@ -50,6 +53,17 @@ fn main() -> ExitCode {
 fn fail(err: &dyn std::fmt::Display) -> ExitCode {
     eprintln!("valycheck: {err}");
     ExitCode::FAILURE
+}
+
+/// Runs `valycheck backup <path>` against the store in the data directory.
+fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
+    match backup::once(&settings.data_dir, path) {
+        Ok(()) => {
+            println!("backed up to {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
 }
 
 /// Runs `valycheck admin <action>` against the store in the data directory.

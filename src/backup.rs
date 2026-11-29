@@ -1,0 +1,306 @@
+//! Backups: `valycheck backup <path>` and the scheduled backup job.
+//!
+//! Both copy the live database with [`Store::backup`], so neither stops the
+//! monitor. Scheduled backups are off unless `VALYCHECK_BACKUP_INTERVAL` is
+//! set; they go to `<data_dir>/backups` as `valycheck-<UTC time>.db`, and
+//! after each one only the newest `VALYCHECK_BACKUP_KEEP` are kept.
+
+use std::{
+    error::Error,
+    fmt, io,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::Duration,
+};
+
+use jiff::Timestamp;
+use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
+use valycheck_store::Store;
+
+use crate::{
+    app,
+    config::{Retention, Settings},
+};
+
+/// The scheduled backups' directory, inside the data directory.
+pub const DIR: &str = "backups";
+
+/// A scheduled backup's file name is `PREFIX`, its UTC time in `TIME`
+/// format, then `SUFFIX`, so names sort by time.
+const PREFIX: &str = "valycheck-";
+const TIME: &str = "%Y%m%dT%H%M%SZ";
+const SUFFIX: &str = ".db";
+/// What [`Store::backup`] appends to a backup's name while writing it.
+const PARTIAL: &str = ".partial";
+
+/// The scheduled backup settings.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct BackupSettings {
+    /// How often to back up into `<data_dir>/backups`, such as `1d` or
+    /// `6h` (at least `1m`); no scheduled backups without it.
+    #[arg(long, env = "VALYCHECK_BACKUP_INTERVAL")]
+    pub backup_interval: Option<Every>,
+    /// How many scheduled backups to keep; older ones are deleted.
+    #[arg(long, env = "VALYCHECK_BACKUP_KEEP", default_value = "7")]
+    pub backup_keep: NonZeroUsize,
+}
+
+/// How often scheduled backups run: a duration of at least a minute, so
+/// two backups never share a file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Every(Retention);
+
+impl Every {
+    /// The shortest interval.
+    const MIN: Duration = Duration::from_mins(1);
+
+    /// The length of time as a [`Duration`].
+    pub const fn as_duration(&self) -> Duration {
+        self.0.as_duration()
+    }
+}
+
+impl FromStr for Every {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let every = Self(s.parse()?);
+        if every.as_duration() < Self::MIN {
+            return Err(format!("{s:?} is too short; back up at most once a minute"));
+        }
+        Ok(every)
+    }
+}
+
+impl fmt::Display for Every {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Runs `valycheck backup <dest>`: copies the database in `data_dir` to
+/// `dest`, which must not exist.
+///
+/// # Errors
+///
+/// When there is no database in `data_dir`, it cannot be opened, or the
+/// backup fails.
+#[tokio::main(flavor = "current_thread")]
+pub async fn once(data_dir: &Path, dest: &Path) -> Result<(), Box<dyn Error>> {
+    let db = data_dir.join(app::DB_FILE);
+    if !db.try_exists()? {
+        return Err(format!("no database at {}", db.display()).into());
+    }
+    let store = Store::open(&db).await?;
+    let result = store.backup(dest).await;
+    store.close().await;
+    Ok(result?)
+}
+
+/// Starts the scheduled backups when `settings` asks for them; they stop
+/// on `shutdown`.
+pub fn spawn(settings: &Settings, store: &Store, shutdown: &CancellationToken) {
+    if let Some(every) = &settings.backup.backup_interval {
+        let dir = settings.data_dir.join(DIR);
+        let keep = settings.backup.backup_keep;
+        tracing::info!("backing up every {every} into {}, keeping {keep}", dir.display());
+        let job = scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone());
+        tokio::spawn(job);
+    }
+}
+
+/// Backs up into `dir` every `every`, first one `every` from now, keeping
+/// the newest `keep`, until `shutdown`. A backup cut short by shutdown
+/// leaves only a `.partial` file, which the next run deletes.
+async fn scheduled(
+    store: Store,
+    dir: PathBuf,
+    every: Duration,
+    keep: NonZeroUsize,
+    shutdown: CancellationToken,
+) {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticks.tick().await; // the first tick is now: skip it
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = ticks.tick() => {}
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = run_once(&store, &dir, keep, Timestamp::now()) => {}
+        }
+    }
+}
+
+/// One backup at `now`, then the rotation; a failure is logged and the
+/// next run tries again.
+async fn run_once(store: &Store, dir: &Path, keep: NonZeroUsize, now: Timestamp) {
+    match backup_into(store, dir, now).await {
+        Ok(path) => tracing::info!("backed up to {}", path.display()),
+        Err(e) => {
+            tracing::error!("scheduled backup failed: {e}");
+            return;
+        }
+    }
+    match rotate(dir, keep) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("deleted {n} old backup file(s)"),
+        Err(e) => tracing::error!("rotating backups failed: {e}"),
+    }
+}
+
+/// Backs up into a new file in `dir` named for `now`.
+async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBuf, Box<dyn Error>> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{PREFIX}{}{SUFFIX}", now.strftime(TIME)));
+    store.backup(&path).await?;
+    Ok(path)
+}
+
+/// Deletes all but the newest `keep` scheduled backups in `dir`, and any
+/// `.partial` one left by an interrupted run; returns how many it deleted.
+/// Other files are left alone.
+fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
+    let mut backups = Vec::new();
+    let mut partial = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if is_backup(name) {
+            backups.push(name.to_owned());
+        } else if name.strip_suffix(PARTIAL).is_some_and(is_backup) {
+            partial.push(name.to_owned());
+        }
+    }
+    let doomed: Vec<String> = expired(backups, keep).into_iter().chain(partial).collect();
+    for name in &doomed {
+        std::fs::remove_file(dir.join(name))?;
+    }
+    Ok(doomed.len())
+}
+
+/// Whether `name` is a scheduled backup's file name.
+fn is_backup(name: &str) -> bool {
+    name.strip_prefix(PREFIX)
+        .and_then(|rest| rest.strip_suffix(SUFFIX))
+        .is_some_and(|time| jiff::fmt::strtime::parse(TIME, time).is_ok())
+}
+
+/// The backup names to delete so the newest `keep` remain: the oldest,
+/// since names sort by time.
+fn expired(mut names: Vec<String>, keep: NonZeroUsize) -> Vec<String> {
+    names.sort_unstable();
+    names.truncate(names.len().saturating_sub(keep.get()));
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keep(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
+    fn at(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn the_oldest_expire_first() {
+        let names = [
+            "valycheck-20260103T000000Z.db",
+            "valycheck-20260101T000000Z.db",
+            "valycheck-20260102T000000Z.db",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            expired(names, keep(1)),
+            ["valycheck-20260101T000000Z.db", "valycheck-20260102T000000Z.db"]
+        );
+        assert_eq!(expired(vec!["valycheck-20260101T000000Z.db".to_owned()], keep(1)), [""; 0]);
+    }
+
+    #[test]
+    fn only_scheduled_backup_names_count() {
+        assert!(is_backup("valycheck-20261129T150000Z.db"));
+        for other in [
+            "valycheck.db",
+            "valycheck-latest.db",
+            "valycheck-20261129T150000Z.db.partial",
+            "mine-20261129T150000Z.db",
+        ] {
+            assert!(!is_backup(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_interval_is_at_least_a_minute() {
+        assert_eq!("1m".parse::<Every>().unwrap().as_duration(), Duration::from_mins(1));
+        assert_eq!("1d".parse::<Every>().unwrap().to_string(), "1d");
+        for bad in ["59s", "0s", "-1h", "often"] {
+            assert!(bad.parse::<Every>().is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_runs_keep_the_newest_n() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(&data.path().join(app::DB_FILE)).await.unwrap();
+        let dir = data.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        std::fs::write(dir.join("valycheck-20250101T000000Z.db.partial"), "crash").unwrap();
+
+        for minute in 0..5 {
+            run_once(&store, &dir, keep(3), at(&format!("2026-11-29T15:0{minute}:00Z"))).await;
+        }
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "notes.txt",
+                "valycheck-20261129T150200Z.db",
+                "valycheck-20261129T150300Z.db",
+                "valycheck-20261129T150400Z.db",
+            ]
+        );
+        let newest = Store::open(&dir.join("valycheck-20261129T150400Z.db")).await.unwrap();
+        newest.close().await;
+        store.close().await;
+    }
+
+    #[test]
+    fn backing_up_without_a_database_fails_and_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let dest = data.path().join("copy.db");
+        let err = once(data.path(), &dest).unwrap_err();
+        assert!(err.to_string().contains("no database"), "{err}");
+        assert!(!data.path().join(app::DB_FILE).exists());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn backing_up_copies_the_data_dir_database() {
+        let data = tempfile::tempdir().unwrap();
+        let dest = data.path().join("copy.db");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let store = Store::open(&data.path().join(app::DB_FILE)).await.unwrap();
+            store.close().await;
+        });
+        once(data.path(), &dest).unwrap();
+        assert!(dest.exists());
+        assert!(once(data.path(), &dest).is_err(), "an existing file is not overwritten");
+    }
+}

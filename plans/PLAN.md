@@ -113,6 +113,10 @@ retries = 2
 labels = { team = "core", env = "prod" }
 check = { http = { url = "https://api.example.com/health", assert = [{ status = "2xx" }, { body_contains = "ok" }] } }
 
+[smtp]
+host = "smtp.example.com"
+from = "valycheck@example.com"
+
 [[receiver]]
 name = "oncall-mail"
 email = { to = ["ops@example.com"] }
@@ -338,6 +342,23 @@ own random token.
   type (`views::status::Entry`) that has no field for ids, labels, check targets or latency. The overall state ranks
   down (all: major outage, some: partial) over pending (degraded) over maintenance; paused and unchecked monitors do
   not count. The page has its own layout without the dashboard navigation or scripts and refreshes every 60 s.
+- 2026-11-29: alerting is wired into the binary (`src/app/alerting.rs`). A config with an email receiver and no
+  `[smtp]` table is rejected; the mailer is built at startup (`password_env` read then, and again on a reload only
+  when `[smtp]` changed). One notifier routes each notification by receiver name and counts it in
+  `valycheck_notifications_total`. Scheduler transitions go to the dispatcher with the monitor as stored; a monitor
+  that starts paused or in maintenance, leaves the file on reload, or is deleted in the UI has its open alert
+  resolved (`DispatchHandle::resolve` now returns once the resolution is stored, so a delete cannot race the
+  cascade). SIGHUP reloads receivers and routes live: `DispatchHandle::set_routes` regroups the open alerts and the
+  resolved ones not yet notified under the new routes. A group whose key and receiver are unchanged keeps its log
+  and is not notified again; a receiver that gains a group is notified at once (its alerts are older than
+  `group_wait`); a receiver that loses a group is not told it resolved, as with Alertmanager's reload.
+- 2026-11-29: backups landed. `Store::backup(dest)` runs `VACUUM INTO` on a `<dest>.partial` file beside `dest` and
+  renames it into place, refusing an existing `dest` (`Error::Backup`); writers keep going while it runs.
+  `valycheck backup <path>` copies the database in the data dir (and fails, creating nothing, when there is none).
+  Scheduled backups are off by default: `VALYCHECK_BACKUP_INTERVAL` (at least `1m`, so names never collide; the
+  first one runs one interval after start) writes `<data_dir>/backups/valycheck-<YYYYMMDDTHHMMSSZ>.db`, then deletes
+  all but the newest `VALYCHECK_BACKUP_KEEP` (default 7) such files and any stale `.partial` one; other files in the
+  directory are left alone. Restore is manual: stop the server, replace `valycheck.db`, drop its `-wal`/`-shm`.
 - 2026-11-29: Docker image landed on Debian slim, not distroless: the `HEALTHCHECK` needs a shell (bash's
   `/dev/tcp` asks `/healthz`; no curl, no healthcheck mode in the binary) and TLS needs `ca-certificates`. The
   build pins `rust:<mise version>-slim-trixie` and `debian:trixie-slim` by digest and runs `apt-get upgrade` for
