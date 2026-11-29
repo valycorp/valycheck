@@ -254,6 +254,28 @@ own random token.
   from the store, so one that returns unchanged is revived too; until the UI can pause file monitors, Paused on a file
   monitor means "not in the config". Deleting such orphans is a UI action (TASK-0033). Logging is `tracing` with `tracing-subscriber` (fmt,
   env-filter) driven by `VALYCHECK_LOG`.
+- 2026-11-29: metrics landed (`prometheus-client`, one registry per `Metrics`, no global one; Prometheus text
+  format 0.0.4). `valycheck_web::Metrics` is shared by the scheduler (`Scheduler::with_metrics`) and the web server
+  (`AppState::with_metrics`); the store is not instrumented itself, its callers time their queries
+  (`valycheck_store_query_duration_seconds{query}`). HTTP metrics are labelled by the matched route pattern, never the
+  raw path. `/metrics/monitors` is built per scrape from the store: `valycheck_monitor_up` is the latest check's
+  verdict (absent before the first), `health{state}` the current health (a monitor with no stored health counts as up,
+  as the scheduler starts it), and response time and certificate expiry come from the latest beat only. User label
+  names are sanitized to the Prometheus charset (`label_name` in core: other characters become `_`, a leading digit
+  gets a `_` prefix). The reserved label names move to core (`RESERVED_LABELS`: `alertname`, `kind`, `monitor`,
+  `state`), and `check_labels` rejects a reserved name, a `__` prefix or two labels sanitizing to the same name.
+- 2026-11-29: monitor management in the UI. Forms post as plain same-origin HTML forms (`/monitors/new`,
+  `/monitors/{id}/edit`, `/monitors/{id}/{pause,resume,delete}`); htmx only adds assertion rows and confirms a
+  delete. A form parses through the core types plus `Monitor::check_rules` (minimum interval 1s, then
+  `check_labels`), which `valycheck.toml` now applies too, so core's `RESERVED_LABELS` is the one list of reserved
+  names (notify's copy is gone; a notify test checks every label an alert sets is in it). A UI monitor's id is
+  `ui-` plus 16 random hex digits; a push token is 256 random bits as hex, made on create and kept on edit (getrandom,
+  already in the tree via argon2). The web reaches the scheduler through
+  `valycheck_web::MonitorControl` (add / restart / remove), implemented by the binary's `Handle`. Only UI monitors
+  can be paused: Paused on a file monitor keeps meaning "left the config", so no second marker is needed. Every
+  change to a file monitor is refused with 403, except deleting one that has left the config (Paused).
+  Pausing is `set_state(Paused)` then a restart; a beat already in flight when the pause lands can overwrite the
+  state, the same race the config sync's pause of removed file monitors has.
 - 2026-11-29: alert dispatch landed (`valycheck_notify::Dispatcher`, store migration 0004). It follows Alertmanager:
   one group per route and `group_by` values (key `<route path>:{label="value",...}`); a group first flushes
   `group_wait` after its oldest alert started (so alerts restored after a restart flush at once), then every

@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, net::SocketAddr, num::NonZeroU8};
+use std::{
+    collections::BTreeMap, hint::black_box, net::SocketAddr, num::NonZeroU8, time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +23,21 @@ pub enum Check {
     Ping(PingCheck),
     /// A passive check: the monitored service calls valycheck's push URL.
     Push(PushCheck),
+}
+
+impl Check {
+    /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
+    /// `"ping"` or `"push"`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Http(_) => "http",
+            Self::Tcp(_) => "tcp",
+            Self::Dns(_) => "dns",
+            Self::Ping(_) => "ping",
+            Self::Push(_) => "push",
+        }
+    }
 }
 
 /// An HTTP(S) request whose response must meet every assertion.
@@ -46,8 +63,13 @@ pub struct HttpCheck {
     pub assertions: Vec<Assertion>,
 }
 
+impl HttpCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+}
+
 const fn default_http_timeout() -> Interval {
-    Interval::from_secs(10)
+    HttpCheck::DEFAULT_TIMEOUT
 }
 
 /// An HTTP request method, written in capitals (`"GET"`).
@@ -161,4 +183,57 @@ pub struct PushCheck {
     /// Extra time allowed after the interval; none when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grace: Option<Interval>,
+}
+
+impl PushCheck {
+    /// Whether `token` is this monitor's token.
+    ///
+    /// The comparison takes the same time wherever the first differing byte
+    /// is, so a caller probing the push URL learns nothing from response
+    /// times about how much of a token it guessed. Only a length mismatch
+    /// returns early, and the length is no secret.
+    #[must_use]
+    pub fn accepts(&self, token: &str) -> bool {
+        let (expected, given) = (self.token.as_bytes(), token.as_bytes());
+        if expected.len() != given.len() {
+            return false;
+        }
+        let diff = expected.iter().zip(given).fold(0, |acc, (a, b)| acc | (a ^ b));
+        black_box(diff) == 0
+    }
+
+    /// How long the monitor waits for a push before counting a failure: the
+    /// monitor's `interval` plus the grace period.
+    #[must_use]
+    pub fn window(&self, interval: Interval) -> Interval {
+        let grace = self.grace.map_or(Duration::ZERO, Interval::as_duration);
+        Interval::new(interval.as_duration().saturating_add(grace)).unwrap_or(interval)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(token: &str, grace: Option<u64>) -> PushCheck {
+        PushCheck { token: token.to_owned(), grace: grace.map(Interval::from_secs) }
+    }
+
+    #[test]
+    fn accepts_only_the_exact_token() {
+        let check = push("s3cret-token", None);
+        assert!(check.accepts("s3cret-token"));
+        assert!(!check.accepts("s3cret-tokem"));
+        assert!(!check.accepts("x3cret-token"));
+        assert!(!check.accepts("s3cret"));
+        assert!(!check.accepts("s3cret-token-and-more"));
+        assert!(!check.accepts(""));
+    }
+
+    #[test]
+    fn window_is_the_interval_plus_the_grace() {
+        let interval = Interval::from_secs(30);
+        assert_eq!(push("t", None).window(interval), interval);
+        assert_eq!(push("t", Some(10)).window(interval), Interval::from_secs(40));
+    }
 }

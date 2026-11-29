@@ -22,8 +22,8 @@ mod template;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use alert::{
-    ALERTNAME_DOWN, Alert, AlertState, Annotations, Change, Fingerprint, RESERVED_LABELS,
-    alert_labels, on_transition,
+    ALERTNAME_DOWN, Alert, AlertState, Annotations, Change, Fingerprint, alert_labels,
+    on_transition,
 };
 pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stopped};
 pub use group::{GroupKey, Notification, SendLog, needs_update};

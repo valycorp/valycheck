@@ -3,6 +3,8 @@
 pub mod auth;
 pub mod charts;
 pub mod layout;
+pub(crate) mod monitor_form;
+pub mod monitors;
 
 use axum::http::StatusCode;
 use maud::{Markup, html};
@@ -43,10 +45,10 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_route_is_an_html_error_page() {
-        // `/push/` is public, so an unknown push path reaches the fallback
-        // without a login.
+        // `/push/` is public, so a path under it that no route takes reaches
+        // the fallback without a login.
         let (state, _dir) = state().await;
-        let request = Request::get("/push/nope").body(Body::empty()).unwrap();
+        let request = Request::get("/push/nope/nope").body(Body::empty()).unwrap();
         let response = router(state).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(

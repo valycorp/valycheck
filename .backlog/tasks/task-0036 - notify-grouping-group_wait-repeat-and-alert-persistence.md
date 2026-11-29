@@ -39,6 +39,7 @@ Dispatcher task: aggregates alerts into groups per route/group_by, waits group_w
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0035: alerts come from valycheck_notify::on_transition(monitor, transition, open_alert); persist by Alert::fingerprint() (Fingerprint::get() is a u64, Display is 16 hex digits). Group key = route.path() + values of route.group_by(); timings in route.timing(). Reconcile open alerts when a monitor enters Maintenance/Paused or is removed by calling Alert::resolve(at) (step emits no Transition then).
 
+From TASK-0033: RESERVED_LABELS and MIN_INTERVAL now live in valycheck_core (Monitor::check_rules). notify::RESERVED_LABELS is still its own copy, held equal by a test in src/config/tests.rs; notify can re-export core's instead.
 Done in crates/notify/src/dispatch.rs (task, traits AlertStore/Notifier, Clock, DispatchHandle) + group.rs (pure grouping and Alertmanager's needs_update dedup) + store migration 0004 (alerts, notifications) and crates/store/src/alerts.rs. Deviations: grouping lives in notify (not core) next to the TASK-0035 alert model; sends run sequentially in the dispatcher task; Notification.alerts are ordered by start time; the notification log is never pruned yet (a retention job could drop rows older than the longest repeat). Hook for maintenance/paused/removed monitors: DispatchHandle::resolve(&MonitorId, at).
 
 <!-- SECTION:NOTES:END -->

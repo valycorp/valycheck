@@ -7,6 +7,12 @@
 
 mod assets;
 mod auth;
+mod control;
+mod list;
+mod manage;
+mod metrics;
+mod push;
+mod sse;
 pub mod views;
 
 use std::io;
@@ -18,30 +24,93 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::get;
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
+use valycheck_core::Event;
 use valycheck_store::Store;
 
 pub use crate::auth::AuthConfig;
+pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
+pub use crate::metrics::Metrics;
+pub use crate::push::{PushSink, UnknownToken};
 
 /// What every handler can reach.
 ///
-/// The scheduler's command sender and the beat broadcast join it as those
-/// parts land. It is cloned per request, so each field is a cheap handle (a
-/// pool, a sender, an `Arc`).
+/// Each part the scheduler provides is one field with a `with_*` builder. It
+/// is cloned per request, so each field is a cheap handle (a pool, a sender,
+/// an `Arc`).
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct AppState {
     store: Store,
     auth: AuthConfig,
     limiter: Arc<auth::Limiter>,
+    metrics: Metrics,
+    push: Arc<dyn PushSink>,
+    /// The scheduler's event broadcast, which the live views subscribe to.
+    events: broadcast::Sender<Event>,
+    /// Told about every monitor the web adds, changes or deletes; without
+    /// one, changes reach the scheduler when it next starts.
+    control: Option<Arc<dyn MonitorControl>>,
+    /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
+    /// without a trailing slash, for push URLs.
+    base_url: Option<Arc<str>>,
 }
 
 impl AppState {
     /// The state over `store`, with sessions set up by `auth`.
     #[must_use]
     pub fn new(store: Store, auth: AuthConfig) -> Self {
-        Self { store, auth, limiter: Arc::default() }
+        let (events, _) = broadcast::channel(1);
+        Self {
+            store,
+            auth,
+            limiter: Arc::default(),
+            metrics: Metrics::default(),
+            push: Arc::new(push::NoPushes),
+            events,
+            control: None,
+            base_url: None,
+        }
+    }
+
+    /// The same state recording into `metrics`, shared with the scheduler,
+    /// instead of metrics of its own.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Metrics) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// Sends push reports to `sink`; without one every push token is unknown.
+    #[must_use]
+    pub fn with_push(mut self, sink: Arc<dyn PushSink>) -> Self {
+        self.push = sink;
+        self
+    }
+
+    /// Live views follow `events`, the scheduler's event broadcast. Until
+    /// this is set they get a broadcast nobody publishes to.
+    #[must_use]
+    pub fn with_events(mut self, events: broadcast::Sender<Event>) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// Tells `control` about monitor changes made in the web UI.
+    #[must_use]
+    pub fn with_monitor_control(mut self, control: Arc<dyn MonitorControl>) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// The public URL valycheck is reached at, such as
+    /// `https://status.example.com`; push URLs are shown under it.
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = Some(base_url.trim_end_matches('/').into());
+        self
     }
 }
 
@@ -52,15 +121,21 @@ impl AppState {
 /// `404` page (after login, so the guard gives nothing away).
 pub fn router(state: AppState) -> Router {
     let sessions = auth::session_layer(&state.store, state.auth);
+    let tracked = state.metrics.clone();
     Router::new()
         .route("/healthz", get(healthz))
         .route("/assets/{*path}", get(assets::serve))
         .merge(auth::routes())
+        .merge(metrics::routes())
+        .merge(list::routes())
+        .merge(push::routes())
+        .merge(manage::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn(auth::csrf))
         .layer(sessions)
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(tracked, metrics::track))
         .with_state(state)
 }
 
@@ -90,9 +165,23 @@ async fn healthz() -> (StatusCode, &'static str) {
 #[cfg(test)]
 pub(crate) mod test_support {
     use tempfile::TempDir;
+    use valycheck_core::{Check, Labels, Monitor, MonitorId, Source, TcpCheck};
     use valycheck_store::Store;
 
     use super::{AppState, AuthConfig};
+
+    /// A UI monitor named `name` that checks a local TCP port.
+    pub fn monitor(name: &str) -> Monitor {
+        Monitor {
+            id: MonitorId::new(name),
+            name: name.to_owned(),
+            interval: "30s".parse().unwrap(),
+            retries: 0,
+            labels: Labels::new(),
+            source: Source::Ui,
+            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 1 }),
+        }
+    }
 
     /// State over a fresh database in a temporary directory, removed when the
     /// returned guard drops.

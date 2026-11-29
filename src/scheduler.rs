@@ -7,6 +7,13 @@
 //! do not all fire at once, and then on every tick runs the check, stores the
 //! beat, steps the health and publishes [`Event`]s.
 //!
+//! A push monitor runs no check: its task waits for a report from the push
+//! endpoint, delivered through [`Pushes`], and counts a failure whenever its
+//! window (interval plus grace) passes without one.
+//!
+//! Each check's duration and start lag, and each beat write, are recorded in
+//! a [`Metrics`] (see [`Scheduler::with_metrics`]).
+//!
 //! The check runner ([`Runner`]) and the storage ([`Repo`]) are traits, so
 //! tests drive the scheduler with scripted outcomes and an in-memory store
 //! under a paused clock.
@@ -15,7 +22,7 @@ use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -26,8 +33,12 @@ use tokio::{
     time::{Instant, Interval as Ticks, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
-use valycheck_core::{Beat, Check, Health, Monitor, MonitorId, Outcome, Source, Transition, step};
+pub use valycheck_core::Event;
+use valycheck_core::{
+    Beat, Check, Health, Interval, Monitor, MonitorId, Outcome, PushCheck, Source, Verdict, step,
+};
 use valycheck_store::Store;
+use valycheck_web::{Metrics, PushSink, UnknownToken};
 
 use crate::config::{self, Diff, FileConfig};
 
@@ -35,6 +46,8 @@ use crate::config::{self, Diff, FileConfig};
 const COMMAND_CAPACITY: usize = 64;
 /// How many events a slow subscriber may fall behind before it lags.
 const EVENT_CAPACITY: usize = 1024;
+/// How many push reports may wait for a monitor task; more are dropped.
+const PUSH_CAPACITY: usize = 16;
 
 /// Runs a monitor's check once.
 pub trait Runner: Send + Sync + 'static {
@@ -106,33 +119,13 @@ pub enum Command {
     Remove(MonitorId),
 }
 
-/// What the scheduler publishes, for live views and notifications.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
-    /// A monitor task started with this health (restored, or Up when new).
-    State {
-        /// The monitor.
-        monitor: MonitorId,
-        /// Its health.
-        health: Health,
-    },
-    /// A check ran; the beat carries the health that followed.
-    Beat(Beat),
-    /// The beat just published changed the kind of the monitor's health.
-    Transition {
-        /// The monitor.
-        monitor: MonitorId,
-        /// The change.
-        transition: Transition,
-    },
-}
-
 /// The cheap, cloneable side of the scheduler: send commands, subscribe to
 /// events.
 #[derive(Debug, Clone)]
 pub struct Handle {
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<Event>,
+    pushes: Arc<Pushes>,
 }
 
 impl Handle {
@@ -148,6 +141,80 @@ impl Handle {
     /// A receiver of every event published from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    /// Where the push endpoint delivers reports.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the web server is wired in by TASK-0027"))]
+    pub fn pushes(&self) -> Arc<Pushes> {
+        Arc::clone(&self.pushes)
+    }
+}
+
+/// The running push monitors' inboxes, by monitor.
+///
+/// The supervisor opens an inbox when it starts a push monitor and closes it
+/// when it stops one, so only running monitors take pushes. A paused push
+/// monitor keeps its inbox but reads nothing from it: reports to it are
+/// accepted and dropped.
+#[derive(Default)]
+pub struct Pushes {
+    inboxes: Mutex<HashMap<MonitorId, Inbox>>,
+}
+
+struct Inbox {
+    check: PushCheck,
+    sender: mpsc::Sender<Outcome>,
+}
+
+impl std::fmt::Debug for Pushes {
+    /// Leaves the tokens out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let open = self.lock().len();
+        f.debug_struct("Pushes").field("open", &open).finish_non_exhaustive()
+    }
+}
+
+impl Pushes {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<MonitorId, Inbox>> {
+        // The map stays consistent whatever a panicking holder did: every
+        // change is a single insert or remove.
+        self.inboxes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens `monitor`'s inbox, replacing any it had.
+    fn open(&self, monitor: &Monitor, check: PushCheck) -> PushInbox {
+        let (sender, receiver) = mpsc::channel(PUSH_CAPACITY);
+        let window = check.window(monitor.interval);
+        self.lock().insert(monitor.id.clone(), Inbox { check, sender });
+        PushInbox { receiver, window }
+    }
+
+    fn close(&self, id: &MonitorId) {
+        self.lock().remove(id);
+    }
+}
+
+/// A push monitor task's side of its inbox.
+struct PushInbox {
+    receiver: mpsc::Receiver<Outcome>,
+    /// How long the task waits for a push before counting a failure.
+    window: Interval,
+}
+
+impl PushSink for Pushes {
+    /// Checks `token` against every inbox, without stopping at a match, and
+    /// delivers to each that takes it.
+    fn push(&self, token: &str, outcome: Outcome) -> Result<(), UnknownToken> {
+        let mut found = false;
+        for (id, inbox) in self.lock().iter() {
+            if inbox.check.accepts(token) {
+                found = true;
+                if inbox.sender.try_send(outcome.clone()).is_err() {
+                    tracing::debug!(monitor = %id, "push dropped: the monitor is not reading");
+                }
+            }
+        }
+        if found { Ok(()) } else { Err(UnknownToken) }
     }
 }
 
@@ -185,6 +252,8 @@ struct Shared<S, R> {
     repo: S,
     runner: R,
     events: broadcast::Sender<Event>,
+    metrics: Metrics,
+    pushes: Arc<Pushes>,
 }
 
 /// A running monitor task.
@@ -215,11 +284,26 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
     pub fn new(repo: S, runner: R, shutdown: CancellationToken) -> (Self, Handle) {
         let (commands_tx, commands) = mpsc::channel(COMMAND_CAPACITY);
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let handle = Handle { commands: commands_tx, events: events.clone() };
-        let shared = Arc::new(Shared { repo, runner, events });
+        let pushes = Arc::new(Pushes::default());
+        let handle =
+            Handle { commands: commands_tx, events: events.clone(), pushes: Arc::clone(&pushes) };
+        let shared = Arc::new(Shared { repo, runner, events, metrics: Metrics::default(), pushes });
         let scheduler =
             Self { shared, commands, shutdown, tasks: JoinSet::new(), running: HashMap::new() };
         (scheduler, handle)
+    }
+
+    /// The same scheduler recording check durations, scheduler lag and beat
+    /// writes into `metrics` instead of metrics of its own.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired to the web server's metrics later"))]
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Metrics) -> Self {
+        // Only `run` shares `shared` with monitor tasks, and it consumes
+        // `self`, so here it is never shared yet.
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.metrics = metrics;
+        }
+        self
     }
 
     /// Starts every stored monitor and serves commands until shutdown, then
@@ -262,16 +346,21 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         let cancel = self.shutdown.child_token();
         let (done_tx, done) = oneshot::channel();
         self.running.insert(monitor.id.clone(), Running { cancel: cancel.clone(), done });
+        let inbox = match &monitor.check {
+            Check::Push(push) => Some(self.shared.pushes.open(&monitor, push.clone())),
+            _ => None,
+        };
         let shared = Arc::clone(&self.shared);
         self.tasks.spawn(async move {
             let _done = done_tx;
-            watch(&shared, &monitor, &cancel).await;
+            watch(&shared, &monitor, inbox, &cancel).await;
         });
     }
 
     /// Stops the task running `id`, if any, and waits for it to finish, so
     /// a beat it was storing lands before a new task restores the health.
     async fn stop(&mut self, id: &MonitorId) {
+        self.shared.pushes.close(id);
         if let Some(running) = self.running.remove(id) {
             running.cancel.cancel();
             let _ = running.done.await;
@@ -279,39 +368,90 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
     }
 }
 
-/// One monitor's life: restore its health, then check it on every tick
-/// until `cancel`.
+/// One monitor's life: restore its health, then check it on every tick, or
+/// for a push monitor wait for pushes from `inbox`, until `cancel`.
 async fn watch<S: Repo, R: Runner>(
     shared: &Shared<S, R>,
     monitor: &Monitor,
+    inbox: Option<PushInbox>,
     cancel: &CancellationToken,
 ) {
-    let mut health = restore(&shared.repo, &monitor.id).await;
+    let health = restore(&shared.repo, &monitor.id).await;
     shared.publish(Event::State { monitor: monitor.id.clone(), health });
-    if let Check::Push(_) = monitor.check {
-        // Push monitors are passive and never go through the runner: this
-        // placeholder is where the push grace timer (TASK-0025) goes.
-        cancel.cancelled().await;
-        return;
-    }
     if health == Health::Paused {
         // A paused monitor runs no checks until it is restarted unpaused.
         cancel.cancelled().await;
         return;
     }
-    let mut ticks = ticks(monitor);
+    // The supervisor opens an inbox for every push monitor and only for them.
+    match inbox {
+        Some(inbox) => await_pushes(shared, monitor, health, inbox, cancel).await,
+        None => run_checks(shared, monitor, health, cancel).await,
+    }
+}
+
+/// Records every push from `inbox` and a failure whenever the push window
+/// passes without one, until `cancel`. Push monitors are passive and never
+/// go through the runner.
+async fn await_pushes<S: Repo, R: Runner>(
+    shared: &Shared<S, R>,
+    monitor: &Monitor,
+    mut health: Health,
+    inbox: PushInbox,
+    cancel: &CancellationToken,
+) {
+    let PushInbox { mut receiver, window } = inbox;
     loop {
+        // The window restarts after every push and every miss.
         let outcome = tokio::select! {
             () = cancel.cancelled() => return,
-            outcome = next_outcome(&mut ticks, &shared.runner, &monitor.check) => outcome,
+            pushed = receiver.recv() => match pushed {
+                Some(outcome) => outcome,
+                // The inbox closes only as the supervisor stops the task.
+                None => return cancel.cancelled().await,
+            },
+            () = tokio::time::sleep(window.as_duration()) => missed(window),
         };
         health = shared.record(monitor, health, outcome).await;
     }
 }
 
-async fn next_outcome<R: Runner>(ticks: &mut Ticks, runner: &R, check: &Check) -> Outcome {
-    ticks.tick().await;
-    runner.run(check).await
+/// The failure recorded when no push came within `window`.
+fn missed(window: Interval) -> Outcome {
+    let reason = format!("no push within {window}");
+    Outcome { verdict: Verdict::Down { reason }, latency: None, cert_expires_at: None }
+}
+
+/// Runs the monitor's check on every tick until `cancel`.
+async fn run_checks<S: Repo, R: Runner>(
+    shared: &Shared<S, R>,
+    monitor: &Monitor,
+    mut health: Health,
+    cancel: &CancellationToken,
+) {
+    let mut ticks = ticks(monitor);
+    loop {
+        let outcome = tokio::select! {
+            () = cancel.cancelled() => return,
+            outcome = next_outcome(&mut ticks, shared, &monitor.check) => outcome,
+        };
+        health = shared.record(monitor, health, outcome).await;
+    }
+}
+
+/// Waits for the next tick and runs the check, recording how late it started
+/// and how long it took.
+async fn next_outcome<S: Repo, R: Runner>(
+    ticks: &mut Ticks,
+    shared: &Shared<S, R>,
+    check: &Check,
+) -> Outcome {
+    let due = ticks.tick().await;
+    let started = Instant::now();
+    shared.metrics.observe_scheduler_lag(started.saturating_duration_since(due));
+    let outcome = shared.runner.run(check).await;
+    shared.metrics.observe_check(check, started.elapsed());
+    outcome
 }
 
 /// The monitor's health as stored, or Up for a new monitor.
@@ -332,7 +472,10 @@ impl<S: Repo, R: Runner> Shared<S, R> {
         let at = Timestamp::now();
         let (health, transition) = step(prev, &outcome, monitor.retries, at);
         let beat = Beat { monitor: monitor.id.clone(), at, outcome, health };
-        if let Err(e) = self.repo.append_beat(&beat).await {
+        let started = Instant::now();
+        let stored = self.repo.append_beat(&beat).await;
+        self.metrics.observe_store_query("append_beat", started.elapsed());
+        if let Err(e) = stored {
             tracing::error!(monitor = %monitor.id, "cannot store beat: {e}");
         }
         self.publish(Event::Beat(beat));

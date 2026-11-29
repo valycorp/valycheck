@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod control;
 mod scheduler;
 
 use std::{error::Error, path::PathBuf, process::ExitCode};

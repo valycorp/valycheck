@@ -1,0 +1,40 @@
+---
+source: crates/web/src/metrics/tests.rs
+expression: body
+---
+# HELP valycheck_monitor_up Whether the monitor's latest check passed (1) or failed (0).
+# TYPE valycheck_monitor_up gauge
+valycheck_monitor_up{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core"} 1.0
+valycheck_monitor_up{monitor="db",kind="tcp",env="prod"} 0.0
+# HELP valycheck_monitor_health The monitor's current health: 1 for its state, 0 for the others.
+# TYPE valycheck_monitor_health gauge
+valycheck_monitor_health{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core",state="up"} 1.0
+valycheck_monitor_health{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core",state="pending"} 0.0
+valycheck_monitor_health{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core",state="down"} 0.0
+valycheck_monitor_health{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core",state="maintenance"} 0.0
+valycheck_monitor_health{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core",state="paused"} 0.0
+valycheck_monitor_health{monitor="cron",kind="push",state="up"} 0.0
+valycheck_monitor_health{monitor="cron",kind="push",state="pending"} 0.0
+valycheck_monitor_health{monitor="cron",kind="push",state="down"} 0.0
+valycheck_monitor_health{monitor="cron",kind="push",state="maintenance"} 0.0
+valycheck_monitor_health{monitor="cron",kind="push",state="paused"} 1.0
+valycheck_monitor_health{monitor="db",kind="tcp",env="prod",state="up"} 0.0
+valycheck_monitor_health{monitor="db",kind="tcp",env="prod",state="pending"} 0.0
+valycheck_monitor_health{monitor="db",kind="tcp",env="prod",state="down"} 1.0
+valycheck_monitor_health{monitor="db",kind="tcp",env="prod",state="maintenance"} 0.0
+valycheck_monitor_health{monitor="db",kind="tcp",env="prod",state="paused"} 0.0
+valycheck_monitor_health{monitor="fresh",kind="ping",state="up"} 1.0
+valycheck_monitor_health{monitor="fresh",kind="ping",state="pending"} 0.0
+valycheck_monitor_health{monitor="fresh",kind="ping",state="down"} 0.0
+valycheck_monitor_health{monitor="fresh",kind="ping",state="maintenance"} 0.0
+valycheck_monitor_health{monitor="fresh",kind="ping",state="paused"} 0.0
+# HELP valycheck_monitor_response_seconds How long the monitor's latest check took.
+# TYPE valycheck_monitor_response_seconds gauge
+valycheck_monitor_response_seconds{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core"} 0.12
+# HELP valycheck_monitor_cert_expiry_timestamp_seconds When the TLS certificate the latest check saw expires, in seconds since the epoch.
+# TYPE valycheck_monitor_cert_expiry_timestamp_seconds gauge
+valycheck_monitor_cert_expiry_timestamp_seconds{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core"} 1770000000.0
+# HELP valycheck_monitor_last_check_timestamp_seconds When the monitor's latest check ran, in seconds since the epoch.
+# TYPE valycheck_monitor_last_check_timestamp_seconds gauge
+valycheck_monitor_last_check_timestamp_seconds{monitor="api",kind="http",app_kubernetes_io_name="api \"v2\"",team="core"} 1764000000.0
+valycheck_monitor_last_check_timestamp_seconds{monitor="db",kind="tcp",env="prod"} 1764000010.0

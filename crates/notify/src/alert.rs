@@ -9,10 +9,6 @@ use valycheck_core::{Check, Health, Labels, Monitor, Transition};
 /// The `alertname` of a monitor that is down.
 pub const ALERTNAME_DOWN: &str = "MonitorDown";
 
-/// The labels every alert carries, set from the monitor; a monitor's own
-/// labels may not use these names.
-pub const RESERVED_LABELS: [&str; 3] = ["alertname", "monitor", "kind"];
-
 /// Free-form text about an alert, such as its `summary`; not part of its
 /// identity.
 pub type Annotations = BTreeMap<String, String>;
@@ -115,7 +111,7 @@ impl fmt::Display for Fingerprint {
 /// `monitor` (its name) and `kind` (its check kind, as in the config).
 ///
 /// The reserved names win over a monitor label of the same name; the config
-/// rejects such labels anyway.
+/// rejects such labels anyway ([`valycheck_core::RESERVED_LABELS`]).
 #[must_use]
 pub fn alert_labels(monitor: &Monitor) -> Labels {
     let mut labels = monitor.labels.clone();
@@ -342,6 +338,15 @@ check = { tcp = { host = "api", port = 443 } }
         assert_eq!(alert.labels(), &expected);
         assert_eq!(alert.annotations()["summary"], "api is down");
         assert_eq!(alert.state(), AlertState::Firing);
+    }
+
+    #[test]
+    fn every_label_alerts_set_is_reserved_for_monitors() {
+        let mut unlabelled = monitor();
+        unlabelled.labels.clear();
+        for name in alert_labels(&unlabelled).keys() {
+            assert!(valycheck_core::RESERVED_LABELS.contains(&name.as_str()), "{name}");
+        }
     }
 
     fn transition(from: Health, to: Health) -> Transition {
