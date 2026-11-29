@@ -133,18 +133,51 @@ fn equal(a: &Value, b: &Value) -> bool {
 /// Numbers order by value, strings lexicographically; nothing else orders.
 fn ordering(a: &Value, b: &Value) -> Option<Ordering> {
     match (a, b) {
-        (Value::Number(a), Value::Number(b)) => match (integer(a), integer(b)) {
-            (Some(a), Some(b)) => Some(a.cmp(&b)),
-            _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
-        },
+        (Value::Number(a), Value::Number(b)) => numbers(a, b),
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
         _ => None,
+    }
+}
+
+/// Numbers by value, without rounding an integer through `f64`.
+fn numbers(a: &serde_json::Number, b: &serde_json::Number) -> Option<Ordering> {
+    let exact = |n: &serde_json::Number| integer(n).or_else(|| whole(n.as_f64()?));
+    match (exact(a), exact(b)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        // At most one side is an integer; the other has a fractional part or
+        // lies beyond i128, so rounding the integer to f64 keeps its order and
+        // cannot make the two equal.
+        _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
     }
 }
 
 /// An integer JSON number, exactly; `as_f64` rounds beyond 2^53.
 fn integer(number: &serde_json::Number) -> Option<i128> {
     number.as_i64().map(i128::from).or_else(|| number.as_u64().map(i128::from))
+}
+
+/// `value` as an exact integer, when it is a whole number within i128.
+fn whole(value: f64) -> Option<i128> {
+    const FRACTION: u64 = (1 << 52) - 1;
+    const IMPLICIT_ONE: u64 = 1 << 52;
+    // A finite f64 is `mantissa * 2^(biased - BIAS)`.
+    const BIAS: u32 = 1075;
+    if value == 0.0 {
+        return Some(0);
+    }
+    if !value.is_finite() || value.fract() != 0.0 {
+        return None;
+    }
+    let bits = value.to_bits();
+    let biased = u32::try_from((bits >> 52) & 0x7ff).ok()?;
+    let mantissa = i128::from((bits & FRACTION) | IMPLICIT_ONE);
+    let magnitude = match biased.checked_sub(BIAS) {
+        // A 53-bit mantissa shifted by up to 74 stays below 2^127.
+        Some(shift) if shift <= 74 => mantissa.checked_shl(shift)?,
+        Some(_) => return None,
+        None => mantissa.checked_shr(BIAS.checked_sub(biased)?)?,
+    };
+    if value.is_sign_negative() { magnitude.checked_neg() } else { Some(magnitude) }
 }
 
 const fn symbol(op: Cmp) -> &'static str {
@@ -262,6 +295,10 @@ mod tests {
             (pointer("/id", Cmp::Eq, json!(9_007_199_254_740_992_u64)), false),
             (pointer("/neg", Cmp::Lt, json!(-9_007_199_254_740_992_i64)), true),
             (pointer("/neg", Cmp::Lt, json!(u64::MAX)), true),
+            (pointer("/id", Cmp::Eq, json!(9_007_199_254_740_992.0)), false),
+            (pointer("/id", Cmp::Gt, json!(9_007_199_254_740_992.0)), true),
+            (pointer("/neg", Cmp::Lt, json!(-9_007_199_254_740_992.0)), true),
+            (pointer("/id", Cmp::Lt, json!(1e300)), true),
         ];
         for (assertion, holds) in cases {
             assert_eq!(check(&assertion, &body).is_ok(), holds, "{assertion:?}");

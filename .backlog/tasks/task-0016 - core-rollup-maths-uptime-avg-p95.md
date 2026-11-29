@@ -34,5 +34,5 @@ Pure functions/types for bucket aggregates: up/down/maintenance counts, uptime %
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Rollup { up, down, excluded, latency_total, latency: LatencyHistogram } with record(&Beat) and merge. Uptime counts check verdicts (pending failures are down); maintenance/paused beats are excluded from both sides. Latency stats cover up beats only. p95 from a fixed 66-bucket histogram (2^(1/4) steps, 1ms..65.5s + overflow), merged by adding counts; reports the bucket upper bound (overstates by at most 19%). Counts are u32 and saturate. counts()/from_counts() for storage.
+Rollup { up, down, excluded, latency_total, latency: LatencyHistogram } with record(&Beat) and merge. Uptime counts check verdicts (pending failures are down); maintenance/paused beats are excluded from both sides. Latency stats cover up beats only. p95 from a fixed 66-bucket histogram (2^(1/4) steps, 1ms..65.5s + overflow), merged by adding counts; reports the bucket upper bound (overstates by at most 19% for latencies from 1ms to 65.536s; a latency above 65.536s reports as 65.536s and so understates). Counts are u32 and saturate. counts()/from_counts() for storage.
 <!-- SECTION:NOTES:END -->
