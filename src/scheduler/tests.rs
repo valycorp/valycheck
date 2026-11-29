@@ -300,13 +300,108 @@ async fn health_is_restored_from_the_store_on_start() {
     );
 }
 
+fn push(name: &str, token: &str, secs: u64, grace: Option<u64>, retries: u8) -> Monitor {
+    let grace = grace.map(|s| Interval::new(Duration::from_secs(s)).unwrap());
+    Monitor {
+        check: Check::Push(PushCheck { token: token.to_owned(), grace }),
+        ..tcp(name, "unused", secs, retries)
+    }
+}
+
+impl Harness {
+    /// Waits for the next beat of `id`.
+    async fn beat_of(&mut self, id: &str) -> Beat {
+        loop {
+            if let Event::Beat(beat) = within(self.events.recv()).await.unwrap()
+                && beat.monitor.as_str() == id
+            {
+                return beat;
+            }
+        }
+    }
+
+    /// Waits until `id`'s task has started.
+    async fn started(&mut self, id: &str) {
+        loop {
+            if let Event::State { monitor, .. } = within(self.events.recv()).await.unwrap()
+                && monitor.as_str() == id
+            {
+                return;
+            }
+        }
+    }
+}
+
+fn reason(beat: &Beat) -> &str {
+    match &beat.outcome.verdict {
+        Verdict::Down { reason } => reason,
+        Verdict::Up => "",
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pushes_within_the_grace_keep_a_push_monitor_up() {
+    let mut h = Harness::start(&[push("p", "tok", 30, Some(10), 0)], vec![], false);
+    h.started("p").await;
+    let pushes = h.handle.pushes();
+    for _ in 0..4 {
+        // Later than the interval, within the grace.
+        tokio::time::sleep(Duration::from_secs(35)).await;
+        pushes.push("tok", up()).unwrap();
+        assert_eq!(h.beat_of("p").await.health, Health::Up);
+    }
+    assert!(h.calls.try_recv().is_err(), "the runner ran for a push monitor");
+    let events = drain(&mut h.stop().await);
+    assert!(!events.iter().any(|e| matches!(e, Event::Beat(b) if b.health != Health::Up)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_pushes_go_pending_then_down_and_a_push_brings_it_back() {
+    let mut h = Harness::start(&[push("p", "tok", 30, None, 1)], vec![], false);
+    h.started("p").await;
+    let started = Instant::now();
+    let mut missed = Vec::new();
+    for _ in 0..3 {
+        missed.push(h.beat_of("p").await);
+    }
+    assert_eq!(started.elapsed(), Duration::from_secs(90), "one miss per window");
+    let healths: Vec<_> = missed.iter().map(|b| b.health).collect();
+    assert_eq!(healths, [Health::Pending { attempt: 1 }, Health::Down, Health::Down]);
+    assert!(missed.iter().all(|b| reason(b) == "no push within 30s"), "{missed:?}");
+
+    let pushes = h.handle.pushes();
+    pushes.push("tok", up()).unwrap();
+    assert_eq!(h.beat_of("p").await.health, Health::Up);
+    // A push reporting down counts as a failure, through the retries.
+    pushes.push("tok", down()).unwrap();
+    let beat = h.beat_of("p").await;
+    assert_eq!((beat.health, reason(&beat)), (Health::Pending { attempt: 1 }, "refused"));
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_running_push_monitors_take_pushes() {
+    let mut h = Harness::start(&[push("p", "tok", 30, None, 0)], vec![], false);
+    h.started("p").await;
+    let pushes = h.handle.pushes();
+    assert_eq!(pushes.push("other", up()), Err(UnknownToken));
+    assert_eq!(pushes.push("to", up()), Err(UnknownToken));
+    assert_eq!(pushes.push("tok", up()), Ok(()));
+
+    h.handle.send(Command::Remove(MonitorId::new("p"))).await.unwrap();
+    within(async {
+        while pushes.push("tok", up()).is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    h.stop().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn push_monitors_never_run_and_removed_monitors_stop() {
-    let push = Monitor {
-        check: Check::Push(PushCheck { token: "t".to_owned(), grace: None }),
-        ..tcp("p", "unused", 30, 0)
-    };
-    let mut h = Harness::start(&[push, tcp("a", "a.test", 30, 0)], vec![], false);
+    let mut h =
+        Harness::start(&[push("p", "t", 30, None, 0), tcp("a", "a.test", 30, 0)], vec![], false);
     let calls = h.calls(3).await;
     assert!(calls.iter().all(|c| host(c) == "a.test"));
 
@@ -315,7 +410,16 @@ async fn push_monitors_never_run_and_removed_monitors_stop() {
     assert!(h.calls.try_recv().is_err(), "a removed monitor ran");
     let events = drain(&mut h.stop().await);
     assert!(events.contains(&Event::State { monitor: MonitorId::new("p"), health: Health::Up }));
-    assert!(!events.iter().any(|e| matches!(e, Event::Beat(b) if b.monitor.as_str() == "p")));
+    // Only missed pushes are recorded for p.
+    assert!(
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Beat(b) if b.monitor.as_str() == "p" => Some(b),
+                _ => None,
+            })
+            .all(|b| reason(b) == "no push within 30s")
+    );
 }
 
 #[tokio::test(start_paused = true)]

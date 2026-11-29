@@ -3167,6 +3167,7 @@ dependencies = [
  "valycheck-core",
  "valycheck-notify",
  "valycheck-store",
+ "valycheck-web",
 ]
 
 [[package]]
