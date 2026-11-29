@@ -12,6 +12,7 @@ mod badge;
 mod control;
 mod detail;
 mod list;
+mod maintenance;
 mod manage;
 mod metrics;
 mod push;
@@ -39,6 +40,7 @@ use valycheck_store::Store;
 pub use crate::alerts::{AlertChanged, TEST_GROUP_KEY, TestFuture, TestSender};
 pub use crate::auth::{AuthConfig, check_credentials, hash_password};
 pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
+pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
 pub use crate::status::{Slug, StatusPage};
@@ -76,6 +78,9 @@ pub struct AppState {
     /// Sends the receivers page's test notifications; without one the
     /// button says tests are not available.
     test_sender: Option<Arc<dyn TestSender>>,
+    /// The binary's maintenance windows; without one the page lists only
+    /// the stored windows, which apply when valycheck next starts.
+    maintenance: Option<Arc<dyn MaintenanceControl>>,
     /// Cancelled when [`serve`] stops: the live streams end with it, as the
     /// server waits for every open response before it returns.
     shutdown: CancellationToken,
@@ -100,6 +105,7 @@ impl AppState {
             alerts: broadcast::channel(1).0,
             receivers: Arc::new([]),
             test_sender: None,
+            maintenance: None,
             shutdown: CancellationToken::new(),
         }
     }
@@ -182,6 +188,14 @@ impl AppState {
         self.test_sender = Some(sender);
         self
     }
+
+    /// Lists the windows from `valycheck.toml` on the maintenance page and
+    /// applies the windows added or deleted there through `control`.
+    #[must_use]
+    pub fn with_maintenance(mut self, control: Arc<dyn MaintenanceControl>) -> Self {
+        self.maintenance = Some(control);
+        self
+    }
 }
 
 /// Builds the application router: every route, behind the CSRF check and the
@@ -204,6 +218,7 @@ pub fn router(state: AppState) -> Router {
         .merge(badge::routes())
         .merge(detail::routes())
         .merge(alerts::routes())
+        .merge(maintenance::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))

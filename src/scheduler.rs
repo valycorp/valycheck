@@ -11,6 +11,11 @@
 //! endpoint, delivered through [`Pushes`], and counts a failure whenever its
 //! window (interval plus grace) passes without one.
 //!
+//! A monitor that a maintenance window covers (see
+//! [`Scheduler::with_maintenance`]) is moved into [`Health::Maintenance`]
+//! at its next beat, and back to [`Health::Up`] at its first beat after the
+//! window; each move is published as an [`Event::State`].
+//!
 //! Each check's duration and start lag, and each beat write, are recorded in
 //! a [`Metrics`] (see [`Scheduler::with_metrics`]).
 //!
@@ -28,7 +33,7 @@ use std::{
 
 use jiff::Timestamp;
 use tokio::{
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinSet,
     time::{Instant, Interval as Ticks, MissedTickBehavior},
 };
@@ -37,6 +42,7 @@ pub use valycheck_core::Event;
 use valycheck_core::{
     Beat, Check, Health, Interval, Monitor, MonitorId, Outcome, PushCheck, Source, Verdict, step,
 };
+use valycheck_notify::{Windows, alert_labels};
 use valycheck_store::Store;
 use valycheck_web::{Metrics, PushSink, UnknownToken};
 
@@ -258,6 +264,8 @@ struct Shared<S, R> {
     events: broadcast::Sender<Event>,
     metrics: Metrics,
     pushes: Arc<Pushes>,
+    /// The maintenance windows in force.
+    maintenance: watch::Receiver<Windows>,
 }
 
 /// A running monitor task.
@@ -291,7 +299,15 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         let pushes = Arc::new(Pushes::default());
         let handle =
             Handle { commands: commands_tx, events: events.clone(), pushes: Arc::clone(&pushes) };
-        let shared = Arc::new(Shared { repo, runner, events, metrics: Metrics::default(), pushes });
+        let maintenance = watch::channel(Windows::default()).1;
+        let shared = Arc::new(Shared {
+            repo,
+            runner,
+            events,
+            metrics: Metrics::default(),
+            pushes,
+            maintenance,
+        });
         let scheduler =
             Self { shared, commands, shutdown, tasks: JoinSet::new(), running: HashMap::new() };
         (scheduler, handle)
@@ -305,6 +321,22 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         // `self`, so here it is never shared yet.
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.metrics = metrics;
+        }
+        self
+    }
+
+    /// The same scheduler putting the monitors that the windows in
+    /// `maintenance` cover into maintenance: a covered monitor's beats are
+    /// stored in [`Health::Maintenance`] and emit no transition, so it
+    /// alerts nobody, and its first beat once no window covers it starts
+    /// again from [`Health::Up`]. Windows are matched against the monitor's
+    /// alert labels (its own plus `monitor`, `kind` and `alertname`) at
+    /// each beat.
+    #[must_use]
+    pub fn with_maintenance(mut self, maintenance: watch::Receiver<Windows>) -> Self {
+        // As in `with_metrics`: not shared before `run`.
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.maintenance = maintenance;
         }
         self
     }
@@ -473,6 +505,7 @@ impl<S: Repo, R: Runner> Shared<S, R> {
     /// transition, and returns the new health.
     async fn record(&self, monitor: &Monitor, prev: Health, outcome: Outcome) -> Health {
         let at = Timestamp::now();
+        let prev = self.maintain(monitor, prev, at);
         let (health, transition) = step(prev, &outcome, monitor.retries, at);
         let beat = Beat { monitor: monitor.id.clone(), at, outcome, health };
         let started = Instant::now();
@@ -490,6 +523,28 @@ impl<S: Repo, R: Runner> Shared<S, R> {
 }
 
 impl<S, R> Shared<S, R> {
+    /// `prev` as the maintenance windows have it at `at`: Maintenance while
+    /// a window covers the monitor, Up once none does after it was in
+    /// maintenance, otherwise unchanged. A change is published as a State
+    /// event; entering maintenance thereby resolves the monitor's open alert.
+    fn maintain(&self, monitor: &Monitor, prev: Health, at: Timestamp) -> Health {
+        let covered = {
+            let windows = self.maintenance.borrow();
+            !windows.is_empty() && windows.covering(&alert_labels(monitor), at).is_some()
+        };
+        let next = match (prev, covered) {
+            (Health::Paused, _) => prev,
+            (_, true) => Health::Maintenance,
+            (Health::Maintenance, false) => Health::Up,
+            (_, false) => prev,
+        };
+        if next != prev {
+            tracing::info!(monitor = %monitor.id, "{}", if covered { "entering maintenance" } else { "leaving maintenance" });
+            self.publish(Event::State { monitor: monitor.id.clone(), health: next });
+        }
+        next
+    }
+
     fn publish(&self, event: Event) {
         // No subscriber is not an error: nobody is watching yet.
         let _ = self.events.send(event);

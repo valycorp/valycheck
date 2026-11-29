@@ -7,6 +7,7 @@ mod backup;
 mod config;
 mod control;
 mod jobs;
+mod maintenance;
 mod scheduler;
 
 use std::{error::Error, path::Path, process::ExitCode};
