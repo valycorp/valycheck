@@ -143,8 +143,13 @@ impl Handle {
         self.events.subscribe()
     }
 
+    /// The event broadcast itself, for a consumer that subscribes on its own
+    /// (the web server's live views).
+    pub fn events(&self) -> broadcast::Sender<Event> {
+        self.events.clone()
+    }
+
     /// Where the push endpoint delivers reports.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the web server is wired in by TASK-0027"))]
     pub fn pushes(&self) -> Arc<Pushes> {
         Arc::clone(&self.pushes)
     }
@@ -230,8 +235,7 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// Logs every transition until the scheduler stops, the only consumer of
-/// events until notifications and live views subscribe.
+/// Logs every transition until the scheduler stops.
 pub async fn log_transitions(mut events: broadcast::Receiver<Event>) {
     loop {
         match events.recv().await {
@@ -295,7 +299,6 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
 
     /// The same scheduler recording check durations, scheduler lag and beat
     /// writes into `metrics` instead of metrics of its own.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired to the web server's metrics later"))]
     #[must_use]
     pub fn with_metrics(mut self, metrics: Metrics) -> Self {
         // Only `run` shares `shared` with monitor tasks, and it consumes

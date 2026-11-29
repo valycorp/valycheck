@@ -34,6 +34,14 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_BASE_URL` | Public URL, used for links in notifications |
 | `VALYCHECK_CONFIG` | Path to `valycheck.toml` |
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
+| `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
+| `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open) |
+
+`examples/valycheck.toml` shows every check kind, receivers and routes;
+`valycheck --check-config --config examples/valycheck.toml` validates a file and
+prints the effective settings. The admin account is created on the `/setup` page at
+first start, or with `valycheck admin set-password --username <name>`, which reads the
+password from standard input and also resets a lost one (ending every session).
 
 ## Ping checks
 

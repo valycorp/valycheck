@@ -297,6 +297,18 @@ own random token.
   (version 4). Email gets a default `subject` and `body` (plain text); a webhook's default body is that JSON, not a
   template, and `body` overrides it (so non-Alertmanager webhooks can be fed); the Alertmanager receiver takes no
   templates. A user template is compiled and rendered against a sample notification when the config loads.
+- 2026-11-29: binary wired (`src/app.rs`). One `Metrics` is shared by the scheduler and the web server; the web
+  state gets the scheduler's event broadcast (`Handle::events`), push inboxes and `MonitorControl`. Rollup then prune
+  run at startup and every minute (`src/jobs.rs`), each cut short safely on shutdown. New settings:
+  `VALYCHECK_SECURE_COOKIE` (default true) and `VALYCHECK_METRICS_TOKEN` (optional bearer token on both metrics
+  endpoints, compared in constant time; without it they stay open). With `VALYCHECK_BASE_URL` set, the CSRF check also
+  accepts an `Origin` equal to the base URL's origin, so plain form posts work behind a proxy that rewrites `Host`.
+  `valycheck admin set-password [--username]` reads the password as one line from stdin (shown as typed on a terminal:
+  no tty dependency), applies the setup page's rules, replaces the admin and deletes every session. The binary installs
+  rustls' ring provider at startup and logs `listening on http://<addr>`, so `--listen 127.0.0.1:0` works. End-to-end
+  tests (`tests/e2e`) run the real binary per check kind with 1-second monitors against local fixtures and read the
+  store (its database file) and the event stream (the logged transitions); ping is skipped where no ICMP socket is
+  allowed and has no failure fixture, and TCP has no slow case (a connect cannot be slowed short of its 10s timeout).
 
 ## Handoff: next session
 
