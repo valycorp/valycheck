@@ -254,6 +254,20 @@ own random token.
   from the store, so one that returns unchanged is revived too; until the UI can pause file monitors, Paused on a file
   monitor means "not in the config". Deleting such orphans is a UI action (TASK-0033). Logging is `tracing` with `tracing-subscriber` (fmt,
   env-filter) driven by `VALYCHECK_LOG`.
+- 2026-11-29: alert dispatch landed (`valycheck_notify::Dispatcher`, store migration 0004). It follows Alertmanager:
+  one group per route and `group_by` values (key `<route path>:{label="value",...}`); a group first flushes
+  `group_wait` after its oldest alert started (so alerts restored after a restart flush at once), then every
+  `group_interval`. Each flush compares the group with the receiver's last successful send (the fingerprints it
+  reported firing and resolved): a new firing or newly resolved alert sends; nothing firing sends only if the last
+  send still said firing; otherwise it repeats once `repeat` has passed, so repeats land on the first flush after
+  it. Resolved alerts leave a group after a successful flush; a failed send is logged with its error and retried on
+  the next flush. The store keeps every alert episode (`alerts`, at most one open per fingerprint) and every send
+  attempt (`notifications`); on start the dispatcher restores the open alerts, each group's last successful send and
+  the resolved alerts still reported firing there, so a restart sends nothing twice. Sends run one at a time in the
+  dispatcher task. Time is a `Clock` (wall time at start plus tokio's elapsed time) and storage a trait
+  (`AlertStore`), so tests run under a paused clock with an in-memory store, as the scheduler's do. A monitor that
+  enters maintenance, is paused or is removed is resolved with `DispatchHandle::resolve`, since no transition
+  says so. The notification log is not pruned yet.
 
 ## Handoff: next session
 

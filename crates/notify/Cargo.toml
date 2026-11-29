@@ -14,7 +14,14 @@ workspace = true
 [dependencies]
 jiff.workspace = true
 serde.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
 valycheck-core.workspace = true
+valycheck-store.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 toml.workspace = true

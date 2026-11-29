@@ -5,10 +5,14 @@
 //! down, resolved on one from down. A [`RouteTree`] matches an alert's labels
 //! to pick the [`Receiver`]s it goes to, with the grouping and timing each
 //! route asks for. [`Alerting`] is the validated `[[receiver]]` and
-//! `[[route]]` configuration as a whole.
+//! `[[route]]` configuration as a whole. The [`Dispatcher`] groups alerts
+//! per route, times their notifications and hands them to a [`Notifier`],
+//! storing alerts and every send so a restart does not notify again.
 #![forbid(unsafe_code)]
 
 mod alert;
+mod dispatch;
+mod group;
 mod receiver;
 mod route;
 
@@ -18,6 +22,8 @@ pub use alert::{
     ALERTNAME_DOWN, Alert, AlertState, Annotations, Change, Fingerprint, RESERVED_LABELS,
     alert_labels, on_transition,
 };
+pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stopped};
+pub use group::{GroupKey, Notification, SendLog, needs_update};
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };

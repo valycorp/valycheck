@@ -3202,10 +3202,16 @@ dependencies = [
 name = "valycheck-notify"
 version = "0.1.0"
 dependencies = [
+ "insta",
  "jiff",
  "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
  "toml",
+ "tracing",
  "valycheck-core",
+ "valycheck-store",
 ]
 
 [[package]]

@@ -98,6 +98,11 @@ impl Fingerprint {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    /// A fingerprint read back from storage.
+    pub(crate) const fn from_stored(hash: u64) -> Self {
+        Self(hash)
+    }
 }
 
 impl fmt::Display for Fingerprint {
@@ -162,6 +167,23 @@ impl Alert {
             annotations: Annotations::from([("summary".to_owned(), summary)]),
             started_at: at,
             ended_at: None,
+        }
+    }
+
+    /// An alert read back from storage. The fingerprint is computed from
+    /// the labels again, never trusted from the row.
+    pub(crate) fn restore(
+        labels: Labels,
+        annotations: Annotations,
+        started_at: Timestamp,
+        ended_at: Option<Timestamp>,
+    ) -> Self {
+        Self {
+            fingerprint: Fingerprint::of(&labels),
+            labels,
+            annotations,
+            started_at,
+            ended_at: ended_at.map(|end| end.max(started_at)),
         }
     }
 

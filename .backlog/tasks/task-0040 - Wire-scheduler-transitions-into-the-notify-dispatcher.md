@@ -4,6 +4,7 @@ title: 'Wire scheduler transitions into the notify dispatcher'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 12:21'
 labels:
   - phase-3
   - integration
@@ -31,3 +32,9 @@ Binary subscribes the dispatcher to scheduler transitions; config reload updates
 - [ ] #1 E2E: fixture monitor goes down → one webhook + one email; recovers → one resolved each
 - [ ] #2 Reloading routes takes effect without restart
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0036: build the dispatcher with Dispatcher::new(file.alerting.routes().clone(), store.clone(), <Notifier impl>, Clock::system(), shutdown.clone()) and spawn dispatcher.run(). Subscribe to the scheduler's events before it starts and forward: Event::Transition { monitor, transition } -> handle.transition(&monitor (load it from the store by id), transition); Event::State { health: Paused | Maintenance } -> handle.resolve(&monitor, Timestamp::now()) (a removed file monitor is restarted Paused, so this also covers removal and startup with an open alert); a UI delete must call handle.resolve before store.delete_monitor (alerts rows cascade with the monitor). The Notifier impl looks up Alerting::receiver(&notification.receiver) and sends with the TASK-0038/0039 receivers; its Err(String) lands in the notifications log. Route reload: the dispatcher takes routes only at construction; live reload needs a new input (e.g. DispatchHandle::set_routes) that regroups open alerts.
+<!-- SECTION:NOTES:END -->
