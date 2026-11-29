@@ -375,6 +375,22 @@ own random token.
   through the web's `TestSender` trait (`with_test_sender`), and each test is logged in the notification log under the
   group key `test` with nothing firing, so it shows in the receiver's send history (latest 10) and never counts as a
   group's last send. Test sends are not counted in `valycheck_notifications_total`.
+- 2026-11-29: Postgres, MySQL and Redis checks landed (`check = { postgres | mysql | redis = { url, ... } }`). Each
+  takes the driver's connection URL rather than host/port/user fields, so TLS and driver options need no fields of
+  their own; Postgres and MySQL share `DatabaseCheck` (`url`, `query` default `SELECT 1`, `timeout` default 10s
+  over connect, query and close), Redis has `RedisCheck` (`url`, `timeout`). `Check::check_rules` (applied by
+  `Monitor::check_rules`, so by the file and the form) requires the kind's scheme. A URL may hold a password: the
+  types' `Debug` and every error show it through `core::redact_url` (`user:***@`), and down reasons never include
+  the URL; the UI form and the stored JSON still hold it, like webhook secrets. Postgres and MySQL use sqlx (already
+  a dependency) on one fresh connection per run, the query as an unprepared statement; TLS is rustls/ring with the
+  system roots (`tls-rustls-ring-native-roots`), and `mysql-rsa` stays off (the `rsa` crate carries an unfixed
+  advisory), so MySQL 8's `caching_sha2_password` needs TLS, which the default `ssl-mode=preferred` negotiates.
+  Postgres also honours the `PG*` environment variables for what the URL leaves out, as libpq does. Redis speaks
+  the few RESP commands it needs (`AUTH`, `SELECT`, `PING`) itself instead of pulling in the `redis` crate; it
+  has no TLS (`rediss://` is rejected) until someone needs it. No new crate entered the tree (`url` and
+  `percent-encoding` were already in it). Tests against real servers start Docker containers through the `docker`
+  CLI (no testcontainers crate and its bollard tree) and are `#[ignore]`d, so `ops test` stays Docker-free;
+  `ops qa` runs them via `test-ignored`, so CI covers them. Without Docker they skip, except under `CI`.
 
 ## Handoff: next session
 
