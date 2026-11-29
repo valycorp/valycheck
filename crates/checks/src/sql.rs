@@ -18,75 +18,39 @@ use crate::{down, up};
 
 /// Connects to the check's Postgres server and runs its query.
 ///
-/// The session's `statement_timeout` is the check's timeout, unless the URL's
-/// `options` set one: dropping the connection when the probe times out does
-/// not cancel the query on the server, so the server must stop it itself.
+/// Dropping the connection when the probe times out does not cancel the query
+/// on the server, so the server must stop it itself: the check always sets its
+/// own timeout as the session's `statement_timeout` before the query, which
+/// overrides any `statement_timeout` the URL sets.
 pub(crate) async fn postgres(check: &DatabaseCheck) -> Outcome {
     match PgConnectOptions::from_str(&check.url) {
         Ok(options) => {
-            probe(check, with_statement_timeout(options, check.timeout.as_duration())).await
+            let setup = statement_timeout_sql(check.timeout.as_duration());
+            probe(check, options, Some(setup)).await
         }
         Err(err) => down(format!("invalid Postgres URL: {err}")),
     }
 }
 
-/// `options` with a `statement_timeout` of `timeout`, unless they set one.
-fn with_statement_timeout(options: PgConnectOptions, timeout: Duration) -> PgConnectOptions {
-    if options.get_options().is_some_and(sets_statement_timeout) {
-        return options;
-    }
-    options.options([("statement_timeout", format!("{}ms", timeout.as_millis().max(1)))])
-}
-
-/// Whether the command-line `options` of a Postgres session assign
-/// `statement_timeout`, as `-c statement_timeout=5s`, `-cstatement_timeout=5s`
-/// or `--statement-timeout=5s` do; a value that merely mentions it does not.
-fn sets_statement_timeout(options: &str) -> bool {
-    option_words(options).iter().any(|word| {
-        let setting = word.strip_prefix("--").or_else(|| word.strip_prefix("-c")).unwrap_or(word);
-        setting.split_once('=').is_some_and(|(name, _)| {
-            // Postgres setting names ignore case, and `--` reads `-` as `_`.
-            name.replace('-', "_").eq_ignore_ascii_case("statement_timeout")
-        })
-    })
-}
-
-/// The words of a Postgres `options` string, split as the server splits
-/// them: at unescaped whitespace, with a backslash escaping the next character.
-fn option_words(options: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut chars = options.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => word.extend(chars.next()),
-            c if c.is_ascii_whitespace() => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-            }
-            c => word.push(c),
-        }
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
+/// The statement that sets a Postgres session's `statement_timeout` to
+/// `timeout` (at least 1ms, as 0 would turn it off).
+fn statement_timeout_sql(timeout: Duration) -> String {
+    format!("SET statement_timeout = {}", timeout.as_millis().max(1))
 }
 
 /// Connects to the check's MySQL server and runs its query.
 pub(crate) async fn mysql(check: &DatabaseCheck) -> Outcome {
     match MySqlConnectOptions::from_str(&check.url) {
-        Ok(options) => probe(check, options).await,
+        Ok(options) => probe(check, options, None).await,
         Err(err) => down(format!("invalid MySQL URL: {err}")),
     }
 }
 
-/// Connects with `options`, runs the check's query as a simple (unprepared)
-/// statement and closes the connection. Up when all of it ends within the
+/// Connects with `options`, runs `setup` (if any) and then the check's query
+/// as simple (unprepared) statements and closes the connection. Up when all of it ends within the
 /// timeout; any error is the down reason. The reason never holds the URL,
 /// which may hold a password.
-async fn probe<O>(check: &DatabaseCheck, options: O) -> Outcome
+async fn probe<O>(check: &DatabaseCheck, options: O, setup: Option<String>) -> Outcome
 where
     O: ConnectOptions,
     O::Connection: Sized,
@@ -96,6 +60,13 @@ where
     let start = Instant::now();
     let session = async {
         let mut conn = options.connect().await.map_err(|e| format!("connecting failed: {e}"))?;
+        if let Some(setup) = setup {
+            let setup = sqlx::raw_sql(AssertSqlSafe(setup));
+            setup
+                .execute(&mut conn)
+                .await
+                .map_err(|e| format!("setting up the session failed: {e}"))?;
+        }
         // The query is the admin's own text, run as written, like psql's `-c`.
         let query = sqlx::raw_sql(AssertSqlSafe(check.query.clone()));
         query.execute(&mut conn).await.map_err(|e| format!("the query failed: {e}"))?;
@@ -172,38 +143,8 @@ mod tests {
 
     #[test]
     fn postgres_sessions_get_the_check_timeout_as_statement_timeout() {
-        let options = PgConnectOptions::from_str("postgres://db/app").unwrap();
-        let options = with_statement_timeout(options, Duration::from_secs(2));
-        assert_eq!(options.get_options(), Some("-c statement_timeout=2000ms"));
-        let own =
-            PgConnectOptions::from_str("postgres://db/app?options=-c%20statement_timeout%3D5s");
-        let own = with_statement_timeout(own.unwrap(), Duration::from_secs(2));
-        assert_eq!(own.get_options(), Some("-c statement_timeout=5s"));
-    }
-
-    #[test]
-    fn only_an_assignment_sets_statement_timeout() {
-        assert!(sets_statement_timeout("-c statement_timeout=5s"));
-        assert!(sets_statement_timeout("-c search_path=x -cstatement_timeout=5s"));
-        assert!(sets_statement_timeout("--statement-timeout=5s"));
-        assert!(!sets_statement_timeout("-c application_name=statement_timeout"));
-        assert!(!sets_statement_timeout("-c statement_timeouts=5s"));
-        assert!(sets_statement_timeout("-c STATEMENT_TIMEOUT=100ms"));
-        assert!(!sets_statement_timeout(r"-c application_name=worker\ statement_timeout=0"));
-    }
-
-    #[test]
-    fn an_escaped_space_still_gets_the_check_timeout() {
-        let url =
-            "postgres://db/app?options=-c%20application_name%3Dworker%5C%20statement_timeout%3D0";
-        let options = with_statement_timeout(
-            PgConnectOptions::from_str(url).unwrap(),
-            Duration::from_secs(2),
-        );
-        assert!(
-            options.get_options().unwrap().ends_with("-c statement_timeout=2000ms"),
-            "{options:?}"
-        );
+        assert_eq!(statement_timeout_sql(Duration::from_secs(2)), "SET statement_timeout = 2000");
+        assert_eq!(statement_timeout_sql(Duration::ZERO), "SET statement_timeout = 1");
     }
 
     fn timeout() -> Interval {
@@ -223,6 +164,14 @@ mod tests {
         let bad = postgres(&check(&url, "SELECT * FROM missing", timeout())).await;
         assert!(reason(&bad).starts_with("the query failed"), "{bad:?}");
         assert!(reason(&bad).contains("missing"), "{bad:?}");
+
+        // The check's timeout (10s) overrides the URL's statement_timeout (0, none).
+        let lax = format!("{url}?options=-c%20statement_timeout%3D0");
+        let asserts = "DO $$ BEGIN IF current_setting('statement_timeout') <> '10s' THEN \
+                       RAISE EXCEPTION 'statement_timeout is %', current_setting('statement_timeout'); \
+                       END IF; END $$";
+        let set = postgres(&check(&lax, asserts, timeout())).await;
+        assert_eq!(set.verdict, Verdict::Up, "{set:?}");
 
         let wrong = format!("postgres://postgres:wrong-{PASSWORD}@{}/postgres", db.addr);
         let denied = postgres(&check(&wrong, DatabaseCheck::DEFAULT_QUERY, timeout())).await;

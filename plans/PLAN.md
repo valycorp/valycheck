@@ -391,6 +391,10 @@ own random token.
   `percent-encoding` were already in it). Tests against real servers start Docker containers through the `docker`
   CLI (no testcontainers crate and its bollard tree) and are `#[ignore]`d, so `ops test` stays Docker-free;
   `ops qa` runs them via `test-ignored`, so CI covers them. Without Docker they skip, except under `CI`.
+- 2026-11-29: a Postgres check's timeout always applies server-side and overrides `statement_timeout` from the URL:
+  the check runs `SET statement_timeout = <timeout ms>` on its connection before the query, because dropping the
+  connection on a client-side timeout does not cancel the query on the server. The URL's `options` are not parsed
+  to keep a `statement_timeout` of their own.
 
 ## Handoff: next session
 
