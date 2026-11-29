@@ -119,6 +119,9 @@ pub struct Monitor {
     pub labels: Labels,
     /// Where the monitor was defined.
     pub source: Source,
+    /// Whether its badges (`/badge/<id>/...`) are served to anyone. Off by
+    /// default, so a monitor's name is never public unless chosen.
+    pub badges: bool,
     /// What to check.
     pub check: Check,
 }
@@ -155,6 +158,8 @@ struct MonitorDef {
     retries: u8,
     #[serde(default)]
     labels: Labels,
+    #[serde(default)]
+    badges: bool,
     check: Check,
 }
 
@@ -172,6 +177,7 @@ impl TryFrom<MonitorDef> for Monitor {
             retries: def.retries,
             labels: def.labels,
             source: Source::File,
+            badges: def.badges,
             check: def.check,
         })
     }
@@ -221,6 +227,7 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
                 ("env".to_owned(), "prod".to_owned()),
             ]),
             source: Source::File,
+            badges: false,
             check: Check::Http(HttpCheck {
                 url: "https://api.example.com/health".to_owned(),
                 method: Method::Get,
@@ -234,6 +241,14 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
             }),
         };
         assert_eq!(monitor, expected);
+    }
+
+    #[test]
+    fn badges_are_opt_in() {
+        assert!(!parse_one(PLAN_EXAMPLE).badges);
+        let toml = "[[monitor]]\nname = \"db\"\ninterval = \"30s\"\nbadges = true\n\
+                    check = { tcp = { host = \"db\", port = 5432 } }";
+        assert!(parse_one(toml).badges);
     }
 
     /// One monitor of every check kind, and every assertion kind.

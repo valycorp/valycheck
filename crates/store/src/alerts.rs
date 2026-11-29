@@ -262,6 +262,7 @@ mod tests {
             retries: 0,
             labels: Labels::new(),
             source: valycheck_core::Source::File,
+            badges: false,
             check: valycheck_core::Check::Tcp(TcpCheck { host: "api".into(), port: 443 }),
         };
         store.insert_monitor(&monitor).await.unwrap();

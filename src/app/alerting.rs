@@ -344,6 +344,7 @@ mod tests {
             retries: 0,
             labels: Labels::new(),
             source: Source::File,
+            badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
         };
         store.insert_monitor(&monitor).await.unwrap();

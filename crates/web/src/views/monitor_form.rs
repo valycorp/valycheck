@@ -29,6 +29,12 @@ pub(crate) fn monitor_path(id: &MonitorId) -> String {
     path
 }
 
+/// Where the badges of monitor `id` are: `/badge/<id>`, the id encoded as
+/// one segment.
+pub(crate) fn badge_path(id: &MonitorId) -> String {
+    format!("/badge{}", monitor_path(id).trim_start_matches("/monitors"))
+}
+
 /// A push monitor's URL, as the edit page shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PushUrl {
@@ -89,6 +95,9 @@ pub(crate) fn edit_page(edit: &Edit<'_>, flash: Option<&Flash>) -> Markup {
                     }
                 }
             }
+            @if edit.form.badges {
+                (badges(edit.id))
+            }
             @if from_file {
                 (fields(edit.form, true))
             } @else {
@@ -101,6 +110,24 @@ pub(crate) fn edit_page(edit: &Edit<'_>, flash: Option<&Flash>) -> Markup {
         }
     };
     page(&title, flash, &content)
+}
+
+/// The monitor's public badges, each shown with its address.
+fn badges(id: &MonitorId) -> Markup {
+    let base = badge_path(id);
+    let paths = ["status.svg", "uptime/24h.svg", "uptime/30d.svg", "response.svg"]
+        .map(|file| format!("{base}/{file}"));
+    html! {
+        section.badges {
+            h2 { "Badges" }
+            p { "Public: anyone with these addresses can see them." }
+            ul {
+                @for path in &paths {
+                    li { img src=(path) alt=""; " " code { (path) } }
+                }
+            }
+        }
+    }
 }
 
 /// Why the monitor cannot be edited or is not running, if either.
@@ -159,6 +186,11 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
             input #retries type="number" name="retries" min="0" max="255" value=(form.retries);
             p.hint { "Failures tolerated before the monitor is down." }
             (textarea("Labels", "labels", &form.labels, "One key=value per line."))
+            label.checkbox {
+                input type="checkbox" name="badges" value="on" checked[form.badges];
+                " Public badges"
+            }
+            p.hint { "Serve this monitor's status, uptime and response badges to anyone." }
             @match form.kind {
                 Kind::Http => (http_fields(form)),
                 Kind::Tcp => {

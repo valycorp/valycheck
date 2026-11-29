@@ -114,6 +114,8 @@ pub(crate) struct MonitorForm {
     pub retries: String,
     /// `key=value`, one per line.
     pub labels: String,
+    /// Whether the badges are public: the checkbox was sent.
+    pub badges: bool,
     pub url: String,
     pub method: String,
     /// `Name: value`, one per line.
@@ -183,6 +185,7 @@ impl MonitorForm {
                 ("interval", _) => form.interval = value,
                 ("retries", _) => form.retries = value,
                 ("labels", _) => form.labels = value,
+                ("badges", _) => form.badges = true,
                 ("url", _) => form.url = value,
                 ("method", _) => form.method = value,
                 ("headers", _) => form.headers = value,
@@ -221,6 +224,7 @@ impl MonitorForm {
             interval: monitor.interval.to_string(),
             retries: monitor.retries.to_string(),
             labels: lines(monitor.labels.iter().map(|(k, v)| format!("{k}={v}"))),
+            badges: monitor.badges,
             ..Self::new(kind)
         };
         match &monitor.check {
@@ -286,7 +290,9 @@ impl MonitorForm {
                 grace: optional(&self.grace).map(|g| duration("Grace", g)).transpose()?,
             }),
         };
-        let monitor = Monitor { id, name, interval, retries, labels, source: Source::Ui, check };
+        let badges = self.badges;
+        let monitor =
+            Monitor { id, name, interval, retries, labels, source: Source::Ui, badges, check };
         monitor.check_rules().map_err(|rule| FormError(sentence(&rule)))?;
         Ok(monitor)
     }
@@ -464,6 +470,7 @@ mod tests {
             retries: 2,
             labels: Labels::from([("env".to_owned(), "prod".to_owned())]),
             source: Source::Ui,
+            badges: true,
             check,
         }
     }
@@ -568,6 +575,25 @@ assert = [
                 },
             ]
         );
+    }
+
+    #[test]
+    fn badges_are_public_only_when_the_checkbox_is_sent() {
+        let fields = || {
+            let pairs = [
+                ("kind", "tcp"),
+                ("name", "db"),
+                ("interval", "30s"),
+                ("host", "db"),
+                ("port", "1"),
+            ];
+            pairs.map(|(key, value)| pair(key, value)).to_vec()
+        };
+        let off = MonitorForm::from_pairs(fields()).unwrap();
+        assert!(!parse(&off).unwrap().badges);
+        let mut checked = fields();
+        checked.push(pair("badges", "on"));
+        assert!(parse(&MonitorForm::from_pairs(checked).unwrap()).unwrap().badges);
     }
 
     #[test]

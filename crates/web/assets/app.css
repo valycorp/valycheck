@@ -279,6 +279,15 @@ a.label:hover {
     color: var(--down);
 }
 
+.badges ul {
+    padding: 0;
+    list-style: none;
+}
+
+.badges img {
+    vertical-align: middle;
+}
+
 /* Monitor detail. */
 
 .monitor-detail h2 {

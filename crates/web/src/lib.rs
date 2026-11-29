@@ -8,6 +8,7 @@
 mod alerts;
 mod assets;
 mod auth;
+mod badge;
 mod control;
 mod detail;
 mod list;
@@ -200,6 +201,7 @@ pub fn router(state: AppState) -> Router {
         .merge(push::routes())
         .merge(manage::routes())
         .merge(status::routes())
+        .merge(badge::routes())
         .merge(detail::routes())
         .merge(alerts::routes())
         .fallback(views::not_found)
@@ -252,6 +254,7 @@ pub(crate) mod test_support {
             retries: 0,
             labels: Labels::new(),
             source: Source::Ui,
+            badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 1 }),
         }
     }
