@@ -75,6 +75,16 @@ interval = "24h"
 labels = { team = "infra", env = "prod" }
 check = { push = { token = "replace-me-with-a-long-random-token", grace = "1h" } }
 
+# A Docker container: up while it runs and, when it has a health check, is
+# healthy. `host` is the Docker Engine API, unix:///var/run/docker.sock when
+# left out, or tcp://host:port (plain HTTP, no TLS). valycheck needs read
+# access to the socket (the docker group, or mount it into its container).
+[[monitor]]
+name = "app-container"
+interval = "1m"
+labels = { team = "infra", env = "prod" }
+check = { docker = { container = "app" } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.

@@ -409,6 +409,17 @@ own random token.
   read-only and adds or deletes one-off windows only (local start and end in a chosen zone), stored and re-read
   through `valycheck_web::MaintenanceControl`. Not done yet: recurring windows from the UI, editing a window, and
   pruning ended UI windows.
+- 2026-11-29: Docker check landed (`check = { docker = { container = "web", host = "unix:///var/run/docker.sock" } }`).
+  No bollard: its tree (hyperlocal, serde_with, a generated API model) is far more than one `GET
+  /containers/{name}/json` needs. The check speaks HTTP/1.1 itself with hyper's one-connection client
+  (`hyper::client::conn::http1`, plus `hyper-util` for the tokio adapter and `http-body-util` for a 1 MiB body
+  limit); all three were already in the lock file through reqwest and axum, so no new crate is compiled. `host` is
+  written as Docker's `DOCKER_HOST`: `unix:///abs/path` (the default) or `tcp://host:port` as plain HTTP; TLS to the
+  daemon is not supported. The container is a `ContainerName` checked in core against Docker's name charset
+  (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`, at most 255), so it goes into the request path unescaped and cannot leave it. Up
+  means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
+  (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
+  10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
 
 ## Handoff: next session
 

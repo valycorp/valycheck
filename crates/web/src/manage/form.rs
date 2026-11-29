@@ -20,6 +20,7 @@ use valycheck_core::{
     Assertion, Check, Cmp, DnsCheck, HttpCheck, Interval, Labels, Monitor, MonitorId, PingCheck,
     PushCheck, RecordType, Source, StatusRange, TcpCheck,
 };
+use valycheck_core::{ContainerName, DockerCheck, DockerHost};
 
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,11 +36,14 @@ pub(crate) enum Kind {
     Ping,
     /// [`Check::Push`].
     Push,
+    /// [`Check::Docker`].
+    Docker,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 5] = [Self::Http, Self::Tcp, Self::Dns, Self::Ping, Self::Push];
+    pub(crate) const ALL: [Self; 6] =
+        [Self::Http, Self::Tcp, Self::Dns, Self::Ping, Self::Push, Self::Docker];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
     pub(crate) const fn as_str(self) -> &'static str {
@@ -49,6 +53,7 @@ impl Kind {
             Self::Dns => "dns",
             Self::Ping => "ping",
             Self::Push => "push",
+            Self::Docker => "docker",
         }
     }
 
@@ -60,6 +65,7 @@ impl Kind {
             Self::Dns => "DNS",
             Self::Ping => "Ping",
             Self::Push => "Push",
+            Self::Docker => "Docker",
         }
     }
 
@@ -76,6 +82,7 @@ impl Kind {
             Check::Dns(_) => Self::Dns,
             Check::Ping(_) => Self::Ping,
             Check::Push(_) => Self::Push,
+            Check::Docker(_) => Self::Docker,
         }
     }
 }
@@ -132,6 +139,9 @@ pub(crate) struct MonitorForm {
     /// One expected record per line.
     pub expected: String,
     pub grace: String,
+    pub container: String,
+    /// A Docker host; blank for the default socket.
+    pub docker_host: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -199,6 +209,8 @@ impl MonitorForm {
                 ("resolver", _) => form.resolver = value,
                 ("expected", _) => form.expected = value,
                 ("grace", _) => form.grace = value,
+                ("container", _) => form.container = value,
+                ("docker_host", _) => form.docker_host = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
@@ -210,7 +222,9 @@ impl MonitorForm {
         }
         form.kind = match kind.as_deref().map(Kind::parse) {
             Some(Some(kind)) => kind,
-            Some(None) => return error("Kind: choose one of HTTP, TCP, DNS, Ping or Push."),
+            Some(None) => {
+                return error("Kind: choose one of HTTP, TCP, DNS, Ping, Push or Docker.");
+            }
             None => return error("Kind: the form did not say which check it is."),
         };
         Ok(form)
@@ -253,6 +267,10 @@ impl MonitorForm {
             Check::Push(push) => {
                 form.grace = push.grace.map_or_default(|g| g.to_string());
             }
+            Check::Docker(docker) => {
+                form.container = docker.container.to_string();
+                form.docker_host = docker.host.to_string();
+            }
         }
         form
     }
@@ -288,6 +306,16 @@ impl MonitorForm {
             Kind::Push => Check::Push(PushCheck {
                 token: push_token,
                 grace: optional(&self.grace).map(|g| duration("Grace", g)).transpose()?,
+            }),
+            Kind::Docker => Check::Docker(DockerCheck {
+                container: parsed::<ContainerName>(
+                    "Container",
+                    required("Container", &self.container)?,
+                )?,
+                host: optional(&self.docker_host)
+                    .map(|h| parsed::<DockerHost>("Docker host", h))
+                    .transpose()?
+                    .unwrap_or_default(),
             }),
         };
         let badges = self.badges;
@@ -394,6 +422,11 @@ fn optional(value: &str) -> Option<&str> {
 }
 
 fn duration(label: &str, value: &str) -> Parsed<Interval> {
+    value.trim().parse().map_err(|e| FormError(format!("{label}: {e}")))
+}
+
+/// `value` parsed by `T`'s own `FromStr`, whose error says what is wrong.
+fn parsed<T: FromStr<Err: fmt::Display>>(label: &str, value: &str) -> Parsed<T> {
     value.trim().parse().map_err(|e| FormError(format!("{label}: {e}")))
 }
 
@@ -508,6 +541,7 @@ assert = [
             ),
             check(r#"ping = { host = "10.0.0.1", count = 3 }"#),
             check(r#"push = { token = "t0k3n", grace = "5m" }"#),
+            check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -657,5 +691,17 @@ assert = [
         push.name = "cron".to_owned();
         push.grace = "0s".to_owned();
         assert!(parse(&push).unwrap_err().0.starts_with("Grace: invalid duration `0s`"));
+
+        let mut docker = MonitorForm::new(Kind::Docker);
+        docker.name = "c".to_owned();
+        docker.container = "a/b".to_owned();
+        let err = parse(&docker).unwrap_err().0;
+        assert!(err.starts_with("Container: invalid container name `a/b`"), "{err}");
+        docker.container = "web".to_owned();
+        docker.docker_host = "/var/run/docker.sock".to_owned();
+        let err = parse(&docker).unwrap_err().0;
+        assert!(err.starts_with("Docker host: invalid Docker host"), "{err}");
+        docker.docker_host = String::new();
+        assert_eq!(parse(&docker).unwrap().check, check(r#"docker = { container = "web" }"#));
     }
 }
