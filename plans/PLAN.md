@@ -309,6 +309,16 @@ own random token.
   tests (`tests/e2e`) run the real binary per check kind with 1-second monitors against local fixtures and read the
   store (its database file) and the event stream (the logged transitions); ping is skipped where no ICMP socket is
   allowed and has no failure fixture, and TCP has no slow case (a connect cannot be slowed short of its 10s timeout).
+- 2026-11-29: email receiver landed (lettre 0.11, no default features: `builder`, `smtp-transport`, `tokio1-rustls`,
+  `ring`, `rustls-platform-verifier`, so no native-tls and the verifier reqwest already brings). The SMTP server is one
+  global `[smtp]` table (`valycheck_notify::Smtp`: `host`, `port`, `tls` = `starttls` (default) | `tls` | `none`,
+  `from`, optional `username` with `password` or `password_env`), not fields on each receiver, as Alertmanager's global
+  `smtp_*` settings: a receiver stays `email = { to = [...] }`. The default port follows `tls` (587, 465, 25).
+  STARTTLS is required, never opportunistic. A `password_env` is read once, when the `Mailer` is built, so a missing
+  variable fails at startup. Mail is `multipart/alternative`: the plain-text `body` plus an HTML part from a new
+  `html` template (default `DEFAULT_EMAIL_HTML`), rendered with minijinja's HTML auto-escaping. `EmailNotifier` is the
+  dispatcher's `Notifier` for the email receivers only; the binary composes it with the other receivers' notifiers.
+  Recipients are checked with lettre's address parser when the config loads; each send opens its own connection.
 
 ## Handoff: next session
 

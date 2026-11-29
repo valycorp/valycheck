@@ -13,6 +13,15 @@ workspace = true
 
 [dependencies]
 jiff.workspace = true
+# SMTP over tokio with rustls on ring (no native-tls), verified by the
+# platform verifier reqwest already brings in; `builder` for the message.
+lettre = { workspace = true, features = [
+    "builder",
+    "ring",
+    "rustls-platform-verifier",
+    "smtp-transport",
+    "tokio1-rustls",
+] }
 # `builtins` for the standard filters, `debug` for template error locations,
 # `json` for `tojson` in webhook bodies, `serde` to pass the context.
 minijinja = { workspace = true, features = ["builtins", "debug", "json", "serde"] }
@@ -27,5 +36,5 @@ valycheck-store.workspace = true
 [dev-dependencies]
 insta.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 toml.workspace = true
