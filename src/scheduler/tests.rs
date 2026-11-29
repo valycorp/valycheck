@@ -1,0 +1,463 @@
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use std::future::ready;
+
+use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle, time::timeout};
+use valycheck_core::{Interval, Labels, PushCheck, Source, TcpCheck, Verdict};
+
+use super::*;
+
+/// An upper bound for waits; the clock is paused, so it costs no real time.
+const PATIENCE: Duration = Duration::from_hours(24);
+
+async fn within<T>(fut: impl Future<Output = T>) -> T {
+    timeout(PATIENCE, fut).await.expect("timed out")
+}
+
+/// An in-memory [`Repo`].
+#[derive(Debug, Default)]
+struct Memory {
+    monitors: Mutex<BTreeMap<MonitorId, Monitor>>,
+    states: Mutex<HashMap<MonitorId, Health>>,
+}
+
+impl Memory {
+    fn with(monitors: &[Monitor]) -> Arc<Self> {
+        let memory = Self::default();
+        for m in monitors {
+            memory.put(m.clone());
+        }
+        Arc::new(memory)
+    }
+
+    fn put(&self, monitor: Monitor) {
+        self.monitors.lock().unwrap().insert(monitor.id.clone(), monitor);
+    }
+}
+
+impl Repo for Arc<Memory> {
+    fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send {
+        ready(Ok(self.monitors.lock().unwrap().values().cloned().collect()))
+    }
+
+    fn monitor(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send {
+        ready(Ok(self.monitors.lock().unwrap().get(id).cloned()))
+    }
+
+    fn state(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send {
+        ready(Ok(self.states.lock().unwrap().get(id).copied()))
+    }
+
+    fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        self.states.lock().unwrap().insert(beat.monitor.clone(), beat.health);
+        ready(Ok(()))
+    }
+}
+
+/// One call of the fake runner.
+#[derive(Debug)]
+struct Call {
+    at: Instant,
+    check: Check,
+}
+
+/// A fake [`Runner`]: reports each call, then returns the next scripted
+/// outcome (up once the script is done), or never returns when `hang`.
+#[derive(Debug)]
+struct Script {
+    outcomes: Mutex<VecDeque<Outcome>>,
+    calls: mpsc::UnboundedSender<Call>,
+    hang: bool,
+    in_flight: Arc<AtomicUsize>,
+}
+
+/// Counts a call in flight until dropped.
+struct InFlight(Arc<AtomicUsize>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Runner for Script {
+    async fn run(&self, check: &Check) -> Outcome {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let _guard = InFlight(Arc::clone(&self.in_flight));
+        self.calls.send(Call { at: Instant::now(), check: check.clone() }).unwrap();
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        self.outcomes.lock().unwrap().pop_front().unwrap_or_else(up)
+    }
+}
+
+fn up() -> Outcome {
+    Outcome { verdict: Verdict::Up, latency: Some(Duration::from_millis(5)), cert_expires_at: None }
+}
+
+fn down() -> Outcome {
+    Outcome {
+        verdict: Verdict::Down { reason: "refused".to_owned() },
+        latency: None,
+        cert_expires_at: None,
+    }
+}
+
+fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
+    Monitor {
+        id: MonitorId::new(name),
+        name: name.to_owned(),
+        interval: Interval::new(Duration::from_secs(secs)).unwrap(),
+        retries,
+        labels: Labels::new(),
+        source: Source::File,
+        check: Check::Tcp(TcpCheck { host: host.to_owned(), port: 80 }),
+    }
+}
+
+fn host(call: &Call) -> &str {
+    match &call.check {
+        Check::Tcp(tcp) => &tcp.host,
+        other => panic!("runner called for {other:?}"),
+    }
+}
+
+/// A running scheduler over a [`Memory`] and a [`Script`].
+struct Harness {
+    repo: Arc<Memory>,
+    handle: Handle,
+    events: broadcast::Receiver<Event>,
+    calls: UnboundedReceiver<Call>,
+    in_flight: Arc<AtomicUsize>,
+    shutdown: CancellationToken,
+    supervisor: JoinHandle<()>,
+}
+
+impl Harness {
+    fn start(monitors: &[Monitor], outcomes: Vec<Outcome>, hang: bool) -> Self {
+        let repo = Memory::with(monitors);
+        let (calls_tx, calls) = mpsc::unbounded_channel();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let script = Script {
+            outcomes: Mutex::new(outcomes.into()),
+            calls: calls_tx,
+            hang,
+            in_flight: Arc::clone(&in_flight),
+        };
+        let shutdown = CancellationToken::new();
+        let (scheduler, handle) = Scheduler::new(Arc::clone(&repo), script, shutdown.clone());
+        let events = handle.subscribe();
+        let supervisor = tokio::spawn(scheduler.run());
+        Self { repo, handle, events, calls, in_flight, shutdown, supervisor }
+    }
+
+    async fn calls(&mut self, n: usize) -> Vec<Call> {
+        let mut calls = Vec::with_capacity(n);
+        while calls.len() < n {
+            calls.push(within(self.calls.recv()).await.unwrap());
+        }
+        calls
+    }
+
+    /// Cancels the scheduler and waits for it to drain.
+    async fn stop(self) -> broadcast::Receiver<Event> {
+        self.shutdown.cancel();
+        within(self.supervisor).await.unwrap();
+        self.events
+    }
+}
+
+/// The gaps between consecutive calls.
+fn gaps(calls: &[Call]) -> Vec<Duration> {
+    calls.windows(2).map(|w| w[1].at.duration_since(w[0].at)).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_tick_is_jittered_within_one_interval_then_the_interval_is_honoured() {
+    let started = Instant::now();
+    let mut h = Harness::start(&[tcp("a", "a.test", 30, 0)], vec![], false);
+    let calls = h.calls(4).await;
+    assert!(calls[0].at.duration_since(started) < Duration::from_secs(30));
+    assert_eq!(gaps(&calls), [Duration::from_secs(30); 3]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_picks_up_the_new_config_and_keeps_the_health() {
+    let mut h = Harness::start(&[tcp("a", "old.test", 30, 5)], vec![down(), down()], false);
+    let first = h.calls(1).await;
+    assert_eq!(host(&first[0]), "old.test");
+
+    h.repo.put(tcp("a", "new.test", 10, 5));
+    h.handle.send(Command::Restart(MonitorId::new("a"))).await.unwrap();
+    let calls = h.calls(3).await;
+    assert!(calls.iter().all(|c| host(c) == "new.test"), "{calls:?}");
+    assert_eq!(gaps(&calls), [Duration::from_secs(10); 2]);
+
+    let healths: Vec<Health> = beats(&mut h.stop().await).iter().map(|b| b.health).collect();
+    // The second failure, after the restart, continues the retry count.
+    assert_eq!(healths[..2], [Health::Pending { attempt: 1 }, Health::Pending { attempt: 2 }]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_checks_in_flight_and_drains_every_task() {
+    let monitors = [tcp("a", "a.test", 30, 0), tcp("b", "b.test", 60, 0)];
+    let mut h = Harness::start(&monitors, vec![], true);
+    h.calls(2).await;
+    assert_eq!(h.in_flight.load(Ordering::SeqCst), 2);
+    let in_flight = Arc::clone(&h.in_flight);
+    h.stop().await;
+    assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+}
+
+/// Every event left in `events`.
+fn drain(events: &mut broadcast::Receiver<Event>) -> Vec<Event> {
+    std::iter::from_fn(|| events.try_recv().ok()).collect()
+}
+
+fn beats(events: &mut broadcast::Receiver<Event>) -> Vec<Beat> {
+    drain(events)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Beat(beat) => Some(beat),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_change_of_health_kind_publishes_exactly_one_transition() {
+    let outcomes = vec![down(), down(), down(), up(), up(), down()];
+    let mut h = Harness::start(&[tcp("a", "a.test", 30, 1)], outcomes, false);
+    let mut seen = Vec::new();
+    while seen.iter().filter(|e| matches!(e, Event::Beat(_))).count() < 6 {
+        seen.push(within(h.events.recv()).await.unwrap());
+    }
+    seen.extend(drain(&mut h.stop().await));
+
+    let pending = Health::Pending { attempt: 1 };
+    let mut transitions = Vec::new();
+    let mut prev = None;
+    for event in &seen {
+        match event {
+            Event::State { health, .. } => prev = Some(*health),
+            Event::Beat(beat) => prev = Some(beat.health),
+            Event::Transition { transition, .. } => {
+                assert_eq!(Some(transition.to), prev, "a transition follows its beat");
+                transitions.push((transition.from, transition.to));
+            }
+        }
+    }
+    assert_eq!(
+        transitions[..4],
+        [
+            (Health::Up, pending),
+            (pending, Health::Down),
+            (Health::Down, Health::Up),
+            (Health::Up, pending),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn health_is_restored_from_the_store_on_start() {
+    let repo_monitor = tcp("a", "a.test", 30, 0);
+    let mut h = Harness::start(&[repo_monitor], vec![], false);
+    // The harness starts at once; set the state through a restart instead.
+    h.calls(1).await;
+    h.repo.states.lock().unwrap().insert(MonitorId::new("a"), Health::Down);
+    h.handle.send(Command::Restart(MonitorId::new("a"))).await.unwrap();
+    h.calls(1).await;
+    let events = drain(&mut h.stop().await);
+    let after_restart: Vec<_> = events
+        .iter()
+        .skip_while(|e| !matches!(e, Event::State { health: Health::Down, .. }))
+        .collect();
+    assert!(
+        matches!(
+            after_restart.as_slice(),
+            [
+                Event::State { health: Health::Down, .. },
+                Event::Beat(Beat { health: Health::Up, .. }),
+                Event::Transition { transition: Transition { from: Health::Down, .. }, .. },
+                ..
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn push_monitors_never_run_and_removed_monitors_stop() {
+    let push = Monitor {
+        check: Check::Push(PushCheck { token: "t".to_owned(), grace: None }),
+        ..tcp("p", "unused", 30, 0)
+    };
+    let mut h = Harness::start(&[push, tcp("a", "a.test", 30, 0)], vec![], false);
+    let calls = h.calls(3).await;
+    assert!(calls.iter().all(|c| host(c) == "a.test"));
+
+    h.handle.send(Command::Remove(MonitorId::new("a"))).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(h.calls.try_recv().is_err(), "a removed monitor ran");
+    let events = drain(&mut h.stop().await);
+    assert!(events.contains(&Event::State { monitor: MonitorId::new("p"), health: Health::Up }));
+    assert!(!events.iter().any(|e| matches!(e, Event::Beat(b) if b.monitor.as_str() == "p")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn add_starts_a_monitor() {
+    let mut h = Harness::start(&[], vec![], false);
+    h.handle.send(Command::Add(tcp("a", "added.test", 30, 0))).await.unwrap();
+    assert_eq!(host(&h.calls(1).await[0]), "added.test");
+    h.stop().await;
+}
+
+#[test]
+fn jitter_stays_within_one_period() {
+    let period = Duration::from_secs(30);
+    assert_eq!(jitter(period, 0), Duration::ZERO);
+    assert_eq!(jitter(period, 1024), Duration::ZERO);
+    assert_eq!(jitter(period, 512), Duration::from_secs(15));
+    assert_eq!(jitter(period, u64::MAX), period.checked_div(1024).unwrap() * 1023);
+}
+
+const FILE_V1: &str = r#"
+[[monitor]]
+name = "a"
+interval = "30s"
+check = { tcp = { host = "a.test", port = 80 } }
+
+[[monitor]]
+name = "b"
+interval = "30s"
+check = { tcp = { host = "b.test", port = 80 } }
+"#;
+
+const FILE_V2: &str = r#"
+[[monitor]]
+name = "a"
+interval = "10s"
+check = { tcp = { host = "a.test", port = 80 } }
+
+[[monitor]]
+name = "c"
+interval = "30s"
+check = { tcp = { host = "c.test", port = 80 } }
+"#;
+
+fn queued<S, R>(scheduler: &mut Scheduler<S, R>) -> Vec<Command> {
+    std::iter::from_fn(|| scheduler.commands.try_recv().ok()).collect()
+}
+
+async fn stored_names(store: &Store) -> Vec<String> {
+    store.monitors().await.unwrap().into_iter().map(|m| m.name).collect()
+}
+
+#[tokio::test]
+async fn reload_syncs_the_store_and_sends_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    let (mut scheduler, handle) = Scheduler::new(store.clone(), Checks, CancellationToken::new());
+    let mut current = FileConfig::default();
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    let added: Vec<_> = queued(&mut scheduler);
+    assert!(
+        matches!(added.as_slice(), [Command::Add(a), Command::Add(b)] if a.name == "a" && b.name == "b")
+    );
+    assert_eq!(stored_names(&store).await, ["a", "b"]);
+
+    std::fs::write(&path, FILE_V2).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    let next = queued(&mut scheduler);
+    assert!(
+        matches!(next.as_slice(), [Command::Add(c), Command::Restart(a), Command::Remove(b)]
+            if c.name == "c" && a.as_str() == "a" && b.as_str() == "b"),
+        "{next:?}"
+    );
+    // b left the file: paused and kept, not deleted.
+    assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
+    assert_eq!(store.state(&MonitorId::new("b")).await.unwrap(), Some(Health::Paused));
+    let a = store.monitor(&MonitorId::new("a")).await.unwrap().unwrap();
+    assert_eq!(a.interval.as_duration(), Duration::from_secs(10));
+
+    std::fs::write(&path, "[[monitor]]\nname = \"a\"\n").unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    assert_eq!(queued(&mut scheduler), []);
+    assert_eq!(current.monitors.len(), 2);
+    assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
+}
+
+fn beat_for(id: &MonitorId) -> Beat {
+    Beat { monitor: id.clone(), at: Timestamp::now(), outcome: up(), health: Health::Up }
+}
+
+#[tokio::test]
+async fn a_monitor_leaving_the_file_is_paused_with_its_history_and_revived_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    let (mut scheduler, handle) = Scheduler::new(store.clone(), Checks, CancellationToken::new());
+    let mut current = FileConfig::default();
+    let b = MonitorId::new("b");
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    queued(&mut scheduler);
+    store.append_beat(&beat_for(&b)).await.unwrap();
+    store.append_beat(&beat_for(&b)).await.unwrap();
+
+    std::fs::write(&path, FILE_V2).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    assert!(queued(&mut scheduler).contains(&Command::Remove(b.clone())));
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Paused));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 2);
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    let back = queued(&mut scheduler);
+    assert!(back.iter().any(|c| matches!(c, Command::Add(m) if m.id == b)), "{back:?}");
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 2);
+    assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn startup_pauses_monitors_gone_from_the_file_and_revives_returning_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    let b = MonitorId::new("b");
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    store.append_beat(&beat_for(&b)).await.unwrap();
+
+    std::fs::write(&path, FILE_V2).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Paused));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
+
+    // b comes back unchanged, so only its pause marks it as gone.
+    std::fs::write(&path, FILE_V1).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
+    assert_eq!(store.state(&MonitorId::new("c")).await.unwrap(), Some(Health::Paused));
+}

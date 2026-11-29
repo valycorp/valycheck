@@ -244,6 +244,16 @@ own random token.
   is `Secure` unless `AuthConfig::secure_cookie` is off, and a session ends after 7 idle days. `/metrics*` stays open
   (fine on the default localhost bind); its later protection is an optional bearer token checked by the metrics
   handlers, since Prometheus sends `Authorization: Bearer` and keeps no cookie.
+- 2026-11-29: scheduler landed. Both the check runner and the storage the scheduler uses are traits (`Runner`,
+  `Repo`, implemented by `Checks` and `Store`), so tests run under a paused clock with no network and no SQLite
+  thread for the clock to race. `Command::Add` carries the monitor; `Restart(id)` re-reads it from the store. Events
+  are `State` (on task start), `Beat` and `Transition`. A file monitor removed from `valycheck.toml` (at startup or
+  on SIGHUP) is not deleted: its task stops and the store keeps its row, beats and rollups with its health set to
+  Paused. When the same name comes back, the upsert by name keeps the id, the health goes back to Up (as when leaving
+  Paused in `step`) and the task starts again with the old history. At startup a Paused file monitor counts as absent
+  from the store, so one that returns unchanged is revived too; until the UI can pause file monitors, Paused on a file
+  monitor means "not in the config". Deleting such orphans is a UI action (TASK-0033). Logging is `tracing` with `tracing-subscriber` (fmt,
+  env-filter) driven by `VALYCHECK_LOG`.
 
 ## Handoff: next session
 

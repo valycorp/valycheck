@@ -1,0 +1,468 @@
+//! The scheduler: one task per monitor, supervised.
+//!
+//! [`Scheduler::run`] starts a task for every stored monitor and then serves
+//! [`Command`]s until its [`CancellationToken`] is cancelled, when it stops
+//! every task and waits for each to finish. A monitor task restores the
+//! monitor's health from the store, waits a jittered first tick so monitors
+//! do not all fire at once, and then on every tick runs the check, stores the
+//! beat, steps the health and publishes [`Event`]s.
+//!
+//! The check runner ([`Runner`]) and the storage ([`Repo`]) are traits, so
+//! tests drive the scheduler with scripted outcomes and an in-memory store
+//! under a paused clock.
+
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+use jiff::Timestamp;
+use tokio::{
+    sync::{broadcast, mpsc, oneshot},
+    task::JoinSet,
+    time::{Instant, Interval as Ticks, MissedTickBehavior},
+};
+use tokio_util::sync::CancellationToken;
+use valycheck_core::{Beat, Check, Health, Monitor, MonitorId, Outcome, Source, Transition, step};
+use valycheck_store::Store;
+
+use crate::config::{self, Diff, FileConfig};
+
+/// How many commands may wait for the supervisor.
+const COMMAND_CAPACITY: usize = 64;
+/// How many events a slow subscriber may fall behind before it lags.
+const EVENT_CAPACITY: usize = 1024;
+
+/// Runs a monitor's check once.
+pub trait Runner: Send + Sync + 'static {
+    /// What running `check` found. Never called for push checks.
+    fn run(&self, check: &Check) -> impl Future<Output = Outcome> + Send;
+}
+
+/// The real checks, over the network.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Checks;
+
+impl Runner for Checks {
+    async fn run(&self, check: &Check) -> Outcome {
+        valycheck_checks::run(check).await
+    }
+}
+
+/// What the scheduler reads and writes: monitors, beats and health.
+pub trait Repo: Send + Sync + 'static {
+    /// Every monitor.
+    fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send;
+    /// The monitor with `id`, if any.
+    fn monitor(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send;
+    /// The monitor's current health, or `None` before its first beat.
+    fn state(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send;
+    /// Records `beat` and makes its health the monitor's current health.
+    fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send;
+}
+
+impl Repo for Store {
+    fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send {
+        Self::monitors(self)
+    }
+
+    fn monitor(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send {
+        Self::monitor(self, id)
+    }
+
+    fn state(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send {
+        Self::state(self, id)
+    }
+
+    fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        Self::append_beat(self, beat)
+    }
+}
+
+/// A change to the set of running monitors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Start a monitor that is already stored; restarts it if it runs.
+    Add(Monitor),
+    /// Stop the monitor and start it again from its stored definition, or
+    /// just stop it when it is no longer stored.
+    Restart(MonitorId),
+    /// Stop the monitor.
+    Remove(MonitorId),
+}
+
+/// What the scheduler publishes, for live views and notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A monitor task started with this health (restored, or Up when new).
+    State {
+        /// The monitor.
+        monitor: MonitorId,
+        /// Its health.
+        health: Health,
+    },
+    /// A check ran; the beat carries the health that followed.
+    Beat(Beat),
+    /// The beat just published changed the kind of the monitor's health.
+    Transition {
+        /// The monitor.
+        monitor: MonitorId,
+        /// The change.
+        transition: Transition,
+    },
+}
+
+/// The cheap, cloneable side of the scheduler: send commands, subscribe to
+/// events.
+#[derive(Debug, Clone)]
+pub struct Handle {
+    commands: mpsc::Sender<Command>,
+    events: broadcast::Sender<Event>,
+}
+
+impl Handle {
+    /// Queues `command` for the supervisor.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] when the scheduler has stopped.
+    pub async fn send(&self, command: Command) -> Result<(), Stopped> {
+        self.commands.send(command).await.map_err(|_| Stopped)
+    }
+
+    /// A receiver of every event published from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+}
+
+/// The scheduler has stopped and takes no more commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the scheduler has stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// Logs every transition until the scheduler stops, the only consumer of
+/// events until notifications and live views subscribe.
+pub async fn log_transitions(mut events: broadcast::Receiver<Event>) {
+    loop {
+        match events.recv().await {
+            Ok(Event::Transition { monitor, transition }) => tracing::info!(
+                monitor = %monitor,
+                "{:?} -> {:?}",
+                transition.from,
+                transition.to
+            ),
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+/// What every monitor task shares.
+struct Shared<S, R> {
+    repo: S,
+    runner: R,
+    events: broadcast::Sender<Event>,
+}
+
+/// A running monitor task.
+struct Running {
+    cancel: CancellationToken,
+    /// Resolves (with an error) once the task has ended and dropped its sender.
+    done: oneshot::Receiver<()>,
+}
+
+/// The supervisor: owns every monitor task.
+pub struct Scheduler<S, R> {
+    shared: Arc<Shared<S, R>>,
+    commands: mpsc::Receiver<Command>,
+    shutdown: CancellationToken,
+    tasks: JoinSet<()>,
+    running: HashMap<MonitorId, Running>,
+}
+
+impl<S, R> std::fmt::Debug for Scheduler<S, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scheduler").field("running", &self.running.len()).finish_non_exhaustive()
+    }
+}
+
+impl<S: Repo, R: Runner> Scheduler<S, R> {
+    /// A scheduler over `repo` running checks with `runner`, which stops
+    /// when `shutdown` is cancelled, and the handle to talk to it.
+    pub fn new(repo: S, runner: R, shutdown: CancellationToken) -> (Self, Handle) {
+        let (commands_tx, commands) = mpsc::channel(COMMAND_CAPACITY);
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let handle = Handle { commands: commands_tx, events: events.clone() };
+        let shared = Arc::new(Shared { repo, runner, events });
+        let scheduler =
+            Self { shared, commands, shutdown, tasks: JoinSet::new(), running: HashMap::new() };
+        (scheduler, handle)
+    }
+
+    /// Starts every stored monitor and serves commands until shutdown, then
+    /// stops every monitor task and returns once all have finished.
+    pub async fn run(mut self) {
+        match self.shared.repo.monitors().await {
+            Ok(monitors) => {
+                for monitor in monitors {
+                    self.start(monitor).await;
+                }
+            }
+            Err(e) => tracing::error!("cannot load monitors: {e}"),
+        }
+        loop {
+            tokio::select! {
+                () = self.shutdown.cancelled() => break,
+                Some(command) = self.commands.recv() => self.apply(command).await,
+                Some(Err(e)) = self.tasks.join_next() => tracing::error!("monitor task failed: {e}"),
+            }
+        }
+        // Every monitor's token is a child of `shutdown`, so all are cancelled.
+        while self.tasks.join_next().await.is_some() {}
+    }
+
+    async fn apply(&mut self, command: Command) {
+        match command {
+            Command::Add(monitor) => self.start(monitor).await,
+            Command::Restart(id) => match self.shared.repo.monitor(&id).await {
+                Ok(Some(monitor)) => self.start(monitor).await,
+                Ok(None) => self.stop(&id).await,
+                Err(e) => tracing::error!(monitor = %id, "cannot restart: {e}"),
+            },
+            Command::Remove(id) => self.stop(&id).await,
+        }
+    }
+
+    /// Starts `monitor`, first stopping the task already running it.
+    async fn start(&mut self, monitor: Monitor) {
+        self.stop(&monitor.id).await;
+        let cancel = self.shutdown.child_token();
+        let (done_tx, done) = oneshot::channel();
+        self.running.insert(monitor.id.clone(), Running { cancel: cancel.clone(), done });
+        let shared = Arc::clone(&self.shared);
+        self.tasks.spawn(async move {
+            let _done = done_tx;
+            watch(&shared, &monitor, &cancel).await;
+        });
+    }
+
+    /// Stops the task running `id`, if any, and waits for it to finish, so
+    /// a beat it was storing lands before a new task restores the health.
+    async fn stop(&mut self, id: &MonitorId) {
+        if let Some(running) = self.running.remove(id) {
+            running.cancel.cancel();
+            let _ = running.done.await;
+        }
+    }
+}
+
+/// One monitor's life: restore its health, then check it on every tick
+/// until `cancel`.
+async fn watch<S: Repo, R: Runner>(
+    shared: &Shared<S, R>,
+    monitor: &Monitor,
+    cancel: &CancellationToken,
+) {
+    let mut health = restore(&shared.repo, &monitor.id).await;
+    shared.publish(Event::State { monitor: monitor.id.clone(), health });
+    if let Check::Push(_) = monitor.check {
+        // Push monitors are passive and never go through the runner: this
+        // placeholder is where the push grace timer (TASK-0025) goes.
+        cancel.cancelled().await;
+        return;
+    }
+    if health == Health::Paused {
+        // A paused monitor runs no checks until it is restarted unpaused.
+        cancel.cancelled().await;
+        return;
+    }
+    let mut ticks = ticks(monitor);
+    loop {
+        let outcome = tokio::select! {
+            () = cancel.cancelled() => return,
+            outcome = next_outcome(&mut ticks, &shared.runner, &monitor.check) => outcome,
+        };
+        health = shared.record(monitor, health, outcome).await;
+    }
+}
+
+async fn next_outcome<R: Runner>(ticks: &mut Ticks, runner: &R, check: &Check) -> Outcome {
+    ticks.tick().await;
+    runner.run(check).await
+}
+
+/// The monitor's health as stored, or Up for a new monitor.
+async fn restore<S: Repo>(repo: &S, id: &MonitorId) -> Health {
+    match repo.state(id).await {
+        Ok(health) => health.unwrap_or(Health::Up),
+        Err(e) => {
+            tracing::error!(monitor = %id, "cannot restore health, starting up: {e}");
+            Health::Up
+        }
+    }
+}
+
+impl<S: Repo, R: Runner> Shared<S, R> {
+    /// Steps `prev` by `outcome`, stores and publishes the beat and any
+    /// transition, and returns the new health.
+    async fn record(&self, monitor: &Monitor, prev: Health, outcome: Outcome) -> Health {
+        let at = Timestamp::now();
+        let (health, transition) = step(prev, &outcome, monitor.retries, at);
+        let beat = Beat { monitor: monitor.id.clone(), at, outcome, health };
+        if let Err(e) = self.repo.append_beat(&beat).await {
+            tracing::error!(monitor = %monitor.id, "cannot store beat: {e}");
+        }
+        self.publish(Event::Beat(beat));
+        if let Some(transition) = transition {
+            self.publish(Event::Transition { monitor: monitor.id.clone(), transition });
+        }
+        health
+    }
+}
+
+impl<S, R> Shared<S, R> {
+    fn publish(&self, event: Event) {
+        // No subscriber is not an error: nobody is watching yet.
+        let _ = self.events.send(event);
+    }
+}
+
+/// The monitor's ticks: every interval, the first after a random part of one.
+fn ticks(monitor: &Monitor) -> Ticks {
+    let period = monitor.interval.as_duration();
+    let delay = jitter(period, RandomState::new().hash_one(&monitor.id));
+    let now = Instant::now();
+    let start = now.checked_add(delay).unwrap_or(now);
+    let mut ticks = tokio::time::interval_at(start, period);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticks
+}
+
+/// A delay in `[0, period)` picked by `seed`, in steps of 1/1024 of `period`.
+fn jitter(period: Duration, seed: u64) -> Duration {
+    const STEPS: u32 = 1024;
+    let step = u32::try_from(seed & u64::from(STEPS - 1)).unwrap_or(0);
+    period.checked_div(STEPS).unwrap_or_default().saturating_mul(step)
+}
+
+/// Makes the store's file monitors match `file` before the scheduler starts.
+///
+/// A file monitor paused because it left the config counts as absent, so one
+/// that is back in `file` is revived like a newly added one.
+///
+/// # Errors
+///
+/// When the stored monitors or their health cannot be read.
+pub async fn sync_at_startup(store: &Store, file: &FileConfig) -> valycheck_store::Result<()> {
+    let mut active = Vec::new();
+    for monitor in store.monitors().await? {
+        if monitor.source == Source::File && store.state(&monitor.id).await? == Some(Health::Paused)
+        {
+            continue;
+        }
+        active.push(monitor);
+    }
+    // Nothing runs yet: the scheduler starts from the store afterwards.
+    sync_file_monitors(store, config::diff(&active, &file.monitors)).await;
+    Ok(())
+}
+
+/// Makes the store's file monitors match `diff` and returns the commands
+/// that bring a running scheduler in line. A monitor that cannot be stored is
+/// logged and skipped.
+///
+/// A removed monitor keeps its row, beats and rollups and is marked
+/// [`Health::Paused`]; when its name comes back it is upserted under the
+/// same id and set back to [`Health::Up`], its history intact.
+pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
+    let mut commands = Vec::new();
+    for monitor in diff.added {
+        if let Err(e) = store.upsert_file_monitor(&monitor).await {
+            tracing::error!(monitor = %monitor.id, "cannot add file monitor: {e}");
+            continue;
+        }
+        if let Err(e) = revive(store, &monitor.id).await {
+            tracing::error!(monitor = %monitor.id, "cannot resume file monitor: {e}");
+            continue;
+        }
+        commands.push(Command::Add(monitor));
+    }
+    for monitor in diff.changed {
+        match store.upsert_file_monitor(&monitor).await {
+            Ok(()) => commands.push(Command::Restart(monitor.id)),
+            Err(e) => tracing::error!(monitor = %monitor.id, "cannot update file monitor: {e}"),
+        }
+    }
+    for id in diff.removed {
+        match store.set_state(&id, Health::Paused).await {
+            Ok(()) => commands.push(Command::Remove(id)),
+            Err(e) => tracing::error!(monitor = %id, "cannot pause file monitor: {e}"),
+        }
+    }
+    commands
+}
+
+/// Sets a monitor paused by leaving the config back to Up; a monitor in any
+/// other health keeps it.
+async fn revive(store: &Store, id: &MonitorId) -> valycheck_store::Result<()> {
+    if store.state(id).await? == Some(Health::Paused) {
+        store.set_state(id, Health::Up).await?;
+    }
+    Ok(())
+}
+
+/// Reloads `valycheck.toml` from `path` into `current` and applies what
+/// changed to the store and the scheduler. An invalid file is logged and
+/// changes nothing.
+pub async fn reload(current: &mut FileConfig, path: &Path, store: &Store, handle: &Handle) {
+    let diff = match config::reload(current, path) {
+        Ok(diff) => diff,
+        Err(e) => {
+            tracing::error!("reload failed, keeping the running config: {e}");
+            return;
+        }
+    };
+    if diff.is_empty() {
+        tracing::info!("reloaded {}: no monitor changed", path.display());
+        return;
+    }
+    tracing::info!(
+        "reloaded {}: {} added, {} changed, {} removed",
+        path.display(),
+        diff.added.len(),
+        diff.changed.len(),
+        diff.removed.len()
+    );
+    for command in sync_file_monitors(store, diff).await {
+        if handle.send(command).await.is_err() {
+            tracing::warn!("scheduler stopped; reload not applied to it");
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

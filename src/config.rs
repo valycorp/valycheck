@@ -232,7 +232,6 @@ pub struct Diff {
 
 impl Diff {
     /// Whether nothing changed.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the scheduler, not wired yet"))]
     pub const fn is_empty(&self) -> bool {
         self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
     }
@@ -264,7 +263,6 @@ pub fn diff(old: &[Monitor], new: &[Monitor]) -> Diff {
 ///
 /// When the file is unreadable or invalid, `current` is left as it was and
 /// the error is returned for the caller to log.
-#[cfg_attr(not(test), expect(dead_code, reason = "called by the SIGHUP handler, not wired yet"))]
 pub fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
     let next = FileConfig::load(path)?;
     let changes = diff(&current.monitors, &next.monitors);
