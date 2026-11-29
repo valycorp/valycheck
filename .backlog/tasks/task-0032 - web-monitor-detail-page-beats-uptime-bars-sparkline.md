@@ -4,6 +4,7 @@ title: 'web: monitor detail page (beats, uptime bars, sparkline)'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:04'
 labels:
   - phase-2
   - web
@@ -32,3 +33,9 @@ Detail page: current health, recent beats table (paginated), uptime bars + spark
 - [ ] #1 Handler tests for detail with fixture data
 - [ ] #2 Range switch uses rollup queries only
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0030: render charts with valycheck_web::views::charts::{uptime_bars, sparkline}(&[Bucket]); pass one Bucket { start, rollup } per span with gaps filled by Rollup::default(). Marks carry classes (bar-up, bar-degraded, bar-down, bar-maintenance, bar-none, spark-line, spark-dot) for dark-mode CSS overrides; fills default to the app.css light colours.
+<!-- SECTION:NOTES:END -->

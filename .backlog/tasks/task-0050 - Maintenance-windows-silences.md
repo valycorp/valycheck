@@ -4,7 +4,7 @@ title: 'Maintenance windows (silences)'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 09:20'
+updated_date: '2026-11-29 11:04'
 labels:
   - phase-6
   - scheduler
@@ -36,4 +36,7 @@ Windows (one-off and recurring, timezone-aware with jiff) matched by labels like
 
 <!-- SECTION:NOTES:BEGIN -->
 From CodeRabbit on PR #8 (declined there as out of scope for core::step): when a monitor is Down with an open alert and then enters Maintenance or Paused, step emits no Transition, and leaving restarts it from Up, so the open alert would never resolve. The alerting side must reconcile: resolve (or suppress) open alerts when a monitor enters Maintenance/Paused or is removed.
+
+From TASK-0035: Alert::resolve(at) is the hook for resolving an open alert when a monitor enters maintenance; silences can reuse valycheck_notify::Matcher (= / != over labels, missing label = empty string).
+
 <!-- SECTION:NOTES:END -->

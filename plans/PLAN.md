@@ -213,6 +213,14 @@ own random token.
   check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
   JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
   `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
+- 2026-11-29: alert model and routing config landed (`crates/notify`). An alert's labels are the monitor's own plus
+  `alertname` (`MonitorDown`), `monitor` and `kind`, which monitors may not set themselves; its fingerprint is
+  Prometheus/Alertmanager's (64-bit FNV-1a over the sorted labels with `0xff` separators), so it is stable across
+  restarts and equals what Alertmanager computes. Routes take `match = { k = "v" }` (equality, as in the example) and
+  `matchers = ["k != v"]`; regex matchers are left out until needed. Child routes nest as `[[route.routes]]` and
+  inherit receiver, `group_by` and timings; defaults follow Alertmanager (`group_wait` 30s, `group_interval` 5m,
+  `repeat` 4h) except `group_by`, which defaults to `["alertname", "monitor"]`. An alert no route matches reaches no
+  receiver (web UI only); a route with no matchers is the catch-all.
 
 ## Handoff: next session
 

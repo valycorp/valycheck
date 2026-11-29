@@ -2398,6 +2398,7 @@ dependencies = [
  "serde",
  "toml",
  "valycheck-core",
+ "valycheck-notify",
 ]
 
 [[package]]
@@ -2424,6 +2425,12 @@ dependencies = [
 [[package]]
 name = "valycheck-notify"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "toml",
+ "valycheck-core",
+]
 
 [[package]]
 name = "valycheck-store"

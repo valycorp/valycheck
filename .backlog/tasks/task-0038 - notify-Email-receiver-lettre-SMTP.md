@@ -4,6 +4,7 @@ title: 'notify: Email receiver (lettre SMTP)'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:04'
 labels:
   - phase-3
   - notify
@@ -30,3 +31,9 @@ lettre async SMTP with STARTTLS/TLS/none, auth from config or env (no secrets in
 - [ ] #1 Mock SMTP server test asserts recipients, subject and body
 - [ ] #2 Connection errors surface in send history
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0035: EmailReceiver currently has only `to` (deny_unknown_fields); SMTP server/auth settings and password_env still need a home (a global [smtp] table or fields on the receiver).
+<!-- SECTION:NOTES:END -->
