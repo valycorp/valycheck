@@ -4,7 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 11:03'
+updated_date: '2026-11-29 11:05'
 labels:
   - phase-1
   - integration
@@ -41,4 +41,5 @@ main.rs wiring: config → store → scheduler → web, rollup job, SIGHUP reloa
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0021: schedule Store::roll_up(Timestamp::now()) then Store::prune(now, VALYCHECK_RETENTION) on an interval (e.g. every minute); both are idempotent and safe to run concurrently (BEGIN IMMEDIATE).
+From TASK-0028 (feat/web-auth): build the web state with valycheck_web::AppState::new(store, AuthConfig { secure_cookie }) and add a flag such as VALYCHECK_SECURE_COOKIE (default true) for plain-HTTP deployments. Add the `valycheck admin set-password` subcommand here (hash with argon2id like web's auth::hash_password, which can be made pub; it needs a Store method to replace the admin and should delete all rows from tower_sessions so old sessions die). Pass base_url to web if the CSRF Origin check should accept a proxied host.
 <!-- SECTION:NOTES:END -->

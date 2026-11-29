@@ -4,7 +4,7 @@ title: 'Push check: /push/{token} endpoint and grace timer'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-28 22:36'
+updated_date: '2026-11-29 11:05'
 labels:
   - phase-1
   - checks
@@ -38,4 +38,7 @@ Passive check. `GET/POST /push/{token}` (random 128-bit+ token per monitor, cons
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0018 (PR #9): checks::run returns a Down "push checks are passive" outcome for Push; the scheduler must never call run for Push monitors.
+
+From TASK-0028: /push/* is public in the auth guard and exempt from the CSRF check, so POST /push/{token} from scripts works without HX-Request/Origin.
+
 <!-- SECTION:NOTES:END -->

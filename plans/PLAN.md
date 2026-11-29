@@ -234,6 +234,16 @@ own random token.
   inherit receiver, `group_by` and timings; defaults follow Alertmanager (`group_wait` 30s, `group_interval` 5m,
   `repeat` 4h) except `group_by`, which defaults to `["alertname", "monitor"]`. An alert no route matches reaches no
   receiver (web UI only); a route with no matchers is the catch-all.
+- 2026-11-29: auth landed (single admin). Sessions use `tower-sessions-sqlx-store` rather than a hand-written
+  `SessionStore`: it is maintained with tower-sessions and is on sqlx 0.9 like the store, so sessions share the store's
+  pool and its one bundled SQLite. Its `tower_sessions` table comes from store migration 0003 (with the `admin` table),
+  not from `SqliteStore::migrate`. First-run setup is a `/setup` page that exists only while there is no admin; the
+  `valycheck admin set-password` subcommand waits for the binary wiring, as the binary does not open the store yet.
+  CSRF is `SameSite=Strict` plus, on every mutating request, `HX-Request: true` or an `Origin` matching `Host`
+  (`/push/*` exempt). Logins are limited to 5 failures per client address per 15-minute window, in memory. The cookie
+  is `Secure` unless `AuthConfig::secure_cookie` is off, and a session ends after 7 idle days. `/metrics*` stays open
+  (fine on the default localhost bind); its later protection is an optional bearer token checked by the metrics
+  handlers, since Prometheus sends `Authorization: Bearer` and keeps no cookie.
 
 ## Handoff: next session
 
