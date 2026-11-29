@@ -12,7 +12,8 @@
 //! [`Context`] shaped like Alertmanager's. [`WebhookNotifier`] and
 //! [`AlertmanagerNotifier`] send to one webhook or Alertmanager receiver
 //! each. [`EmailNotifier`] sends the email receivers' notifications through
-//! one [`Mailer`], built from the `[smtp]` table ([`Smtp`]).
+//! one [`Mailer`], built from the `[smtp]` table ([`Smtp`]). Maintenance
+//! [`Windows`] mute the firing alerts they cover.
 #![forbid(unsafe_code)]
 
 mod alert;
@@ -21,6 +22,7 @@ mod dispatch;
 mod email;
 mod group;
 mod http;
+mod maintenance;
 mod receiver;
 mod route;
 mod template;
@@ -37,6 +39,7 @@ pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stop
 pub use email::{EmailNotifier, Mailer, Password, Smtp, SmtpAuth, SmtpTls};
 pub use group::{GroupKey, Notification, SendLog, TEST_ALERTNAME, TEST_GROUP_KEY, needs_update};
 pub use http::Retries;
+pub use maintenance::{Recurrence, Schedule, Window, Windows};
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };

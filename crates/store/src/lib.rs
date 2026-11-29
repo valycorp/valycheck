@@ -3,7 +3,8 @@
 //! [`Store::open`] creates or opens the database file, turns on WAL and
 //! foreign keys, and runs the embedded migrations. The repositories are
 //! methods on [`Store`]: monitors, beats, each monitor's current health,
-//! alerts and the notification log, and the admin account;
+//! alerts and the notification log, the admin account, and the maintenance
+//! windows added in the web UI;
 //! [`Store::sessions`] is the login session store, and [`Store::backup`]
 //! writes a consistent copy of the live database.
 //! The rollup and retention jobs ([`Store::roll_up`], [`Store::prune`]) and
@@ -21,6 +22,7 @@ mod backup;
 mod beats;
 mod codec;
 mod error;
+mod maintenance;
 mod monitors;
 mod rollup;
 
@@ -34,6 +36,7 @@ use sqlx::{
 pub use admin::Admin;
 pub use alerts::{SendRecord, StoredAlert};
 pub use error::Error;
+pub use maintenance::StoredWindow;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use tower_sessions_sqlx_store::SqliteStore;
 
@@ -115,6 +118,7 @@ mod tests {
                 "admin",
                 "alerts",
                 "beats",
+                "maintenance_windows",
                 "monitor_state",
                 "monitors",
                 "notifications",

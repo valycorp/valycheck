@@ -422,3 +422,54 @@ async fn the_store_keeps_what_the_dispatcher_restores() {
     AlertStore::record_send(&store, &send).await.unwrap();
     assert_eq!(AlertStore::last_sends(&store).await.unwrap(), [send]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_alert_firing_in_a_maintenance_window_is_muted() {
+    let recorder = Arc::new(Recorder::default());
+    let clock = Clock::starting_at(origin());
+    let cancel = CancellationToken::new();
+    let end = later(origin(), Duration::from_secs(600));
+    let window =
+        crate::Window::once("db upgrade", vec!["team = db".parse().unwrap()], origin(), end)
+            .unwrap();
+    let (windows, maintenance) = watch::channel(std::iter::once(window).collect::<Windows>());
+    let (dispatcher, handle) = Dispatcher::new(
+        route("group_wait = \"10s\""),
+        Arc::new(Memory::default()),
+        recorder.clone(),
+        clock,
+        cancel.clone(),
+    );
+    let task = tokio::spawn(dispatcher.with_maintenance(maintenance).run());
+    let start = Instant::now();
+    let until =
+        |secs| tokio::time::sleep_until(start.checked_add(Duration::from_secs(secs)).unwrap());
+    let go = async |monitor: &Monitor, from, to| {
+        handle.transition(monitor, Transition { from, to, at: clock.now() }).await.unwrap();
+    };
+    let (db, api) = (monitor("db", "db"), monitor("api", "core"));
+
+    // In the window: the db alert is muted, the api one (not covered) is not.
+    go(&db, Health::Up, Health::Down).await;
+    go(&api, Health::Up, Health::Down).await;
+    until(60).await;
+    let sent = |recorder: &Recorder| -> Vec<(AlertState, String)> {
+        let sent = recorder.sent.lock().unwrap();
+        sent.iter()
+            .flat_map(|(_, n)| n.alerts.iter().map(|a| (a.state(), a.labels()["monitor"].clone())))
+            .collect()
+    };
+    assert_eq!(sent(&recorder), [(Firing, "api".to_owned())]);
+    // Its resolution tells nobody: nobody heard it fire.
+    go(&db, Health::Down, Health::Up).await;
+    until(900).await;
+    assert_eq!(sent(&recorder), [(Firing, "api".to_owned())]);
+
+    // After the window, the same alert notifies again.
+    go(&db, Health::Up, Health::Down).await;
+    until(1000).await;
+    assert_eq!(sent(&recorder).last(), Some(&(Firing, "db".to_owned())));
+    drop(windows);
+    cancel.cancel();
+    task.await.unwrap();
+}
