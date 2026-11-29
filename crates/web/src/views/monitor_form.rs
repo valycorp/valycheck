@@ -213,7 +213,7 @@ fn database_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("Connection URL", "url", &form.url, Some(example)))
         @if form.kind != Kind::Redis {
-            (text("Query", "query", &form.query, Some("Run once connected; blank for SELECT 1.")))
+            (textarea("Query", "query", &form.query, "Run once connected; blank for SELECT 1."))
         }
         (text("Timeout", "timeout", &form.timeout, Some(timeout)))
     }
@@ -359,5 +359,19 @@ mod tests {
         assert!(!html.contains("Save"), "{html}");
         assert!(!html.contains("/delete"), "{html}");
         assert!(!html.contains("/pause"), "{html}");
+    }
+
+    #[test]
+    fn a_database_query_keeps_its_line_breaks() {
+        let mut form = MonitorForm::new(Kind::Postgres);
+        form.query = "SELECT\n1".to_owned();
+        let html = database_fields(&form).into_string();
+        assert!(
+            html.contains(
+                r#"<textarea id="query" name="query" rows="3">SELECT
+1</textarea>"#
+            ),
+            "{html}"
+        );
     }
 }

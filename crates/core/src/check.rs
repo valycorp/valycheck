@@ -320,14 +320,39 @@ impl fmt::Debug for RedisCheck {
 
 /// `url` with the password in its userinfo, if any, replaced by `***`:
 /// `postgres://app:s3cret@db/app` becomes `postgres://app:***@db/app`.
+///
+/// A `password` query parameter, which PostgreSQL URLs accept, is replaced too:
+/// `postgres://db/app?password=s3cret` becomes `postgres://db/app?password=***`.
 #[must_use]
 pub fn redact_url(url: &str) -> Cow<'_, str> {
     let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed(url) };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let Some((userinfo, host)) = authority.rsplit_once('@') else { return Cow::Borrowed(url) };
-    let Some((user, _password)) = userinfo.split_once(':') else { return Cow::Borrowed(url) };
-    let path = rest.get(authority.len()..).unwrap_or_default();
-    Cow::Owned(format!("{scheme}://{user}:***@{host}{path}"))
+    let tail = rest.get(authority.len()..).unwrap_or_default();
+    let userinfo = authority
+        .rsplit_once('@')
+        .and_then(|(userinfo, host)| Some((userinfo.split_once(':')?.0, host)));
+    let query = redact_query_password(tail);
+    match (userinfo, query) {
+        (None, Cow::Borrowed(_)) => Cow::Borrowed(url),
+        (None, Cow::Owned(tail)) => Cow::Owned(format!("{scheme}://{authority}{tail}")),
+        (Some((user, host)), tail) => Cow::Owned(format!("{scheme}://{user}:***@{host}{tail}")),
+    }
+}
+
+/// The path, query and fragment of a URL with the value of every `password`
+/// query parameter replaced by `***`.
+fn redact_query_password(tail: &str) -> Cow<'_, str> {
+    let Some((path, after)) = tail.split_once('?') else { return Cow::Borrowed(tail) };
+    let (query, fragment) = after.find('#').map_or((after, ""), |at| after.split_at(at));
+    let is_password = |pair: &str| pair.split_once('=').is_some_and(|(key, _)| key == "password");
+    if !query.split('&').any(is_password) {
+        return Cow::Borrowed(tail);
+    }
+    let query: Vec<&str> = query
+        .split('&')
+        .map(|pair| if is_password(pair) { "password=***" } else { pair })
+        .collect();
+    Cow::Owned(format!("{path}?{}{fragment}", query.join("&")))
 }
 
 #[cfg(test)]
@@ -421,6 +446,32 @@ mod tests {
         assert_eq!(redact_url("redis://cache/0"), "redis://cache/0");
         assert_eq!(redact_url("mysql://root@db"), "mysql://root@db");
         assert_eq!(redact_url("not a url"), "not a url");
+        assert_eq!(
+            redact_url("postgres://db/app?sslmode=require&password=s3cret#f"),
+            "postgres://db/app?sslmode=require&password=***#f"
+        );
+        assert_eq!(
+            redact_url("postgres://app:pw@db/app?password=s3cret"),
+            "postgres://app:***@db/app?password=***"
+        );
+        assert_eq!(redact_url("postgres://db/app?passwords=x"), "postgres://db/app?passwords=x");
+    }
+
+    #[test]
+    fn password_query_parameters_are_redacted_in_diagnostics() {
+        let query = check(r#"postgres = { url = "postgres://db/app?password=s3cret" }"#);
+        let Check::Postgres(db) = &query else { panic!("not postgres") };
+        assert_eq!(db.url, "postgres://db/app?password=s3cret");
+        let shown = format!("{query:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("password=***"), "{shown}");
+        let err = check(r#"mysql = { url = "postgres://db/app?password=s3cret" }"#)
+            .check_rules()
+            .unwrap_err();
+        assert!(!err.contains("s3cret") && err.contains("password=***"), "{err}");
+    }
+
+    #[test]
+    fn userinfo_passwords_are_redacted_in_debug_output() {
         let pg = check(r#"postgres = { url = "postgres://app:s3cret@db/app" }"#);
         let redis = check(r#"redis = { url = "redis://:s3cret@cache" }"#);
         for shown in [format!("{pg:?}"), format!("{redis:?}")] {
