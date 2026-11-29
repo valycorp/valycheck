@@ -4,7 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 12:17'
+updated_date: '2026-11-29 12:18'
 labels:
   - phase-1
   - integration
@@ -44,6 +44,7 @@ From TASK-0021: schedule Store::roll_up(Timestamp::now()) then Store::prune(now,
 From TASK-0028 (feat/web-auth): build the web state with valycheck_web::AppState::new(store, AuthConfig { secure_cookie }) and add a flag such as VALYCHECK_SECURE_COOKIE (default true) for plain-HTTP deployments. Add the `valycheck admin set-password` subcommand here (hash with argon2id like web's auth::hash_password, which can be made pub; it needs a Store method to replace the admin and should delete all rows from tower_sessions so old sessions die). Pass base_url to web if the CSRF Origin check should accept a proxied host.
 From TASK-0023 (feat/scheduler): src/main.rs already opens the store in data_dir/valycheck.db, syncs file monitors into it, runs Scheduler with the Checks runner, installs SIGINT/SIGTERM shutdown and SIGHUP reload (Reloader), initialises tracing from VALYCHECK_LOG and logs transitions (scheduler::log_transitions). Still to wire: web server (AppState gets scheduler::Handle for commands and subscribe()), rollup/retention job.
 
+From TASK-0031 (feat/monitor-list): give the web state the scheduler's broadcast with AppState::with_events(sender). scheduler::Handle keeps its broadcast::Sender<Event> private; add an accessor (e.g. Handle::events() -> broadcast::Sender<Event>) when wiring. Event now lives in valycheck_core::Event.
 From TASK-0025: wire the push endpoint with AppState::with_push(handle.pushes()) and drop the cfg_attr(not(test), expect(dead_code)) on scheduler::Handle::pushes.
 
 <!-- SECTION:NOTES:END -->

@@ -9,7 +9,7 @@ use std::{
 use std::future::ready;
 
 use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle, time::timeout};
-use valycheck_core::{Interval, Labels, PushCheck, Source, TcpCheck, Verdict};
+use valycheck_core::{Interval, Labels, PushCheck, Source, TcpCheck, Transition, Verdict};
 
 use super::*;
 

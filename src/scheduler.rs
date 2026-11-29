@@ -30,9 +30,9 @@ use tokio::{
     time::{Instant, Interval as Ticks, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
+pub use valycheck_core::Event;
 use valycheck_core::{
-    Beat, Check, Health, Interval, Monitor, MonitorId, Outcome, PushCheck, Source, Transition,
-    Verdict, step,
+    Beat, Check, Health, Interval, Monitor, MonitorId, Outcome, PushCheck, Source, Verdict, step,
 };
 use valycheck_store::Store;
 use valycheck_web::{PushSink, UnknownToken};
@@ -114,27 +114,6 @@ pub enum Command {
     Restart(MonitorId),
     /// Stop the monitor.
     Remove(MonitorId),
-}
-
-/// What the scheduler publishes, for live views and notifications.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
-    /// A monitor task started with this health (restored, or Up when new).
-    State {
-        /// The monitor.
-        monitor: MonitorId,
-        /// Its health.
-        health: Health,
-    },
-    /// A check ran; the beat carries the health that followed.
-    Beat(Beat),
-    /// The beat just published changed the kind of the monitor's health.
-    Transition {
-        /// The monitor.
-        monitor: MonitorId,
-        /// The change.
-        transition: Transition,
-    },
 }
 
 /// The cheap, cloneable side of the scheduler: send commands, subscribe to
