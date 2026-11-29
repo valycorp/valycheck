@@ -1,0 +1,425 @@
+//! The HTTP check: one request whose response must meet every assertion.
+//!
+//! The client follows up to [`MAX_REDIRECTS`] redirects, keeps no idle
+//! connections (each run opens a fresh one, so the TLS handshake and its
+//! certificate are seen every time) and reads at most [`MAX_BODY`] bytes of
+//! the body. The check's timeout covers the whole exchange, body included.
+
+use std::{
+    error::Error,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+
+use jiff::{SignedDuration, Timestamp};
+use reqwest::{
+    Client, Response,
+    header::{HeaderMap, HeaderName, HeaderValue},
+    redirect,
+    tls::TlsInfo,
+};
+use valycheck_core::{
+    Assertion, HttpCheck, HttpResponse, Method, Outcome, TlsPolicy, Verdict, first_failure,
+};
+use x509_cert::{Certificate, der::Decode};
+
+use crate::down;
+
+/// The most body bytes read; the rest is left unread, and assertions see
+/// only this much.
+pub(crate) const MAX_BODY: usize = 1024 * 1024;
+
+/// The most redirects followed before the request fails.
+pub(crate) const MAX_REDIRECTS: usize = 10;
+
+/// What a check with no assertions asserts: a 2xx status.
+static DEFAULT_ASSERTIONS: LazyLock<Vec<Assertion>> =
+    LazyLock::new(|| "2xx".parse().map(Assertion::Status).into_iter().collect());
+
+/// One client per TLS policy, built on first use and shared by every check.
+static VERIFYING: LazyLock<Result<Client, String>> = LazyLock::new(|| client(TlsPolicy::Verify));
+static INSECURE: LazyLock<Result<Client, String>> = LazyLock::new(|| client(TlsPolicy::Insecure));
+
+/// Sends the check's request and judges the response.
+pub(crate) async fn run(check: &HttpCheck) -> Outcome {
+    let client = match shared(check.tls) {
+        Ok(client) => client,
+        Err(err) => return down(format!("cannot set up the HTTP client: {err}")),
+    };
+    match fetch(client, check).await {
+        Ok(response) => judge(&check.assertions, &response, Timestamp::now()),
+        Err(reason) => down(reason),
+    }
+}
+
+fn shared(tls: TlsPolicy) -> Result<&'static Client, &'static str> {
+    let client = match tls {
+        TlsPolicy::Verify => &*VERIFYING,
+        TlsPolicy::Insecure => &*INSECURE,
+    };
+    client.as_ref().map_err(String::as_str)
+}
+
+fn client(tls: TlsPolicy) -> Result<Client, String> {
+    // reqwest is built without a bundled crypto provider and uses the process
+    // default. The error only says one is installed already, which is kept.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Client::builder()
+        .tls_info(true)
+        .tls_danger_accept_invalid_certs(tls == TlsPolicy::Insecure)
+        .redirect(redirect::Policy::limited(MAX_REDIRECTS))
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(describe)
+}
+
+/// The outcome of `response`: up when it meets every assertion (a 2xx status
+/// when there are none), measuring certificate expiry from `now`.
+fn judge(assertions: &[Assertion], response: &HttpResponse, now: Timestamp) -> Outcome {
+    let assertions = if assertions.is_empty() { &DEFAULT_ASSERTIONS } else { assertions };
+    let verdict = match first_failure(assertions, response, now) {
+        None => Verdict::Up,
+        Some(failure) => Verdict::Down { reason: failure.reason },
+    };
+    Outcome { verdict, latency: Some(response.elapsed), cert_expires_at: response.cert_expires_at }
+}
+
+/// Sends the request and reads the response; the error is the reason the
+/// check is down.
+async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, String> {
+    let method = method(check.method);
+    let timeout = check.timeout.as_duration();
+    let failed = |err: reqwest::Error| {
+        if err.is_timeout() {
+            format!("{method} request timed out after {timeout:?}")
+        } else {
+            format!("{method} request failed: {}", describe(err))
+        }
+    };
+    let request =
+        client.request(method.clone(), &check.url).headers(headers(check)?).timeout(timeout);
+    let start = Instant::now();
+    let mut response = request.send().await.map_err(failed)?;
+    let status = response.status().as_u16();
+    let cert_expires_at = response
+        .extensions()
+        .get::<TlsInfo>()
+        .and_then(TlsInfo::peer_certificate)
+        .and_then(not_after);
+    let body = read_capped(&mut response).await.map_err(failed)?;
+    Ok(HttpResponse { status, body, elapsed: start.elapsed(), cert_expires_at })
+}
+
+fn method(method: Method) -> reqwest::Method {
+    match method {
+        Method::Get => reqwest::Method::GET,
+        Method::Head => reqwest::Method::HEAD,
+        Method::Post => reqwest::Method::POST,
+        Method::Put => reqwest::Method::PUT,
+        Method::Patch => reqwest::Method::PATCH,
+        Method::Delete => reqwest::Method::DELETE,
+        Method::Options => reqwest::Method::OPTIONS,
+    }
+}
+
+fn headers(check: &HttpCheck) -> Result<HeaderMap, String> {
+    check
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            let header = HeaderName::try_from(name.as_str())
+                .map_err(|err| format!("invalid header name {name:?}: {err}"))?;
+            let value = HeaderValue::try_from(value.as_str())
+                .map_err(|err| format!("invalid value for header {name:?}: {err}"))?;
+            Ok((header, value))
+        })
+        .collect()
+}
+
+/// The body, up to [`MAX_BODY`] bytes.
+async fn read_capped(response: &mut Response) -> reqwest::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let room = MAX_BODY.saturating_sub(body.len());
+        body.extend(chunk.iter().take(room));
+        if body.len() >= MAX_BODY {
+            break;
+        }
+    }
+    Ok(body)
+}
+
+/// When the DER-encoded certificate `der` expires; `None` when it does not
+/// parse.
+fn not_after(der: &[u8]) -> Option<Timestamp> {
+    let cert = Certificate::from_der(der).ok()?;
+    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
+    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
+}
+
+/// `err` and its sources, outermost first: reqwest's own message rarely
+/// says what went wrong.
+fn describe(err: reqwest::Error) -> String {
+    let err = err.without_url();
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(err) = source {
+        text.push_str(": ");
+        text.push_str(&err.to_string());
+        source = err.source();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, io, net::SocketAddr, sync::Arc};
+
+    use axum::{
+        Router,
+        http::{HeaderMap as Headers, Method as Verb, StatusCode, header::CONTENT_TYPE},
+        response::Redirect,
+        routing::{any, get},
+    };
+    use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_rustls::{TlsAcceptor, server::TlsStream};
+    use valycheck_core::{Cmp, Interval, StatusRange};
+
+    use super::*;
+    use crate::tests::reason;
+
+    fn app() -> Router {
+        Router::new()
+            .route("/ok", get(|| async { "all ok" }))
+            .route("/fail", get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "down") }))
+            .route("/hang", get(std::future::pending::<&str>))
+            .route(
+                "/json",
+                get(|| async {
+                    ([(CONTENT_TYPE, "application/json")], r#"{"status":"ok","count":3}"#)
+                }),
+            )
+            .route("/big", get(|| async { vec![b'x'; MAX_BODY + 10] }))
+            .route("/redirect", get(|| async { Redirect::to("/ok") }))
+            .route(
+                "/echo",
+                any(|verb: Verb, headers: Headers| async move {
+                    let probe = headers.get("x-probe").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    format!("{verb} {probe}")
+                }),
+            )
+    }
+
+    /// Serves [`app`] over plain HTTP on a free local port.
+    async fn serve() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app()).await.unwrap() });
+        addr
+    }
+
+    fn check(url: String, assertions: Vec<Assertion>) -> HttpCheck {
+        HttpCheck {
+            url,
+            method: Method::Get,
+            headers: BTreeMap::new(),
+            timeout: Interval::new(Duration::from_secs(5)).unwrap(),
+            tls: TlsPolicy::Verify,
+            assertions,
+        }
+    }
+
+    async fn get_path(path: &str, assertions: Vec<Assertion>) -> Outcome {
+        let addr = serve().await;
+        run(&check(format!("http://{addr}{path}"), assertions)).await
+    }
+
+    fn status(range: &str) -> Assertion {
+        Assertion::Status(range.parse::<StatusRange>().unwrap())
+    }
+
+    fn json(pointer: &str, op: Cmp, value: serde_json::Value) -> Assertion {
+        Assertion::JsonPointer { pointer: pointer.into(), op, value }
+    }
+
+    #[tokio::test]
+    async fn ok_response_is_up() {
+        let outcome = get_path("/ok", Vec::new()).await;
+        assert_eq!(outcome.verdict, Verdict::Up);
+        assert!(outcome.latency.is_some());
+        assert_eq!(outcome.cert_expires_at, None);
+    }
+
+    #[tokio::test]
+    async fn server_error_is_down_by_default() {
+        let outcome = get_path("/fail", Vec::new()).await;
+        assert_eq!(reason(&outcome), "status 503 not in 2xx");
+        assert!(outcome.latency.is_some(), "a response that arrived has a latency");
+    }
+
+    #[tokio::test]
+    async fn a_status_assertion_replaces_the_default() {
+        let outcome = get_path("/fail", vec![status("5xx")]).await;
+        assert_eq!(outcome.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
+    async fn slow_response_times_out() {
+        let addr = serve().await;
+        let mut check = check(format!("http://{addr}/hang"), Vec::new());
+        check.timeout = Interval::new(Duration::from_millis(300)).unwrap();
+        let outcome = run(&check).await;
+        assert_eq!(reason(&outcome), "GET request timed out after 300ms");
+    }
+
+    #[tokio::test]
+    async fn refused_connection_is_down() {
+        let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let outcome = run(&check(format!("http://{addr}/"), Vec::new())).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("GET request failed: "), "{reason}");
+        assert!(!reason.contains(&addr.to_string()), "the URL is left out: {reason}");
+    }
+
+    #[tokio::test]
+    async fn body_assertions() {
+        let up = get_path("/ok", vec![status("200"), Assertion::BodyContains("all ok".into())]);
+        assert_eq!(up.await.verdict, Verdict::Up);
+        let down = get_path("/ok", vec![Assertion::BodyNotContains("ok".into())]).await;
+        assert_eq!(reason(&down), r#"body contains "ok""#);
+    }
+
+    #[tokio::test]
+    async fn json_assertions() {
+        let up = get_path(
+            "/json",
+            vec![json("/status", Cmp::Eq, "ok".into()), json("/count", Cmp::Lt, 5.into())],
+        );
+        assert_eq!(up.await.verdict, Verdict::Up);
+        let down = get_path("/json", vec![json("/count", Cmp::Gt, 5.into())]).await;
+        assert_eq!(reason(&down), "/count is 3, expected > 5");
+    }
+
+    #[tokio::test]
+    async fn sends_method_and_headers() {
+        let addr = serve().await;
+        let mut check = check(
+            format!("http://{addr}/echo"),
+            vec![Assertion::BodyContains("POST hello".into())],
+        );
+        check.method = Method::Post;
+        check.headers.insert("X-Probe".into(), "hello".into());
+        assert_eq!(run(&check).await.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
+    async fn invalid_header_is_down() {
+        let mut check = check("http://127.0.0.1:1/".into(), Vec::new());
+        check.headers.insert("bad header".into(), "x".into());
+        assert!(reason(&run(&check).await).starts_with("invalid header name"));
+    }
+
+    #[tokio::test]
+    async fn follows_redirects() {
+        let outcome = get_path("/redirect", vec![Assertion::BodyContains("all ok".into())]).await;
+        assert_eq!(outcome.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
+    async fn body_read_is_capped() {
+        let addr = serve().await;
+        let check = check(format!("http://{addr}/big"), Vec::new());
+        let response = fetch(shared(TlsPolicy::Verify).unwrap(), &check).await.unwrap();
+        assert_eq!(response.body.len(), MAX_BODY);
+    }
+
+    /// A TLS listener for `axum::serve`: accepts TCP connections and completes
+    /// the handshake, skipping connections whose handshake fails.
+    struct TlsListener {
+        tcp: TcpListener,
+        acceptor: TlsAcceptor,
+    }
+
+    impl axum::serve::Listener for TlsListener {
+        type Io = TlsStream<TcpStream>;
+        type Addr = SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            loop {
+                let Ok((tcp, addr)) = self.tcp.accept().await else { continue };
+                if let Ok(tls) = self.acceptor.accept(tcp).await {
+                    return (tls, addr);
+                }
+            }
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            self.tcp.local_addr()
+        }
+    }
+
+    /// When the fixture's self-signed certificate expires.
+    const NOT_AFTER: (i32, u8, u8) = (2031, 1, 2);
+
+    /// Serves [`app`] over HTTPS with a self-signed certificate for 127.0.0.1
+    /// that expires on [`NOT_AFTER`].
+    async fn serve_tls() -> SocketAddr {
+        let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+        let (year, month, day) = NOT_AFTER;
+        params.not_after = rcgen::date_time_ymd(year, month, day);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+                )
+                .unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let listener = TlsListener { tcp, acceptor: TlsAcceptor::from(Arc::new(config)) };
+        tokio::spawn(async move { axum::serve(listener, app()).await.unwrap() });
+        addr
+    }
+
+    fn tls_check(addr: SocketAddr, tls: TlsPolicy, assertions: Vec<Assertion>) -> HttpCheck {
+        HttpCheck { tls, ..check(format!("https://{addr}/ok"), assertions) }
+    }
+
+    #[tokio::test]
+    async fn insecure_policy_accepts_self_signed_and_captures_expiry() {
+        let addr = serve_tls().await;
+        let check =
+            tls_check(addr, TlsPolicy::Insecure, vec![Assertion::CertExpiresAfter { days: 1 }]);
+        let outcome = run(&check).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+        let expected: Timestamp = "2031-01-02T00:00:00Z".parse().unwrap();
+        assert_eq!(outcome.cert_expires_at, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn expiry_assertion_sees_the_certificate() {
+        let addr = serve_tls().await;
+        let days = 10_000;
+        let outcome =
+            run(&tls_check(addr, TlsPolicy::Insecure, vec![Assertion::CertExpiresAfter { days }]))
+                .await;
+        let reason = reason(&outcome);
+        assert!(reason.contains("less than 10000 days away"), "{reason}");
+        assert!(outcome.cert_expires_at.is_some(), "a failed assertion keeps the expiry");
+    }
+
+    #[tokio::test]
+    async fn verify_policy_rejects_self_signed() {
+        let addr = serve_tls().await;
+        let outcome = run(&tls_check(addr, TlsPolicy::Verify, Vec::new())).await;
+        let reason = reason(&outcome);
+        assert!(reason.contains("certificate"), "{reason}");
+        assert_eq!(outcome.cert_expires_at, None);
+    }
+}

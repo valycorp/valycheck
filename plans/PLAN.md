@@ -213,6 +213,19 @@ own random token.
   check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
   JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
   `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
+- 2026-11-29: HTTP check. A check with no assertions asserts `status = "2xx"`; any explicit list replaces that
+  default. reqwest runs on rustls with the ring provider (installed as the process default when none is), so the
+  binary and later reqwest users (notify) should use ring too. Each run opens a fresh connection (no idle pool) so
+  the TLS certificate is seen every time; the body read stops at 1 MiB and assertions see only that much. The leaf
+  certificate's not_after is parsed with x509-cert.
+- 2026-11-29: rollups landed (migration 0002). The rollup tables now mirror core's `Rollup` (`up`, `down`, `excluded`,
+  `latency_total_us`, `latency` = JSON array of histogram counts) instead of per-health counts. Each level (minutely,
+  hourly, daily; UTC-aligned) has a watermark in `rollup_watermarks`; a run fills each level up to what the level below
+  finished, minutes only once they are 5 minutes old (a beat stored later stays raw and is missing from rollups), in
+  transactions of 60 buckets that each advance the watermark. Pruning never deletes what is not yet rolled up; besides
+  raw beats past `VALYCHECK_RETENTION` it drops minutely buckets after 2 days and hourly after 32 days (as Kuma does);
+  daily buckets are kept. Charts: 24h reads minutely, 7d and 30d hourly, 1y daily, so the newest hour (7d/30d) or day
+  (1y) is not yet charted.
 - 2026-11-29: alert model and routing config landed (`crates/notify`). An alert's labels are the monitor's own plus
   `alertname` (`MonitorDown`), `monitor` and `kind`, which monitors may not set themselves; its fingerprint is
   Prometheus/Alertmanager's (64-bit FNV-1a over the sorted labels with `0xff` separators), so it is stable across

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod dns;
+mod http;
 mod ping;
 mod tcp;
 
@@ -24,7 +25,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// here is a caller bug and yields a down outcome saying so.
 pub async fn run(check: &Check) -> Outcome {
     match check {
-        Check::Http(_) => down("the HTTP check is not implemented yet"),
+        Check::Http(http) => http::run(http).await,
         Check::Tcp(tcp) => tcp::run(tcp, DEFAULT_TIMEOUT).await,
         Check::Dns(dns) => dns::run(dns, DEFAULT_TIMEOUT).await,
         Check::Ping(ping) => ping::run(ping, DEFAULT_TIMEOUT).await,
@@ -48,9 +49,7 @@ fn down(reason: impl Into<String>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use valycheck_core::{HttpCheck, Interval, Method, PushCheck, TlsPolicy};
+    use valycheck_core::PushCheck;
 
     use super::*;
 
@@ -60,19 +59,6 @@ mod tests {
             Verdict::Down { reason } => reason,
             Verdict::Up => panic!("expected a down outcome, got {outcome:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn http_is_not_implemented_yet() {
-        let check = Check::Http(HttpCheck {
-            url: "http://127.0.0.1/".into(),
-            method: Method::Get,
-            headers: BTreeMap::new(),
-            timeout: Interval::new(Duration::from_secs(1)).unwrap(),
-            tls: TlsPolicy::Verify,
-            assertions: Vec::new(),
-        });
-        assert!(reason(&run(&check).await).contains("not implemented"));
     }
 
     #[tokio::test]
