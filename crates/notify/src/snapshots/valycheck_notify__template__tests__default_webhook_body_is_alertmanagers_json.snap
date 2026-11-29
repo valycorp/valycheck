@@ -1,0 +1,57 @@
+---
+source: crates/notify/src/template.rs
+expression: "serde_json::to_string_pretty(&json).unwrap()"
+---
+{
+  "alerts": [
+    {
+      "annotations": {
+        "summary": "api is down"
+      },
+      "endsAt": "0001-01-01T00:00:00Z",
+      "fingerprint": "6df2f8afcbcda23a",
+      "generatorURL": "https://up.example.com",
+      "labels": {
+        "alertname": "MonitorDown",
+        "env": "prod",
+        "kind": "tcp",
+        "monitor": "api",
+        "team": "api"
+      },
+      "startsAt": "2027-01-15T08:00:00Z",
+      "status": "firing"
+    },
+    {
+      "annotations": {
+        "summary": "db is down"
+      },
+      "endsAt": "2027-01-15T08:05:00Z",
+      "fingerprint": "d9628181e7536a0c",
+      "generatorURL": "https://up.example.com",
+      "labels": {
+        "alertname": "MonitorDown",
+        "env": "prod",
+        "kind": "tcp",
+        "monitor": "db",
+        "team": "db"
+      },
+      "startsAt": "2027-01-15T08:00:30Z",
+      "status": "resolved"
+    }
+  ],
+  "commonAnnotations": {},
+  "commonLabels": {
+    "alertname": "MonitorDown",
+    "env": "prod",
+    "kind": "tcp"
+  },
+  "externalURL": "https://up.example.com",
+  "groupKey": "1:{env=\"prod\"}",
+  "groupLabels": {
+    "env": "prod"
+  },
+  "receiver": "oncall",
+  "status": "firing",
+  "truncatedAlerts": 0,
+  "version": "4"
+}

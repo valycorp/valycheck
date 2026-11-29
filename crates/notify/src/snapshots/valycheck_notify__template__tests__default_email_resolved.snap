@@ -1,0 +1,27 @@
+---
+source: crates/notify/src/template.rs
+expression: "format!(\"Subject: {}\\n\\n{}\", message.subject, message.body)"
+---
+Subject: [RESOLVED] prod
+
+[RESOLVED] api is down
+Started: 2027-01-15T08:00:00Z
+Ended: 2027-01-15T08:10:00Z
+Labels:
+  alertname = MonitorDown
+  env = prod
+  kind = tcp
+  monitor = api
+  team = api
+
+[RESOLVED] db is down
+Started: 2027-01-15T08:00:30Z
+Ended: 2027-01-15T08:05:00Z
+Labels:
+  alertname = MonitorDown
+  env = prod
+  kind = tcp
+  monitor = db
+  team = db
+
+https://up.example.com

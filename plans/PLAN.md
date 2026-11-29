@@ -268,6 +268,13 @@ own random token.
   (`AlertStore`), so tests run under a paused clock with an in-memory store, as the scheduler's do. A monitor that
   enters maintenance, is paused or is removed is resolved with `DispatchHandle::resolve`, since no transition
   says so. The notification log is not pruned yet.
+- 2026-11-29: notification templates landed (minijinja 3, no default features: `builtins`, `debug`, `json` for
+  `tojson`, `serde`). The context is Alertmanager's template data with its names (`status`, `receiver`, `alerts`
+  with `startsAt`/`endsAt`/`generatorURL`/`fingerprint`, `groupLabels`, `commonLabels`, `commonAnnotations`,
+  `externalURL` = `VALYCHECK_BASE_URL`, `groupKey`), and serialized it is exactly Alertmanager's webhook body
+  (version 4). Email gets a default `subject` and `body` (plain text); a webhook's default body is that JSON, not a
+  template, and `body` overrides it (so non-Alertmanager webhooks can be fed); the Alertmanager receiver takes no
+  templates. A user template is compiled and rendered against a sample notification when the config loads.
 
 ## Handoff: next session
 

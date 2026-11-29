@@ -4,7 +4,7 @@ title: 'notify: Webhook and Alertmanager receivers'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 11:04'
+updated_date: '2026-11-29 12:24'
 labels:
   - phase-3
   - notify
@@ -36,4 +36,7 @@ Webhook: POST Alertmanager webhook v4 JSON body (version, groupKey, status, rece
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0035: WebhookReceiver/AlertmanagerReceiver have only `url: HttpUrl` (shape-checked http(s) URL); add headers/basic auth/timeout there. The alert fingerprint already matches Alertmanager's, so the webhook body's fingerprint field can use Fingerprint's Display.
+
+From TASK-0037: WebhookReceiver::render(&Context::new(&notification, base_url)) returns the POST body: Alertmanager's v4 webhook JSON by default (snapshot in crates/notify/src/snapshots), or the user's `body` template. Send it as application/json.
+
 <!-- SECTION:NOTES:END -->

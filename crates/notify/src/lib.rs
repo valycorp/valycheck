@@ -8,6 +8,8 @@
 //! `[[route]]` configuration as a whole. The [`Dispatcher`] groups alerts
 //! per route, times their notifications and hands them to a [`Notifier`],
 //! storing alerts and every send so a restart does not notify again.
+//! Receivers render notifications with minijinja [`Template`]s over a
+//! [`Context`] shaped like Alertmanager's.
 #![forbid(unsafe_code)]
 
 mod alert;
@@ -15,6 +17,7 @@ mod dispatch;
 mod group;
 mod receiver;
 mod route;
+mod template;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +31,7 @@ pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };
 pub use route::{MatchOp, Matcher, Route, RouteDef, RouteTree, Timing};
+pub use template::{Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template};
 
 /// The alerting configuration: receivers by name and the routes to them.
 ///
