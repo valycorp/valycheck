@@ -375,6 +375,13 @@ own random token.
   through the web's `TestSender` trait (`with_test_sender`), and each test is logged in the notification log under the
   group key `test` with nothing firing, so it shows in the receiver's send history (latest 10) and never counts as a
   group's last send. Test sends are not counted in `valycheck_notifications_total`.
+- 2026-11-29: tags and groups on the monitor list (web only). Labels are the tags. `GET /` takes repeatable
+  `label=<matcher>` filters in the routes' matcher syntax (notify's `Matcher`; all must hold; an empty one is
+  ignored, an invalid one is a 400) and `group=<label name>`: one group per value of that label, monitors without it
+  last; absent or empty keeps the grouping by whole label set. Each group heading rolls its monitors up with the
+  status pages' `Overall` (paused and unchecked do not count) and shows how many are up; its labels link to the
+  view filtered by them. The view lives only in the URL (no saved views). The roll-up is rendered with the page and
+  is not live: rows update over SSE, the group pills on the next load.
 
 ## Handoff: next session
 
