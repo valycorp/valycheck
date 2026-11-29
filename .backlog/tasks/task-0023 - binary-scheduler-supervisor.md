@@ -4,6 +4,7 @@ title: 'binary: scheduler supervisor'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:36'
 labels:
   - phase-1
   - scheduler
@@ -30,3 +31,9 @@ Supervisor with `JoinSet` + `CancellationToken`; one tokio task per monitor: `lo
 - [ ] #1 Tests with tokio::time::pause and a fake runner: interval honoured, restart picks up new config, shutdown drains
 - [ ] #2 Transitions published exactly once per state change
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0022 (PR #7): SIGHUP is not wired. config::reload() and the pure diff() exist; this task must install the SIGHUP handler, call reload, apply the diff (Add/Restart/Remove) and log reload errors.
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: 'Push check: /push/{token} endpoint and grace timer'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:36'
 labels:
   - phase-1
   - checks
@@ -32,3 +33,9 @@ Passive check. `GET/POST /push/{token}` (random 128-bit+ token per monitor, cons
 - [ ] #1 Push within grace keeps Up; missing push → Pending/Down per retries
 - [ ] #2 Unknown token → 404 without timing leak
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0018 (PR #9): checks::run returns a Down "push checks are passive" outcome for Push; the scheduler must never call run for Push monitors.
+<!-- SECTION:NOTES:END -->
