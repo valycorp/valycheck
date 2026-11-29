@@ -9,15 +9,20 @@
 //! per route, times their notifications and hands them to a [`Notifier`],
 //! storing alerts and every send so a restart does not notify again.
 //! Receivers render notifications with minijinja [`Template`]s over a
-//! [`Context`] shaped like Alertmanager's.
+//! [`Context`] shaped like Alertmanager's. [`WebhookNotifier`] and
+//! [`AlertmanagerNotifier`] send to one webhook or Alertmanager receiver
+//! each.
 #![forbid(unsafe_code)]
 
 mod alert;
+mod alertmanager;
 mod dispatch;
 mod group;
+mod http;
 mod receiver;
 mod route;
 mod template;
+mod webhook;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,13 +30,16 @@ pub use alert::{
     ALERTNAME_DOWN, Alert, AlertState, Annotations, Change, Fingerprint, alert_labels,
     on_transition,
 };
+pub use alertmanager::AlertmanagerNotifier;
 pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stopped};
 pub use group::{GroupKey, Notification, SendLog, needs_update};
+pub use http::Retries;
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };
 pub use route::{MatchOp, Matcher, Route, RouteDef, RouteTree, Timing};
 pub use template::{Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template};
+pub use webhook::{BasicAuth, Headers, WebhookNotifier};
 
 /// The alerting configuration: receivers by name and the routes to them.
 ///

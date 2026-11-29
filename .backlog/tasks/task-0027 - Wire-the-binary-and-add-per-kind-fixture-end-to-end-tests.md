@@ -4,7 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 12:23'
+updated_date: '2026-11-29 13:02'
 labels:
   - phase-1
   - integration
@@ -48,5 +48,7 @@ From TASK-0031 (feat/monitor-list): give the web state the scheduler's broadcast
 From TASK-0025: wire the push endpoint with AppState::with_push(handle.pushes()) and drop the cfg_attr(not(test), expect(dead_code)) on scheduler::Handle::pushes.
 From TASK-0026 (feat/metrics): create one valycheck_web::Metrics and pass clones to Scheduler::with_metrics (remove its expect(dead_code)) and AppState::with_metrics, so /metrics shows scheduler data. Optional bearer token for /metrics and /metrics/monitors (e.g. VALYCHECK_METRICS_TOKEN): not implemented; check Authorization: Bearer in the two handlers in crates/web/src/metrics.rs, compared in constant time.
 From TASK-0033 (feat/monitor-crud): wire the web state with .with_monitor_control(Arc::new(handle.clone())) (MonitorControl is implemented for scheduler::Handle in src/control.rs) and .with_base_url(&base_url) when VALYCHECK_BASE_URL is set, so push URLs are absolute.
+
+From TASK-0039 (feat/receiver-webhook): the dispatcher takes one Notifier, so the binary needs a small notifier that looks up Notification::receiver in Alerting::receivers() and delegates: Receiver::Webhook(r) -> valycheck_notify::WebhookNotifier::new(r, base_url), Receiver::Alertmanager(r) -> AlertmanagerNotifier::new(r, base_url) (build them once at startup/reload, keyed by name), Email -> TASK-0038's sender. base_url is VALYCHECK_BASE_URL or empty.
 
 <!-- SECTION:NOTES:END -->
