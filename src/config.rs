@@ -20,6 +20,7 @@ use clap::Parser;
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
+use valycheck_notify::{Alerting, NamedReceiver, RESERVED_LABELS, RouteDef};
 
 /// The shortest interval a monitor may run at.
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -62,6 +63,7 @@ impl Settings {
     pub fn summary(&self, file: &FileConfig) -> String {
         let none = || "(none)".to_owned();
         let names: Vec<&str> = file.monitors.iter().map(|m| m.name.as_str()).collect();
+        let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
         let mut out = String::new();
         for (key, value) in [
             ("data_dir", self.data_dir.display().to_string()),
@@ -71,6 +73,8 @@ impl Settings {
             ("config", self.config.as_ref().map_or_else(none, |p| p.display().to_string())),
             ("retention", self.retention.to_string()),
             ("monitors", names.join(", ")),
+            ("receivers", receivers.join(", ")),
+            ("routes", file.alerting.routes().routes().len().to_string()),
         ] {
             let _ = writeln!(out, "{key} = {value}");
         }
@@ -116,24 +120,25 @@ impl fmt::Display for Retention {
     }
 }
 
-/// `valycheck.toml`: the monitors declared as code.
+/// `valycheck.toml`: the monitors, receivers and routes declared as code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
     /// The `[[monitor]]` tables, in file order, all [`Source::File`].
     pub monitors: Vec<Monitor>,
+    /// The `[[receiver]]` and `[[route]]` tables, validated together.
+    pub alerting: Alerting,
 }
 
-/// The file as written. `[[receiver]]` and `[[route]]` are accepted as any
-/// array of tables until alerting parses them.
+/// The file as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileDef {
     #[serde(default)]
     monitor: Vec<Monitor>,
-    #[serde(default, rename = "receiver")]
-    _receiver: Vec<toml::Table>,
-    #[serde(default, rename = "route")]
-    _route: Vec<toml::Table>,
+    #[serde(default)]
+    receiver: Vec<NamedReceiver>,
+    #[serde(default)]
+    route: Vec<RouteDef>,
 }
 
 impl FileConfig {
@@ -147,7 +152,8 @@ impl FileConfig {
     /// Parses and validates the text of a `valycheck.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
-        let config = Self { monitors: def.monitor };
+        let alerting = Alerting::new(def.receiver, def.route)?;
+        let config = Self { monitors: def.monitor, alerting };
         config.validate()?;
         Ok(config)
     }
@@ -163,6 +169,12 @@ impl FileConfig {
                 return Err(format!(
                     "monitor `{}`: interval {} is below the minimum of 1s",
                     monitor.name, monitor.interval
+                ));
+            }
+            if let Some(label) = RESERVED_LABELS.iter().find(|l| monitor.labels.contains_key(**l)) {
+                return Err(format!(
+                    "monitor `{}`: label `{label}` is reserved; alerts set it themselves",
+                    monitor.name
                 ));
             }
         }

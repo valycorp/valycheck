@@ -4,6 +4,7 @@ title: 'notify: grouping, group_wait, repeat and alert persistence'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:04'
 labels:
   - phase-3
   - notify
@@ -31,3 +32,9 @@ Dispatcher task: aggregates alerts into groups per route/group_by, waits group_w
 - [ ] #1 tokio::time::pause tests: fires once, resolves once, repeats on schedule, grouped alerts batch
 - [ ] #2 Restart does not duplicate sends
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0035: alerts come from valycheck_notify::on_transition(monitor, transition, open_alert); persist by Alert::fingerprint() (Fingerprint::get() is a u64, Display is 16 hex digits). Group key = route.path() + values of route.group_by(); timings in route.timing(). Reconcile open alerts when a monitor enters Maintenance/Paused or is removed by calling Alert::resolve(at) (step emits no Transition then).
+<!-- SECTION:NOTES:END -->

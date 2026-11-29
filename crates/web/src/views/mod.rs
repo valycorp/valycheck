@@ -1,6 +1,7 @@
 //! Server-rendered HTML views, as maud functions over typed values.
 
 pub mod auth;
+pub mod charts;
 pub mod layout;
 
 use axum::http::StatusCode;

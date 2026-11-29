@@ -4,6 +4,9 @@
 //! foreign keys, and runs the embedded migrations. The repositories are
 //! methods on [`Store`]: monitors, beats, each monitor's current health, and
 //! the admin account; [`Store::sessions`] is the login session store.
+//! The rollup and retention jobs ([`Store::roll_up`], [`Store::prune`]) and
+//! the chart query ([`Store::rollups`]) are methods too; scheduling them is
+//! the caller's job.
 //!
 //! Queries are checked at runtime (`sqlx::query`), not at compile time, so a
 //! build needs neither a database nor offline query data; the repository
@@ -15,6 +18,7 @@ mod beats;
 mod codec;
 mod error;
 mod monitors;
+mod rollup;
 
 use std::{path::Path, time::Duration};
 
@@ -25,6 +29,7 @@ use sqlx::{
 
 pub use admin::Admin;
 pub use error::Error;
+pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use tower_sessions_sqlx_store::SqliteStore;
 
 /// The result of a store operation.
@@ -109,6 +114,7 @@ mod tests {
                 "rollup_daily",
                 "rollup_hourly",
                 "rollup_minutely",
+                "rollup_watermarks",
                 "tower_sessions"
             ]
         );

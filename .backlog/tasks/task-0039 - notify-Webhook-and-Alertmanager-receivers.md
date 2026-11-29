@@ -4,6 +4,7 @@ title: 'notify: Webhook and Alertmanager receivers'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:04'
 labels:
   - phase-3
   - notify
@@ -30,3 +31,9 @@ Webhook: POST Alertmanager webhook v4 JSON body (version, groupKey, status, rece
 - [ ] #1 Mock HTTP tests assert exact JSON payloads for both
 - [ ] #2 Non-2xx is recorded as a failed send
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0035: WebhookReceiver/AlertmanagerReceiver have only `url: HttpUrl` (shape-checked http(s) URL); add headers/basic auth/timeout there. The alert fingerprint already matches Alertmanager's, so the webhook body's fingerprint field can use Fingerprint's Display.
+<!-- SECTION:NOTES:END -->
