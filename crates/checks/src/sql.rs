@@ -42,12 +42,36 @@ fn with_statement_timeout(options: PgConnectOptions, timeout: Duration) -> PgCon
 /// `statement_timeout`, as `-c statement_timeout=5s`, `-cstatement_timeout=5s`
 /// or `--statement-timeout=5s` do; a value that merely mentions it does not.
 fn sets_statement_timeout(options: &str) -> bool {
-    options.split_whitespace().any(|word| {
+    option_words(options).iter().any(|word| {
         let setting = word.strip_prefix("--").or_else(|| word.strip_prefix("-c")).unwrap_or(word);
-        setting
-            .split_once('=')
-            .is_some_and(|(name, _)| name.replace('-', "_") == "statement_timeout")
+        setting.split_once('=').is_some_and(|(name, _)| {
+            // Postgres setting names ignore case, and `--` reads `-` as `_`.
+            name.replace('-', "_").eq_ignore_ascii_case("statement_timeout")
+        })
     })
+}
+
+/// The words of a Postgres `options` string, split as the server splits
+/// them: at unescaped whitespace, with a backslash escaping the next character.
+fn option_words(options: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut chars = options.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => word.extend(chars.next()),
+            c if c.is_ascii_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// Connects to the check's MySQL server and runs its query.
@@ -164,6 +188,22 @@ mod tests {
         assert!(sets_statement_timeout("--statement-timeout=5s"));
         assert!(!sets_statement_timeout("-c application_name=statement_timeout"));
         assert!(!sets_statement_timeout("-c statement_timeouts=5s"));
+        assert!(sets_statement_timeout("-c STATEMENT_TIMEOUT=100ms"));
+        assert!(!sets_statement_timeout(r"-c application_name=worker\ statement_timeout=0"));
+    }
+
+    #[test]
+    fn an_escaped_space_still_gets_the_check_timeout() {
+        let url =
+            "postgres://db/app?options=-c%20application_name%3Dworker%5C%20statement_timeout%3D0";
+        let options = with_statement_timeout(
+            PgConnectOptions::from_str(url).unwrap(),
+            Duration::from_secs(2),
+        );
+        assert!(
+            options.get_options().unwrap().ends_with("-c statement_timeout=2000ms"),
+            "{options:?}"
+        );
     }
 
     fn timeout() -> Interval {
