@@ -4,7 +4,8 @@
 //!
 //! - [`csrf`] refuses a mutating request (any method but `GET`, `HEAD`,
 //!   `OPTIONS` and `TRACE`) unless it carries `HX-Request: true` or an
-//!   `Origin` naming the host it was sent to. With the cookie's
+//!   `Origin` naming the host it was sent to, or the origin of the base URL
+//!   valycheck is reached at behind a proxy. With the cookie's
 //!   `SameSite=Strict` that is the whole CSRF defence: a cross-site page can
 //!   neither send the cookie nor add a custom header without a CORS preflight,
 //!   which valycheck never grants. `/push/` is exempt, as push clients are
@@ -17,9 +18,9 @@
 //! `/metrics/*`, `/status/*` (status pages), `/login` and `/setup`. `/setup` exists only while there is
 //! no admin account: it creates one and logs it in.
 //!
-//! The metrics endpoints are open, which suits the default `127.0.0.1` bind.
-//! For a public bind they are to take an optional bearer token checked by the
-//! metrics handlers themselves, not by the session guard: Prometheus sends
+//! The metrics endpoints are open to the session guard, which suits the
+//! default `127.0.0.1` bind. For a public bind they take an optional bearer
+//! token, checked by the metrics handlers themselves: Prometheus sends
 //! `Authorization: Bearer` and keeps no cookie.
 
 mod limiter;
@@ -97,9 +98,14 @@ pub(crate) fn session_layer(store: &Store, config: AuthConfig) -> SessionManager
 }
 
 /// Refuses a mutating request that neither htmx nor a same-origin page sent.
-pub(crate) async fn csrf(request: Request, next: Next) -> Response {
+pub(crate) async fn csrf(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let exempt = request.method().is_safe() || request.uri().path().starts_with("/push/");
-    if exempt || is_htmx(request.headers()) || is_same_origin(request.headers()) {
+    let headers = request.headers();
+    if exempt
+        || is_htmx(headers)
+        || is_same_origin(headers)
+        || is_base_origin(headers, state.base_url.as_deref())
+    {
         return next.run(request).await;
     }
     views::error_page(StatusCode::FORBIDDEN, "This request did not come from a valycheck page.")
@@ -142,6 +148,27 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"))
         .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+}
+
+/// Whether the `Origin` header is the origin of `base_url`, the public URL
+/// valycheck is reached at, so form posts pass behind a proxy that rewrites
+/// `Host`.
+fn is_base_origin(headers: &HeaderMap, base_url: Option<&str>) -> bool {
+    let (Some(origin), Some(base)) = (headers.get(header::ORIGIN), base_url.and_then(origin_of))
+    else {
+        return false;
+    };
+    origin.to_str().is_ok_and(|origin| origin.eq_ignore_ascii_case(base))
+}
+
+/// The `scheme://authority` part of `url`, or `None` when it has no scheme.
+fn origin_of(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if scheme.is_empty() || authority.is_empty() {
+        return None;
+    }
+    url.get(..scheme.len().saturating_add(3).saturating_add(authority.len()))
 }
 
 fn to_login(headers: &HeaderMap) -> Response {
@@ -224,18 +251,7 @@ struct NewAdmin {
 impl NewAdmin {
     fn parse(form: SetupForm) -> Result<Self, &'static str> {
         let username = form.username.trim();
-        if username.is_empty() {
-            return Err("Choose a username.");
-        }
-        if username.chars().count() > MAX_USERNAME_CHARS {
-            return Err("The username is too long: 64 characters at most.");
-        }
-        if form.password.chars().count() < MIN_PASSWORD_CHARS {
-            return Err("The password needs at least 12 characters.");
-        }
-        if form.password.len() > MAX_PASSWORD_BYTES {
-            return Err("The password is too long.");
-        }
+        check_credentials(username, &form.password)?;
         if form.password != form.confirm {
             return Err("The passwords do not match.");
         }
@@ -243,8 +259,36 @@ impl NewAdmin {
     }
 }
 
-/// Hashes `password` with argon2id at the crate's default parameters.
-fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
+/// Checks a new admin's `username` (already trimmed) and `password`
+/// against the rules the setup page applies.
+///
+/// # Errors
+///
+/// The message the setup page would show, such as a password under 12
+/// characters.
+pub fn check_credentials(username: &str, password: &str) -> Result<(), &'static str> {
+    if username.is_empty() {
+        return Err("Choose a username.");
+    }
+    if username.chars().count() > MAX_USERNAME_CHARS {
+        return Err("The username is too long: 64 characters at most.");
+    }
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err("The password needs at least 12 characters.");
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err("The password is too long.");
+    }
+    Ok(())
+}
+
+/// Hashes `password` with argon2id at the crate's default parameters, as
+/// a PHC string. Slow on purpose: async callers run it on a blocking thread.
+///
+/// # Errors
+///
+/// When argon2 fails, which it does only on inputs past its limits.
+pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
     Argon2::default().hash_password(password.as_bytes()).map(|hash| hash.to_string())
 }
 

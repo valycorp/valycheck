@@ -8,6 +8,7 @@
 mod assets;
 mod auth;
 mod control;
+mod detail;
 mod list;
 mod manage;
 mod metrics;
@@ -31,7 +32,7 @@ use tower_http::trace::TraceLayer;
 use valycheck_core::Event;
 use valycheck_store::Store;
 
-pub use crate::auth::AuthConfig;
+pub use crate::auth::{AuthConfig, check_credentials, hash_password};
 pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
@@ -56,10 +57,12 @@ pub struct AppState {
     /// one, changes reach the scheduler when it next starts.
     control: Option<Arc<dyn MonitorControl>>,
     /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
-    /// without a trailing slash, for push URLs.
+    /// without a trailing slash, for push URLs and the CSRF origin check.
     base_url: Option<Arc<str>>,
     /// The public status pages, from `valycheck.toml`.
     status_pages: Arc<[StatusPage]>,
+    /// The bearer token the metrics endpoints require; open without one.
+    metrics_token: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -77,6 +80,7 @@ impl AppState {
             control: None,
             base_url: None,
             status_pages: Arc::new([]),
+            metrics_token: None,
         }
     }
 
@@ -111,7 +115,8 @@ impl AppState {
     }
 
     /// The public URL valycheck is reached at, such as
-    /// `https://status.example.com`; push URLs are shown under it.
+    /// `https://status.example.com`; push URLs are shown under it, and form
+    /// posts from its origin pass the CSRF check behind a proxy.
     #[must_use]
     pub fn with_base_url(mut self, base_url: &str) -> Self {
         self.base_url = Some(base_url.trim_end_matches('/').into());
@@ -124,6 +129,14 @@ impl AppState {
     #[must_use]
     pub fn with_status_pages(mut self, pages: Vec<StatusPage>) -> Self {
         self.status_pages = pages.into();
+        self
+    }
+
+    /// `/metrics` and `/metrics/monitors` answer only requests carrying
+    /// `Authorization: Bearer <token>`.
+    #[must_use]
+    pub fn with_metrics_token(mut self, token: &str) -> Self {
+        self.metrics_token = Some(token.into());
         self
     }
 }
@@ -145,9 +158,10 @@ pub fn router(state: AppState) -> Router {
         .merge(push::routes())
         .merge(manage::routes())
         .merge(status::routes())
+        .merge(detail::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
-        .layer(middleware::from_fn(auth::csrf))
+        .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))
         .layer(sessions)
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn_with_state(tracked, metrics::track))

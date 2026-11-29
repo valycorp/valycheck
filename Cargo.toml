@@ -14,8 +14,9 @@ workspace = true
 [dependencies]
 clap.workspace = true
 jiff.workspace = true
+rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -27,8 +28,9 @@ valycheck-store.workspace = true
 valycheck-web.workspace = true
 
 [dev-dependencies]
+hickory-resolver.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
 
 [workspace]
 members = [
@@ -67,6 +69,7 @@ getrandom = { version = "0.4.3", default-features = false }
 hickory-resolver = { version = "0.26.4", default-features = false }
 insta = "1.49.0"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+lettre = { version = "0.11.24", default-features = false }
 maud = "0.27.0"
 minijinja = { version = "3.1.0", default-features = false }
 prometheus-client = { version = "0.26.0", default-features = false }

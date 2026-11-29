@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod charts;
 pub mod layout;
+pub(crate) mod monitor_detail;
 pub(crate) mod monitor_form;
 pub mod monitors;
 pub mod status;

@@ -59,6 +59,9 @@ fn defaults_apply_without_flags() {
     assert_eq!(s.base_url, None);
     assert_eq!(s.config, None);
     assert_eq!(s.retention.as_duration(), Duration::from_hours(30 * 24));
+    assert!(s.secure_cookie);
+    assert_eq!(s.metrics_token, None);
+    assert_eq!(s.command, None);
 }
 
 #[test]
@@ -86,6 +89,39 @@ fn bad_flag_values_are_rejected() {
         let err = parse(bad);
         assert!(err.contains("\"30d\""), "{bad}: {err}");
     }
+}
+
+#[test]
+fn secure_cookie_takes_a_boolean_value() {
+    for (arg, want) in [("--secure-cookie=false", false), ("--secure-cookie=no", false)] {
+        assert_eq!(settings(&[arg]).secure_cookie, want, "{arg}");
+    }
+    assert!(settings(&["--secure-cookie=true"]).secure_cookie);
+    assert!(Settings::try_parse_from(["valycheck", "--secure-cookie=maybe"]).is_err());
+}
+
+#[test]
+fn the_metrics_token_is_kept_out_of_debug_and_summary() {
+    let s = settings(&["--metrics-token=s3cret"]);
+    assert_eq!(s.metrics_token.as_ref().map(Secret::expose), Some("s3cret"));
+    assert!(!format!("{s:?}").contains("s3cret"));
+    let summary = s.summary(&FileConfig::default());
+    assert!(summary.contains("metrics_token = (set)\n"), "{summary}");
+    assert!(!summary.contains("s3cret"), "{summary}");
+    for bad in ["--metrics-token=", "--metrics-token=a b"] {
+        assert!(Settings::try_parse_from(["valycheck", bad]).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn admin_set_password_is_a_subcommand() {
+    let s = settings(&["--data-dir=/d", "admin", "set-password", "--username=root"]);
+    let want = AdminCommand::SetPassword { username: Some("root".to_owned()) };
+    assert_eq!(s.command, Some(Command::Admin { action: want }));
+    assert_eq!(s.data_dir, PathBuf::from("/d"));
+    let s = settings(&["admin", "set-password"]);
+    let want = AdminCommand::SetPassword { username: None };
+    assert_eq!(s.command, Some(Command::Admin { action: want }));
 }
 
 #[test]

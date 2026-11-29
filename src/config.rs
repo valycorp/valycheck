@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use clap::Parser;
+use clap::{Parser, Subcommand, builder::BoolishValueParser};
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
@@ -45,9 +45,81 @@ pub struct Settings {
     /// How long raw beats are kept, such as `30d` or `720h`.
     #[arg(long, env = "VALYCHECK_RETENTION", default_value = "30d")]
     pub retention: Retention,
+    /// Mark the session cookie `Secure`, so browsers send it over HTTPS
+    /// only; `false` to serve plain HTTP on a trusted network.
+    #[arg(
+        long,
+        env = "VALYCHECK_SECURE_COOKIE",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = BoolishValueParser::new(),
+    )]
+    pub secure_cookie: bool,
+    /// A bearer token `/metrics` and `/metrics/monitors` require; open
+    /// without one.
+    #[arg(long, env = "VALYCHECK_METRICS_TOKEN", hide_env_values = true)]
+    pub metrics_token: Option<Secret>,
     /// Validate the configuration, print it and exit.
     #[arg(long)]
     pub check_config: bool,
+    /// A task to run instead of the monitor.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// The subcommands; without one, valycheck runs the monitor.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Manage the admin account.
+    Admin {
+        /// What to do.
+        #[command(subcommand)]
+        action: AdminCommand,
+    },
+}
+
+/// `valycheck admin ...`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AdminCommand {
+    /// Set the admin's password, read as one line from standard input, and
+    /// end every login session.
+    SetPassword {
+        /// The admin's username: needed when there is no admin yet, and
+        /// renames the admin otherwise.
+        #[arg(long)]
+        username: Option<String>,
+    },
+}
+
+/// A value kept out of logs and debug output, such as a token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// The secret itself.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for Secret {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.trim().is_empty() {
+            return Err("must not be empty");
+        }
+        if s.chars().any(char::is_whitespace) {
+            return Err("must not contain whitespace");
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret([redacted])")
+    }
 }
 
 impl Settings {
@@ -71,6 +143,11 @@ impl Settings {
             ("base_url", self.base_url.clone().unwrap_or_else(none)),
             ("config", self.config.as_ref().map_or_else(none, |p| p.display().to_string())),
             ("retention", self.retention.to_string()),
+            ("secure_cookie", self.secure_cookie.to_string()),
+            (
+                "metrics_token",
+                self.metrics_token.as_ref().map_or_else(none, |_| "(set)".to_owned()),
+            ),
             ("monitors", names.join(", ")),
             ("receivers", receivers.join(", ")),
             ("routes", file.alerting.routes().routes().len().to_string()),
@@ -91,7 +168,6 @@ pub struct Retention {
 
 impl Retention {
     /// The length of time as a [`Duration`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the retention job, not wired yet"))]
     pub const fn as_duration(&self) -> Duration {
         self.duration
     }

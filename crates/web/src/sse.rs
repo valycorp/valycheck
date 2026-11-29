@@ -9,29 +9,55 @@
 //! A subscriber that falls behind the broadcast has lost events, so it starts
 //! over: it resubscribes (dropping the stale backlog) and sends a snapshot of
 //! every stored monitor's row before carrying on with new events.
+//!
+//! With `?monitor=<id>` the stream follows one monitor for its detail page
+//! instead: [`detail::live`] says what each event sends, and a lagged
+//! subscriber gets the page's status afresh.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use futures_util::Stream;
 use futures_util::stream;
 use jiff::Timestamp;
+use serde::Deserialize;
 use tokio::sync::broadcast::{self, error::RecvError};
-use valycheck_core::Event;
+use valycheck_core::{Event, MonitorId};
 use valycheck_store::Store;
 
-use crate::AppState;
 use crate::list::{self, Status};
 use crate::views::monitors::{self, Row};
+use crate::{AppState, detail};
 
-/// `GET /monitors/events`: the row stream, kept open with SSE comments.
+/// The stream's query: which monitor's detail page it is for, if any.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct EventsQuery {
+    monitor: Option<String>,
+}
+
+/// What a stream renders.
+enum View {
+    /// The monitor list's rows.
+    List,
+    /// One monitor's detail page.
+    Detail(MonitorId),
+}
+
+/// `GET /monitors/events[?monitor=<id>]`: the row stream, or one monitor's
+/// detail stream, kept open with SSE comments.
 pub(crate) async fn events(
     State(state): State<AppState>,
+    Query(query): Query<EventsQuery>,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let feed =
-        Feed { store: state.store, events: state.events.subscribe(), pending: VecDeque::new() };
+    let view = query.monitor.map_or(View::List, |id| View::Detail(MonitorId::new(id)));
+    let feed = Feed {
+        store: state.store,
+        events: state.events.subscribe(),
+        view,
+        pending: VecDeque::new(),
+    };
     Sse::new(stream::unfold(feed, Feed::next)).keep_alive(KeepAlive::default())
 }
 
@@ -39,7 +65,8 @@ pub(crate) async fn events(
 struct Feed {
     store: Store,
     events: broadcast::Receiver<Event>,
-    /// Rows of a snapshot still to send.
+    view: View,
+    /// Events still to send.
     pending: VecDeque<SseEvent>,
 }
 
@@ -51,11 +78,7 @@ impl Feed {
                 return Some((Ok(row), self));
             }
             match self.events.recv().await {
-                Ok(event) => {
-                    if let Some(row) = self.row(&event).await {
-                        return Some((Ok(row), self));
-                    }
-                }
+                Ok(event) => self.pending = self.render(&event).await,
                 Err(RecvError::Lagged(missed)) => {
                     tracing::debug!(missed, "SSE subscriber lagged; sending a snapshot");
                     self.events = self.events.resubscribe();
@@ -63,6 +86,14 @@ impl Feed {
                 }
                 Err(RecvError::Closed) => return None,
             }
+        }
+    }
+
+    /// What `event` sends to this subscriber.
+    async fn render(&self, event: &Event) -> VecDeque<SseEvent> {
+        match &self.view {
+            View::List => self.row(event).await.into_iter().collect(),
+            View::Detail(id) => detail::live(&self.store, id, event).await.into(),
         }
     }
 
@@ -94,8 +125,11 @@ impl Feed {
         }
     }
 
-    /// Every stored monitor's row.
+    /// Every stored monitor's row, or the detail page's status.
     async fn snapshot(&self) -> VecDeque<SseEvent> {
+        if let View::Detail(id) = &self.view {
+            return detail::live_snapshot(&self.store, id).await.into();
+        }
         match list::rows(&self.store, Timestamp::now()).await {
             Ok(rows) => rows.iter().map(to_event).collect(),
             Err(e) => {
@@ -147,7 +181,11 @@ mod tests {
 
         /// Opens the stream; the subscription exists once this returns.
         async fn subscribe(&self) -> Rows {
-            let request = Request::get("/monitors/events").body(Body::empty()).unwrap();
+            self.subscribe_to("/monitors/events").await
+        }
+
+        async fn subscribe_to(&self, uri: &str) -> Rows {
+            let request = Request::get(uri).body(Body::empty()).unwrap();
             let response = self.router.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
@@ -211,6 +249,23 @@ mod tests {
         assert_eq!(seen.matches("event: ").count(), 1, "{seen}");
         let tr = format!(r#"data: <tr id="{}""#, monitors::dom_id(&api.id));
         assert!(seen.contains(&tr), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_detail_stream_sends_only_its_monitors_status_and_beats() {
+        let (api, db) = (monitor("my api"), monitor("db"));
+        let app = App::new(16, &[&api, &db]).await;
+        let mut stream = app.subscribe_to("/monitors/events?monitor=my%20api").await;
+
+        app.publish(&db, Verdict::Up, Health::Up, 7);
+        let down = Verdict::Down { reason: "refused".to_owned() };
+        app.publish(&api, down, Health::Down, 42);
+
+        let seen = stream.until(&["event: status\n", "event: beat\n", "refused"]).await;
+        assert_eq!(seen.matches("event: ").count(), 2, "{seen}");
+        assert!(seen.contains("pill-down") && seen.contains("42 ms"), "{seen}");
+        assert!(!seen.contains("7 ms"), "another monitor's beat: {seen}");
+        assert!(seen.contains("data: <tr><td class=\"time\">"), "{seen}");
     }
 
     #[tokio::test]
