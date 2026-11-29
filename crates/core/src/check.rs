@@ -344,7 +344,9 @@ pub fn redact_url(url: &str) -> Cow<'_, str> {
 fn redact_query_password(tail: &str) -> Cow<'_, str> {
     let Some((path, after)) = tail.split_once('?') else { return Cow::Borrowed(tail) };
     let (query, fragment) = after.find('#').map_or((after, ""), |at| after.split_at(at));
-    let is_password = |pair: &str| pair.split_once('=').is_some_and(|(key, _)| key == "password");
+    let is_password = |pair: &str| {
+        pair.split_once('=').is_some_and(|(key, _)| percent_decoded(key) == b"password")
+    };
     if !query.split('&').any(is_password) {
         return Cow::Borrowed(tail);
     }
@@ -353,6 +355,27 @@ fn redact_query_password(tail: &str) -> Cow<'_, str> {
         .map(|pair| if is_password(pair) { "password=***" } else { pair })
         .collect();
     Cow::Owned(format!("{path}?{}{fragment}", query.join("&")))
+}
+
+/// `text` with its `%XX` escapes decoded and `+` read as a space, as URL
+/// query parsers read a parameter name: `%70assword` is `password`.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = tail
+            .get(..2)
+            .filter(|hex| byte == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        if let Some(decoded) = escaped {
+            out.push(decoded);
+            rest = tail.get(2..).unwrap_or_default();
+        } else {
+            out.push(if byte == b'+' { b' ' } else { byte });
+            rest = tail;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -455,6 +478,14 @@ mod tests {
             "postgres://app:***@db/app?password=***"
         );
         assert_eq!(redact_url("postgres://db/app?passwords=x"), "postgres://db/app?passwords=x");
+        assert_eq!(
+            redact_url("postgres://db/app?x=%41&%70assword=s3cret"),
+            "postgres://db/app?x=%41&password=***"
+        );
+        assert_eq!(
+            redact_url("postgres://db/app?pass%2Bword=x"),
+            "postgres://db/app?pass%2Bword=x"
+        );
     }
 
     #[test]
@@ -465,6 +496,14 @@ mod tests {
         let shown = format!("{query:?}");
         assert!(!shown.contains("s3cret") && shown.contains("password=***"), "{shown}");
         let err = check(r#"mysql = { url = "postgres://db/app?password=s3cret" }"#)
+            .check_rules()
+            .unwrap_err();
+        assert!(!err.contains("s3cret") && err.contains("password=***"), "{err}");
+
+        let encoded = check(r#"postgres = { url = "postgres://db/app?%70assword=s3cret" }"#);
+        let shown = format!("{encoded:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("password=***"), "{shown}");
+        let err = check(r#"mysql = { url = "postgres://db/app?%70assword=s3cret" }"#)
             .check_rules()
             .unwrap_err();
         assert!(!err.contains("s3cret") && err.contains("password=***"), "{err}");

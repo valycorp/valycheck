@@ -100,12 +100,17 @@ async fn expect(conn: &mut BufReader<TcpStream>, args: &[&str], want: &str) -> R
         .read_until(b'\n', &mut line)
         .await
         .map_err(|e| format!("reading the {command} reply failed: {e}"))?;
-    let line = String::from_utf8_lossy(&line);
-    let reply = line.trim_end_matches(['\r', '\n']);
+    if line.is_empty() {
+        return Err(format!("the server closed the connection after {command}"));
+    }
+    let Some(reply) = line.strip_suffix(b"\r\n") else {
+        let partial = String::from_utf8_lossy(&line);
+        return Err(format!("incomplete {command} reply `{}`", partial.trim_end()));
+    };
+    let reply = String::from_utf8_lossy(reply);
     match reply.split_at_checked(1) {
         Some(("+", text)) if text == want => Ok(()),
         Some(("-", error)) => Err(format!("{command} failed: {error}")),
-        _ if line.is_empty() => Err(format!("the server closed the connection after {command}")),
         _ => Err(format!("unexpected {command} reply `{reply}`")),
     }
 }
@@ -199,6 +204,10 @@ mod tests {
         let (addr, _) = server(&[""]).await;
         let outcome = run(&check(&format!("redis://{addr}"))).await;
         assert_eq!(reason(&outcome), "the server closed the connection after PING");
+
+        let (addr, _) = server(&["+PONG"]).await;
+        let outcome = run(&check(&format!("redis://{addr}"))).await;
+        assert_eq!(reason(&outcome), "incomplete PING reply `+PONG`");
     }
 
     #[tokio::test]
