@@ -71,7 +71,7 @@ fn view(query: Vec<(String, String)>) -> Result<ListView, String> {
                 }
             }
             "group" if value.trim().is_empty() => view.grouping = Grouping::LabelSet,
-            "group" => view.grouping = Grouping::Label(value.trim().to_owned()),
+            "group" => view.grouping = Grouping::Label(value),
             _ => {}
         }
     }
@@ -190,6 +190,14 @@ mod tests {
         assert_eq!(hours[0].start, Timestamp::from_second(1_767_186_000).unwrap());
         assert_eq!(hours[23].rollup.up, 2);
         assert_eq!(hours.iter().map(|h| h.rollup.up).sum::<u32>(), 2, "older than 24h is dropped");
+    }
+
+    #[test]
+    fn group_keeps_the_label_name_as_given() {
+        let group =
+            |value: &str| view(vec![("group".to_owned(), value.to_owned())]).unwrap().grouping;
+        assert_eq!(group(" team "), Grouping::Label(" team ".to_owned()));
+        assert_eq!(group("  "), Grouping::LabelSet);
     }
 
     #[tokio::test]
