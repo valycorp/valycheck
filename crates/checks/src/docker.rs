@@ -167,7 +167,8 @@ fn failure(check: &DockerCheck, answer: &Answer) -> Option<String> {
         Ok(inspect) => inspect.state,
         Err(err) => return Some(format!("Docker's answer for {container} did not parse: {err}")),
     };
-    if !state.running {
+    // Docker reports paused and restarting containers as running too.
+    if !state.running || state.status != "running" {
         return Some(format!("container {container} is {}", truncate(&state.status)));
     }
     match state.health.map(|h| h.status) {
@@ -311,6 +312,15 @@ mod tests {
     async fn a_stopped_container_is_down() {
         let mock = Mock::new(200, &state("exited", false, None));
         assert_eq!(reason(&run_unix(&mock, "web").await), "container web is exited");
+    }
+
+    #[tokio::test]
+    async fn a_paused_or_restarting_container_is_down() {
+        for status in ["paused", "restarting"] {
+            let mock = Mock::new(200, &state(status, true, None));
+            let outcome = run_unix(&mock, "web").await;
+            assert_eq!(reason(&outcome), format!("container web is {status}"));
+        }
     }
 
     #[tokio::test]

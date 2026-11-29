@@ -330,7 +330,7 @@ impl FromStr for DockerHost {
         if let Some(address) = s.strip_prefix("tcp://") {
             let valid = address
                 .rsplit_once(':')
-                .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok());
+                .is_some_and(|(host, port)| valid_tcp_host(host) && port.parse::<u16>().is_ok());
             if !valid {
                 return Err(err(
                     "a tcp address needs a host and a port, as in tcp://127.0.0.1:2375",
@@ -340,6 +340,15 @@ impl FromStr for DockerHost {
         }
         Err(err("expected unix:///path/to/docker.sock or tcp://host:port"))
     }
+}
+
+/// A DNS name, an IPv4 address or a bracketed IPv6 address.
+fn valid_tcp_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    !host.is_empty()
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
 impl TryFrom<String> for DockerHost {
@@ -404,7 +413,12 @@ mod tests {
 
     #[test]
     fn docker_hosts_parse_and_display_as_written() {
-        for text in ["unix:///var/run/docker.sock", "tcp://127.0.0.1:2375", "tcp://[::1]:2375"] {
+        for text in [
+            "unix:///var/run/docker.sock",
+            "tcp://127.0.0.1:2375",
+            "tcp://[::1]:2375",
+            "tcp://docker.internal:2375",
+        ] {
             assert_eq!(text.parse::<DockerHost>().unwrap().to_string(), text);
         }
         assert_eq!(
@@ -417,6 +431,10 @@ mod tests {
             "tcp://host",
             "tcp://:2375",
             "tcp://h:99999",
+            "tcp://bad/path:2375",
+            "tcp://::1:2375",
+            "tcp://[nope]:2375",
+            "tcp://user@h:2375",
             "http://h:2375",
             "npipe:////./pipe/docker_engine",
         ] {

@@ -77,8 +77,9 @@ check = { push = { token = "replace-me-with-a-long-random-token", grace = "1h" }
 
 # A Docker container: up while it runs and, when it has a health check, is
 # healthy. `host` is the Docker Engine API, unix:///var/run/docker.sock when
-# left out, or tcp://host:port (plain HTTP, no TLS). valycheck needs read
-# access to the socket (the docker group, or mount it into its container).
+# left out, or tcp://host:port (plain HTTP, no TLS). valycheck needs
+# permission to connect to the socket, which takes write access (the docker
+# group; a socket mounted into its container must keep that for its user).
 [[monitor]]
 name = "app-container"
 interval = "1m"
