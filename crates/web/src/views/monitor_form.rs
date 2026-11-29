@@ -32,7 +32,8 @@ pub(crate) fn monitor_path(id: &MonitorId) -> String {
 /// Where the badges of monitor `id` are: `/badge/<id>`, the id encoded as
 /// one segment.
 pub(crate) fn badge_path(id: &MonitorId) -> String {
-    format!("/badge{}", monitor_path(id).trim_start_matches("/monitors"))
+    let path = monitor_path(id);
+    format!("/badge{}", path.strip_prefix("/monitors").unwrap_or(&path))
 }
 
 /// A push monitor's URL, as the edit page shows it.
@@ -350,6 +351,13 @@ mod tests {
         assert_eq!(monitor_path(&MonitorId::new("ui-0a1b")), "/monitors/ui-0a1b");
         assert_eq!(monitor_path(&MonitorId::new("my api/v2")), "/monitors/my%20api%2Fv2");
         assert_eq!(monitor_path(&MonitorId::new("é")), "/monitors/%C3%A9");
+    }
+
+    #[test]
+    fn badge_paths_keep_ids_that_start_with_monitors() {
+        assert_eq!(badge_path(&MonitorId::new("api")), "/badge/api");
+        assert_eq!(badge_path(&MonitorId::new("monitors")), "/badge/monitors");
+        assert_eq!(badge_path(&MonitorId::new("monitorsx")), "/badge/monitorsx");
     }
 
     #[test]

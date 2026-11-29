@@ -7,6 +7,8 @@
 //! viewer substitutes. Geometry is computed in tenths of a pixel and drawn
 //! under `scale(.1)`, as shields.io does, so every coordinate is an integer.
 
+use std::borrow::Cow;
+
 use maud::{Markup, html};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -60,9 +62,12 @@ impl Color {
 }
 
 /// The badge `label | value`, with `value` on `color`. Both texts are
-/// escaped, so any monitor name is safe to show.
+/// escaped, and characters XML 1.0 forbids (such as most control
+/// characters) are dropped, so any monitor name is safe to show.
 #[must_use]
 pub fn badge(label: &str, value: &str, color: Color) -> Markup {
+    let (label, value) = (xml_chars(label), xml_chars(value));
+    let (label, value) = (label.as_ref(), value.as_ref());
     let (label_text, value_text) = (text_width(label), text_width(value));
     let label_w = label_text.saturating_add(PAD.saturating_mul(2));
     let value_w = value_text.saturating_add(PAD.saturating_mul(2));
@@ -93,6 +98,20 @@ pub fn badge(label: &str, value: &str, color: Color) -> Markup {
                 (shadowed(value, value_x, value_text))
             }
         }
+    }
+}
+
+/// `text` without the characters XML 1.0 does not allow, which would make
+/// the SVG ill-formed even when escaped.
+fn xml_chars(text: &str) -> Cow<'_, str> {
+    let allowed = |c: char| {
+        matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}')
+            || u32::from(c) >= 0x1_0000
+    };
+    if text.chars().all(allowed) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().filter(|&c| allowed(c)).collect())
     }
 }
 
@@ -157,6 +176,13 @@ mod tests {
         let svg = svg("<script>&", "\"down\"", Color::Red);
         assert!(!svg.contains("<script>"), "{svg}");
         insta::assert_snapshot!(svg);
+    }
+
+    #[test]
+    fn badge_drops_characters_xml_forbids() {
+        let svg = svg("api\u{000B}edge\u{0}\u{FFFF}", "up", Color::BrightGreen);
+        assert!(svg.contains("apiedge"), "{svg}");
+        assert_eq!(xml_chars("api-edge 監視 \u{1F600}"), "api-edge 監視 \u{1F600}");
     }
 
     #[test]
