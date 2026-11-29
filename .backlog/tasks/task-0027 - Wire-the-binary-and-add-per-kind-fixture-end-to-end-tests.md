@@ -4,6 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:04'
 labels:
   - phase-1
   - integration
@@ -35,3 +36,9 @@ main.rs wiring: config → store → scheduler → web, rollup job, SIGHUP reloa
 - [ ] #2 `valycheck --config example.toml` runs and serves /metrics/monitors
 - [ ] #3 Committed example `valycheck.toml`
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0023 (feat/scheduler): src/main.rs already opens the store in data_dir/valycheck.db, syncs file monitors into it, runs Scheduler with the Checks runner, installs SIGINT/SIGTERM shutdown and SIGHUP reload (Reloader), initialises tracing from VALYCHECK_LOG and logs transitions (scheduler::log_transitions). Still to wire: web server (AppState gets scheduler::Handle for commands and subscribe()), rollup/retention job.
+<!-- SECTION:NOTES:END -->

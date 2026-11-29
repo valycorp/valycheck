@@ -213,6 +213,12 @@ own random token.
   check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
   JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
   `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
+- 2026-11-29: scheduler landed. Both the check runner and the storage the scheduler uses are traits (`Runner`,
+  `Repo`, implemented by `Checks` and `Store`), so tests run under a paused clock with no network and no SQLite
+  thread for the clock to race. `Command::Add` carries the monitor; `Restart(id)` re-reads it from the store. Events
+  are `State` (on task start), `Beat` and `Transition`. A file monitor removed from `valycheck.toml` is deleted from
+  the store with its history, at startup and on SIGHUP. Logging is `tracing` with `tracing-subscriber` (fmt,
+  env-filter) driven by `VALYCHECK_LOG`.
 
 ## Handoff: next session
 
