@@ -38,7 +38,12 @@ pub trait MaintenanceControl: fmt::Debug + Send + Sync + 'static {
     /// The windows from `valycheck.toml`, as running now.
     fn file_windows(&self) -> MaintenanceFuture<'_, Windows>;
     /// Re-reads the stored windows, after the web changed them.
-    fn refresh(&self) -> MaintenanceFuture<'_, ()>;
+    ///
+    /// # Errors
+    ///
+    /// Why they could not be re-read: the change is stored but not in
+    /// force.
+    fn refresh(&self) -> MaintenanceFuture<'_, Result<(), String>>;
 }
 
 /// The maintenance routes.
@@ -142,8 +147,7 @@ async fn create(State(state): State<AppState>, Form(form): Form<WindowForm>) -> 
     if let Err(e) = state.store.insert_window(&stored).await {
         return internal(e);
     }
-    refresh(&state).await;
-    Redirect::to(PATH).into_response()
+    refresh(&state).await
 }
 
 /// `POST /maintenance/{id}/delete`: deletes a stored window and applies
@@ -160,15 +164,29 @@ async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Response 
         }
         Err(e) => return internal(e),
     }
-    refresh(&state).await;
-    Redirect::to(PATH).into_response()
+    refresh(&state).await
 }
 
-/// Has the binary re-read the stored windows; without a control they apply
-/// when valycheck next starts.
-async fn refresh(state: &AppState) {
-    if let Some(control) = &state.maintenance {
-        control.refresh().await;
+/// Has the binary re-read the stored windows, then shows the page again;
+/// without a control they apply when valycheck next starts. When the binary
+/// cannot re-read them the change is stored but not in force, and the page
+/// says so.
+async fn refresh(state: &AppState) -> Response {
+    let Some(control) = &state.maintenance else {
+        return Redirect::to(PATH).into_response();
+    };
+    match control.refresh().await {
+        Ok(()) => Redirect::to(PATH).into_response(),
+        Err(e) => {
+            tracing::error!("maintenance page: cannot apply the windows: {e}");
+            let flash = Flash::new(
+                FlashKind::Error,
+                "The change is saved but not yet in effect: the maintenance windows could not \
+                 be re-read. It takes effect with the next change or restart.",
+            );
+            let form = WindowForm { timezone: "UTC".to_owned(), ..WindowForm::default() };
+            render(state, &form, Some(&flash), StatusCode::INTERNAL_SERVER_ERROR).await
+        }
     }
 }
 
@@ -184,10 +202,12 @@ mod tests {
     use super::*;
     use crate::test_support::state;
 
-    /// A control with one recurring file window, counting refreshes.
+    /// A control with one recurring file window, counting refreshes, which
+    /// fail when `failing`.
     #[derive(Debug, Default)]
     struct Fake {
         refreshes: AtomicUsize,
+        failing: bool,
     }
 
     impl MaintenanceControl for Fake {
@@ -200,9 +220,10 @@ mod tests {
             Box::pin(async move { std::iter::once(window).collect() })
         }
 
-        fn refresh(&self) -> MaintenanceFuture<'_, ()> {
+        fn refresh(&self) -> MaintenanceFuture<'_, Result<(), String>> {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async {})
+            let result = if self.failing { Err("database is locked".to_owned()) } else { Ok(()) };
+            Box::pin(async move { result })
         }
     }
 
@@ -251,6 +272,23 @@ mod tests {
         assert_eq!(fake.refreshes.load(Ordering::SeqCst), 2);
         assert_eq!(state.store.windows().await.unwrap(), []);
         assert_eq!(send(state, post(&delete, "")).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_change_not_applied_is_stored_and_reported() {
+        let (state, _dir) = state().await;
+        let state = state.with_maintenance(Arc::new(Fake { failing: true, ..Fake::default() }));
+        let form = "name=x&start=2026-07-01T00%3A00&end=2026-07-01T02%3A00";
+        let (status, html) = send(state.clone(), post(PATH, form)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(html.contains("saved but not yet in effect"), "{html}");
+        assert!(!html.contains("database is locked"), "{html}");
+        let [(id, _)] = state.store.windows().await.unwrap()[..] else { panic!() };
+        let delete = format!("/maintenance/{id}/delete");
+        let (status, html) = send(state.clone(), post(&delete, "")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(html.contains("saved but not yet in effect"), "{html}");
+        assert_eq!(state.store.windows().await.unwrap(), []);
     }
 
     #[tokio::test]

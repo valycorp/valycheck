@@ -129,12 +129,22 @@ struct Harness {
 
 impl Harness {
     fn start(routes: RouteTree, store: Arc<Memory>, origin: Timestamp) -> Self {
+        Self::muting(routes, store, origin, watch::channel(Windows::default()).1)
+    }
+
+    /// As [`Harness::start`], muting by the windows `maintenance` holds.
+    fn muting(
+        routes: RouteTree,
+        store: Arc<Memory>,
+        origin: Timestamp,
+        maintenance: watch::Receiver<Windows>,
+    ) -> Self {
         let recorder = Arc::new(Recorder::default());
         let clock = Clock::starting_at(origin);
         let cancel = CancellationToken::new();
         let (dispatcher, handle) =
             Dispatcher::new(routes, store.clone(), recorder.clone(), clock, cancel.clone());
-        let task = tokio::spawn(dispatcher.run());
+        let task = tokio::spawn(dispatcher.with_maintenance(maintenance).run());
         Self { handle, cancel, task, recorder, store, clock, start: Instant::now() }
     }
 
@@ -472,4 +482,46 @@ async fn an_alert_firing_in_a_maintenance_window_is_muted() {
     drop(windows);
     cancel.cancel();
     task.await.unwrap();
+}
+
+/// Windows of one window covering team `db` for the first `secs` after
+/// [`origin`].
+fn db_window(secs: u64) -> Windows {
+    let end = later(origin(), Duration::from_secs(secs));
+    let matchers = vec!["team = db".parse().unwrap()];
+    std::iter::once(crate::Window::once("db upgrade", matchers, origin(), end).unwrap()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_muted_alert_still_firing_after_the_window_notifies() {
+    let (windows, maintenance) = watch::channel(db_window(600));
+    let h = Harness::muting(route("group_wait = \"10s\""), Arc::default(), origin(), maintenance);
+    let db = monitor("db", "db");
+    h.down(&db).await;
+    h.until(599).await;
+    assert_eq!(h.sent(), []);
+    // Still down, with no transition: grouped once the window is over.
+    h.until(661).await;
+    assert_eq!(h.sent(), [(600, Firing, names(&["db"]))]);
+    drop(windows);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_muted_resolution_stays_out_of_a_shared_group() {
+    let (windows, maintenance) = watch::channel(db_window(600));
+    let tree = route("group_by = [\"alertname\"]\ngroup_wait = \"10s\"\ngroup_interval = \"1m\"");
+    let h = Harness::muting(tree, Arc::default(), origin(), maintenance);
+    let (db, api) = (monitor("db", "db"), monitor("api", "core"));
+    h.down(&api).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    // db fires and resolves in the window: api's group never hears of it.
+    h.down(&db).await;
+    h.until(30).await;
+    h.up(&db).await;
+    h.until(900).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    drop(windows);
+    h.stop().await;
 }

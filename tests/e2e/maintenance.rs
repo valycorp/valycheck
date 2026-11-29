@@ -16,7 +16,9 @@ async fn a_monitor_in_a_window_alerts_nobody_and_resumes_after() {
     let port = fixtures::closed_port().await;
     let now = Timestamp::now();
     let start = now.checked_sub(Duration::from_hours(1)).unwrap();
-    let end = now.checked_add(Duration::from_secs(4)).unwrap();
+    // Long enough to cover the app's start and the monitors' first beats on
+    // a loaded machine.
+    let end = now.checked_add(Duration::from_secs(10)).unwrap();
     let check = format!("{{ tcp = {{ host = \"127.0.0.1\", port = {port} }} }}");
     let config = format!(
         "{}{}[[maintenance]]\nname = \"upgrade\"\nmatchers = [\"monitor = api\"]\n\

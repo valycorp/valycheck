@@ -3,7 +3,7 @@
 
 use jiff::Timestamp;
 use maud::{Markup, html};
-use valycheck_notify::{Matcher, Window, Windows};
+use valycheck_notify::{Matcher, Schedule, Window, Windows};
 use valycheck_store::StoredWindow;
 
 use super::layout::{self, Flash};
@@ -99,9 +99,10 @@ fn matchers(matchers: &[String]) -> Markup {
 
 fn file_row(window: &Window, now: Timestamp) -> Markup {
     let shown = window.matchers().iter().map(Matcher::to_string).collect::<Vec<_>>();
+    let ended = matches!(window.schedule(), Schedule::Once { end, .. } if *end <= now);
     html! {
         tr {
-            td { (state(window.schedule().is_active(now), false)) }
+            td { (state(window.schedule().is_active(now), ended)) }
             td.name { (window.name()) }
             td { (matchers(&shown)) }
             td { (window.schedule().to_string()) }
@@ -157,4 +158,21 @@ fn add_form(form: &WindowForm) -> Markup {
 
 fn format_time(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_window_once_over_shows_ended() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let window =
+            Window::once("upgrade", Vec::new(), at("2026-12-01T02:00Z"), at("2026-12-01T04:00Z"))
+                .unwrap();
+        let shown = |now| file_row(&window, at(now)).into_string();
+        assert!(shown("2026-12-01T01:00Z").contains("Scheduled"));
+        assert!(shown("2026-12-01T03:00Z").contains("Active"));
+        assert!(shown("2026-12-01T04:00Z").contains("Ended"));
+    }
 }
