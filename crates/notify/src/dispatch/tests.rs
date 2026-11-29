@@ -331,6 +331,44 @@ async fn resolve_ends_the_open_alert_of_a_paused_monitor() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn new_routes_regroup_open_alerts_without_notifying_again() {
+    let two = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n\
+               [[receiver]]\nname = \"chat\"\nwebhook = { url = \"http://chat\" }\n";
+    let to = |receiver: &str| {
+        routes(&format!(
+            "{two}[[route]]\nreceiver = \"{receiver}\"\ngroup_wait = \"10s\"\ngroup_interval = \"1m\""
+        ))
+    };
+    let h = Harness::start(to("pager"), Arc::default(), origin());
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(20).await;
+    // The same routes again: the group keeps its log and stays quiet.
+    h.handle.set_routes(to("pager")).await.unwrap();
+    h.until(100).await;
+    // Routed elsewhere: the new receiver hears about the open alert at once,
+    // and about its resolution; the old one hears nothing more.
+    h.handle.set_routes(to("chat")).await.unwrap();
+    h.until(101).await;
+    h.up(&api).await;
+    h.until(200).await;
+    let receivers: Vec<(u64, AlertState, String)> = {
+        let sent = h.recorder.sent.lock().unwrap();
+        sent.iter()
+            .map(|(at, n)| (at.duration_since(h.start).as_secs(), n.status(), n.receiver.clone()))
+            .collect()
+    };
+    assert_eq!(
+        receivers,
+        [
+            (10, Firing, "pager".to_owned()),
+            (100, Firing, "chat".to_owned()),
+            (160, Resolved, "chat".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_send_is_logged_and_retried() {
     let h = Harness::start(
         route("group_wait = \"10s\"\ngroup_interval = \"1m\""),
