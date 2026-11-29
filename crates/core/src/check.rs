@@ -23,6 +23,21 @@ pub enum Check {
     Push(PushCheck),
 }
 
+impl Check {
+    /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
+    /// `"ping"` or `"push"`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Http(_) => "http",
+            Self::Tcp(_) => "tcp",
+            Self::Dns(_) => "dns",
+            Self::Ping(_) => "ping",
+            Self::Push(_) => "push",
+        }
+    }
+}
+
 /// An HTTP(S) request whose response must meet every assertion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

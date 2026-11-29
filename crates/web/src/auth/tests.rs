@@ -124,8 +124,8 @@ async fn public_paths_need_no_login() {
         ("/login", StatusCode::OK),
         // Not routed yet: the fallback answers, not the guard.
         ("/push/token", StatusCode::NOT_FOUND),
-        ("/metrics", StatusCode::NOT_FOUND),
-        ("/metrics/monitors", StatusCode::NOT_FOUND),
+        ("/metrics", StatusCode::OK),
+        ("/metrics/monitors", StatusCode::OK),
         // The admin exists, so the setup page is gone.
         ("/setup", StatusCode::NOT_FOUND),
     ] {

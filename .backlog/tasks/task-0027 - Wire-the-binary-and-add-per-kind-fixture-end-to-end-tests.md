@@ -4,7 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 11:04'
+updated_date: '2026-11-29 12:19'
 labels:
   - phase-1
   - integration
@@ -43,4 +43,7 @@ main.rs wiring: config → store → scheduler → web, rollup job, SIGHUP reloa
 From TASK-0021: schedule Store::roll_up(Timestamp::now()) then Store::prune(now, VALYCHECK_RETENTION) on an interval (e.g. every minute); both are idempotent and safe to run concurrently (BEGIN IMMEDIATE).
 From TASK-0028 (feat/web-auth): build the web state with valycheck_web::AppState::new(store, AuthConfig { secure_cookie }) and add a flag such as VALYCHECK_SECURE_COOKIE (default true) for plain-HTTP deployments. Add the `valycheck admin set-password` subcommand here (hash with argon2id like web's auth::hash_password, which can be made pub; it needs a Store method to replace the admin and should delete all rows from tower_sessions so old sessions die). Pass base_url to web if the CSRF Origin check should accept a proxied host.
 From TASK-0023 (feat/scheduler): src/main.rs already opens the store in data_dir/valycheck.db, syncs file monitors into it, runs Scheduler with the Checks runner, installs SIGINT/SIGTERM shutdown and SIGHUP reload (Reloader), initialises tracing from VALYCHECK_LOG and logs transitions (scheduler::log_transitions). Still to wire: web server (AppState gets scheduler::Handle for commands and subscribe()), rollup/retention job.
+
+From TASK-0026 (feat/metrics): create one valycheck_web::Metrics and pass clones to Scheduler::with_metrics (remove its expect(dead_code)) and AppState::with_metrics, so /metrics shows scheduler data. Optional bearer token for /metrics and /metrics/monitors (e.g. VALYCHECK_METRICS_TOKEN): not implemented; check Authorization: Bearer in the two handlers in crates/web/src/metrics.rs, compared in constant time.
+
 <!-- SECTION:NOTES:END -->

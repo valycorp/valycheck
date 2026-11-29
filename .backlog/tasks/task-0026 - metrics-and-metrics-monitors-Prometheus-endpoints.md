@@ -1,10 +1,10 @@
 ---
 id: TASK-0026
 title: '/metrics and /metrics/monitors Prometheus endpoints'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 11:05'
+updated_date: '2026-11-29 12:19'
 labels:
   - phase-1
   - metrics
@@ -27,12 +27,16 @@ Pick one crate (prometheus-client recommended: typed, no global registry). `/met
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 insta snapshot of both endpoints with fixed fake data
-- [ ] #2 User labels are sanitized/validated
+- [x] #1 insta snapshot of both endpoints with fixed fake data
+- [x] #2 User labels are sanitized/validated
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0028: the auth guard treats /metrics and /metrics/* as public, and CSRF only checks mutating methods. Protection for a public bind: an optional bearer token (e.g. VALYCHECK_METRICS_TOKEN) checked in the metrics handlers, not the session guard.
+
+Landed in crates/web/src/metrics.rs (Metrics, /metrics, /metrics/monitors, HTTP tracking middleware), core (Check::kind, label_name, check_labels, RESERVED_LABELS), src/config.rs (validation via core::check_labels) and src/scheduler.rs (Scheduler::with_metrics; check duration, lag, append_beat latency). Snapshots: crates/web/src/metrics/snapshots. Deviations: store latency is timed by callers (append_beat in the scheduler, the /metrics/monitors scrape), not inside crates/store; 'state' joins the reserved labels since the health series uses it; notify keeps its own private check_kind and RESERVED_LABELS (a config test asserts notify's set is a subset of core's). Not done: the optional bearer token for /metrics (needs a setting and wiring; left to TASK-0027). /metrics/monitors does N+1 store reads per scrape (monitors, then state and latest beat each); a joined query can replace it if it matters. Recorded in plans/PLAN.md Decisions.
+
 <!-- SECTION:NOTES:END -->

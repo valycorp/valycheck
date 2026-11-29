@@ -7,6 +7,7 @@
 
 mod assets;
 mod auth;
+mod metrics;
 pub mod views;
 
 use std::io;
@@ -23,6 +24,7 @@ use tower_http::trace::TraceLayer;
 use valycheck_store::Store;
 
 pub use crate::auth::AuthConfig;
+pub use crate::metrics::Metrics;
 
 /// What every handler can reach.
 ///
@@ -35,13 +37,22 @@ pub struct AppState {
     store: Store,
     auth: AuthConfig,
     limiter: Arc<auth::Limiter>,
+    metrics: Metrics,
 }
 
 impl AppState {
     /// The state over `store`, with sessions set up by `auth`.
     #[must_use]
     pub fn new(store: Store, auth: AuthConfig) -> Self {
-        Self { store, auth, limiter: Arc::default() }
+        Self { store, auth, limiter: Arc::default(), metrics: Metrics::default() }
+    }
+
+    /// The same state recording into `metrics`, shared with the scheduler,
+    /// instead of metrics of its own.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Metrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 }
 
@@ -52,15 +63,18 @@ impl AppState {
 /// `404` page (after login, so the guard gives nothing away).
 pub fn router(state: AppState) -> Router {
     let sessions = auth::session_layer(&state.store, state.auth);
+    let tracked = state.metrics.clone();
     Router::new()
         .route("/healthz", get(healthz))
         .route("/assets/{*path}", get(assets::serve))
         .merge(auth::routes())
+        .merge(metrics::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn(auth::csrf))
         .layer(sessions)
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(tracked, metrics::track))
         .with_state(state)
 }
 

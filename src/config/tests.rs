@@ -159,9 +159,24 @@ fn invalid_files_get_a_pointed_error() {
         &["monitor `api`: label `kind` is reserved"],
     );
     assert_invalid(
+        &PLAN_EXAMPLE.replace("env = \"prod\" }", "env = \"prod\", state = \"x\" }"),
+        &["monitor `api`: label `state` is reserved"],
+    );
+    assert_invalid(
+        &PLAN_EXAMPLE.replace("team = ", "\"team-name\" = \"a\", \"team.name\" = "),
+        &["monitor `api`: labels `team-name` and `team.name` are both `team_name` in metrics"],
+    );
+    assert_invalid(
         &PLAN_EXAMPLE.replace("repeat = ", "repeat_every = "),
         &["unknown field `repeat_every`"],
     );
+}
+
+#[test]
+fn every_label_alerts_set_is_reserved_for_monitors() {
+    for name in valycheck_notify::RESERVED_LABELS {
+        assert!(valycheck_core::RESERVED_LABELS.contains(&name), "{name}");
+    }
 }
 
 #[test]

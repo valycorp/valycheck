@@ -254,6 +254,16 @@ own random token.
   from the store, so one that returns unchanged is revived too; until the UI can pause file monitors, Paused on a file
   monitor means "not in the config". Deleting such orphans is a UI action (TASK-0033). Logging is `tracing` with `tracing-subscriber` (fmt,
   env-filter) driven by `VALYCHECK_LOG`.
+- 2026-11-29: metrics landed (`prometheus-client`, one registry per `Metrics`, no global one; Prometheus text
+  format 0.0.4). `valycheck_web::Metrics` is shared by the scheduler (`Scheduler::with_metrics`) and the web server
+  (`AppState::with_metrics`); the store is not instrumented itself, its callers time their queries
+  (`valycheck_store_query_duration_seconds{query}`). HTTP metrics are labelled by the matched route pattern, never the
+  raw path. `/metrics/monitors` is built per scrape from the store: `valycheck_monitor_up` is the latest check's
+  verdict (absent before the first), `health{state}` the current health (a monitor with no stored health counts as up,
+  as the scheduler starts it), and response time and certificate expiry come from the latest beat only. User label
+  names are sanitized to the Prometheus charset (`label_name` in core: other characters become `_`, a leading digit
+  gets a `_` prefix). The reserved label names move to core (`RESERVED_LABELS`: `alertname`, `kind`, `monitor`,
+  `state`), and `check_labels` rejects a reserved name, a `__` prefix or two labels sanitizing to the same name.
 
 ## Handoff: next session
 

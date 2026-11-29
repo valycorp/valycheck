@@ -319,6 +319,36 @@ async fn push_monitors_never_run_and_removed_monitors_stop() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn checks_record_their_duration_lag_and_beat_write() {
+    let repo = Memory::with(&[tcp("a", "a.test", 30, 0)]);
+    let (calls, _calls_rx) = mpsc::unbounded_channel();
+    let script = Script {
+        outcomes: Mutex::new(VecDeque::new()),
+        calls,
+        hang: false,
+        in_flight: Arc::default(),
+    };
+    let shutdown = CancellationToken::new();
+    let metrics = Metrics::default();
+    let (scheduler, handle) = Scheduler::new(repo, script, shutdown.clone());
+    let scheduler = scheduler.with_metrics(metrics.clone());
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.run());
+    while !matches!(within(events.recv()).await.unwrap(), Event::Beat(_)) {}
+    shutdown.cancel();
+    within(supervisor).await.unwrap();
+
+    let text = metrics.encode().unwrap();
+    for line in [
+        "valycheck_check_duration_seconds_count{kind=\"tcp\"} 1",
+        "valycheck_scheduler_lag_seconds_count 1",
+        "valycheck_store_query_duration_seconds_count{query=\"append_beat\"} 1",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in:\n{text}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn add_starts_a_monitor() {
     let mut h = Harness::start(&[], vec![], false);
     h.handle.send(Command::Add(tcp("a", "added.test", 30, 0))).await.unwrap();

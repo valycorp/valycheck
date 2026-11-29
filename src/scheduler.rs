@@ -7,6 +7,9 @@
 //! do not all fire at once, and then on every tick runs the check, stores the
 //! beat, steps the health and publishes [`Event`]s.
 //!
+//! Each check's duration and start lag, and each beat write, are recorded in
+//! a [`Metrics`] (see [`Scheduler::with_metrics`]).
+//!
 //! The check runner ([`Runner`]) and the storage ([`Repo`]) are traits, so
 //! tests drive the scheduler with scripted outcomes and an in-memory store
 //! under a paused clock.
@@ -28,6 +31,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use valycheck_core::{Beat, Check, Health, Monitor, MonitorId, Outcome, Source, Transition, step};
 use valycheck_store::Store;
+use valycheck_web::Metrics;
 
 use crate::config::{self, Diff, FileConfig};
 
@@ -185,6 +189,7 @@ struct Shared<S, R> {
     repo: S,
     runner: R,
     events: broadcast::Sender<Event>,
+    metrics: Metrics,
 }
 
 /// A running monitor task.
@@ -216,10 +221,23 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         let (commands_tx, commands) = mpsc::channel(COMMAND_CAPACITY);
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Handle { commands: commands_tx, events: events.clone() };
-        let shared = Arc::new(Shared { repo, runner, events });
+        let shared = Arc::new(Shared { repo, runner, events, metrics: Metrics::default() });
         let scheduler =
             Self { shared, commands, shutdown, tasks: JoinSet::new(), running: HashMap::new() };
         (scheduler, handle)
+    }
+
+    /// The same scheduler recording check durations, scheduler lag and beat
+    /// writes into `metrics` instead of metrics of its own.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired to the web server's metrics later"))]
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Metrics) -> Self {
+        // Only `run` shares `shared` with monitor tasks, and it consumes
+        // `self`, so here it is never shared yet.
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.metrics = metrics;
+        }
+        self
     }
 
     /// Starts every stored monitor and serves commands until shutdown, then
@@ -303,15 +321,25 @@ async fn watch<S: Repo, R: Runner>(
     loop {
         let outcome = tokio::select! {
             () = cancel.cancelled() => return,
-            outcome = next_outcome(&mut ticks, &shared.runner, &monitor.check) => outcome,
+            outcome = next_outcome(&mut ticks, shared, &monitor.check) => outcome,
         };
         health = shared.record(monitor, health, outcome).await;
     }
 }
 
-async fn next_outcome<R: Runner>(ticks: &mut Ticks, runner: &R, check: &Check) -> Outcome {
-    ticks.tick().await;
-    runner.run(check).await
+/// Waits for the next tick and runs the check, recording how late it started
+/// and how long it took.
+async fn next_outcome<S: Repo, R: Runner>(
+    ticks: &mut Ticks,
+    shared: &Shared<S, R>,
+    check: &Check,
+) -> Outcome {
+    let due = ticks.tick().await;
+    let started = Instant::now();
+    shared.metrics.observe_scheduler_lag(started.saturating_duration_since(due));
+    let outcome = shared.runner.run(check).await;
+    shared.metrics.observe_check(check, started.elapsed());
+    outcome
 }
 
 /// The monitor's health as stored, or Up for a new monitor.
@@ -332,7 +360,10 @@ impl<S: Repo, R: Runner> Shared<S, R> {
         let at = Timestamp::now();
         let (health, transition) = step(prev, &outcome, monitor.retries, at);
         let beat = Beat { monitor: monitor.id.clone(), at, outcome, health };
-        if let Err(e) = self.repo.append_beat(&beat).await {
+        let started = Instant::now();
+        let stored = self.repo.append_beat(&beat).await;
+        self.metrics.observe_store_query("append_beat", started.elapsed());
+        if let Err(e) = stored {
             tracing::error!(monitor = %monitor.id, "cannot store beat: {e}");
         }
         self.publish(Event::Beat(beat));
