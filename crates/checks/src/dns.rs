@@ -2,7 +2,7 @@
 //! chosen resolver, whose answer must contain every expected value.
 
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
 
@@ -80,7 +80,8 @@ fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolv
 /// least one, and every expected value must be among them.
 ///
 /// Values compare ignoring ASCII case and a trailing dot, so `mail.example.com`
-/// matches the answer `mail.example.com.`.
+/// matches the answer `mail.example.com.`. Addresses compare as addresses, so
+/// `2001:0db8::0001` matches the answer `2001:db8::1`.
 fn failure(check: &DnsCheck, record: WireType, answers: &[String]) -> Option<String> {
     let name = &check.name;
     if answers.is_empty() {
@@ -99,7 +100,11 @@ fn failure(check: &DnsCheck, record: WireType, answers: &[String]) -> Option<Str
 
 fn same(answer: &str, expected: &str) -> bool {
     let trim = |value: &str| value.trim().trim_end_matches('.').to_owned();
-    trim(answer).eq_ignore_ascii_case(&trim(expected))
+    let (answer, expected) = (trim(answer), trim(expected));
+    match (answer.parse::<IpAddr>(), expected.parse::<IpAddr>()) {
+        (Ok(answer), Ok(expected)) => answer == expected,
+        _ => answer.eq_ignore_ascii_case(&expected),
+    }
 }
 
 const fn wire_type(record: RecordType) -> WireType {
@@ -271,6 +276,14 @@ mod tests {
         let dns = check(server, &name, RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
         assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{name}: {outcome:?}");
+    }
+
+    #[test]
+    fn addresses_compare_as_addresses() {
+        assert!(same("2001:db8::1", "2001:0db8:0:0:0:0:0:1"));
+        assert!(same("2001:db8::1", "2001:DB8::1"));
+        assert!(!same("2001:db8::1", "2001:db8::2"));
+        assert!(!same("192.0.2.1", "192.0.2.10"));
     }
 
     #[test]

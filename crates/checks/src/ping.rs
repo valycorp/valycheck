@@ -13,7 +13,7 @@ use std::{
 };
 
 use surge_ping::{Client, Config, ICMP, IcmpPacket, PingIdentifier, PingSequence};
-use tokio::net::lookup_host;
+use tokio::{net::lookup_host, time};
 use valycheck_core::{Outcome, PingCheck};
 
 use crate::{down, up};
@@ -28,11 +28,11 @@ const PAYLOAD: [u8; 16] = [0; 16];
 /// Tells concurrent pings apart on raw sockets, which see every echo reply.
 static NEXT_IDENT: AtomicU16 = AtomicU16::new(1);
 
-/// Sends `check.count` echo requests one after the other, each waiting up to
-/// `timeout` for its reply. Up when at least one is answered, with the mean
-/// round-trip time as latency.
+/// Resolves the host within `timeout`, then sends `check.count` echo requests
+/// one after the other, each waiting up to `timeout` for its reply. Up when at
+/// least one is answered, with the mean round-trip time as latency.
 pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
-    let ip = match resolve(&check.host).await {
+    let ip = match resolve(&check.host, timeout).await {
         Ok(ip) => ip,
         Err(reason) => return down(reason),
     };
@@ -86,13 +86,15 @@ fn not_echo_reply(reply: &IcmpPacket) -> Option<String> {
 }
 
 /// The address to ping: `host` itself when it is an IP address, else the
-/// first address it resolves to.
-async fn resolve(host: &str) -> Result<IpAddr, String> {
+/// first address it resolves to within `timeout`.
+async fn resolve(host: &str, timeout: Duration) -> Result<IpAddr, String> {
     if let Ok(ip) = host.parse() {
         return Ok(ip);
     }
-    let mut addrs =
-        lookup_host((host, 0)).await.map_err(|err| format!("cannot resolve {host}: {err}"))?;
+    let mut addrs = time::timeout(timeout, lookup_host((host, 0)))
+        .await
+        .map_err(|_elapsed| format!("lookup of {host} timed out after {timeout:?}"))?
+        .map_err(|err| format!("cannot resolve {host}: {err}"))?;
     addrs.next().map(|addr| addr.ip()).ok_or_else(|| format!("{host} resolves to no address"))
 }
 
@@ -194,6 +196,13 @@ mod tests {
         let error = Icmpv6Packet::decode(&icmpv6(1, 0, target), router).unwrap();
         let reason = not_echo_reply(&IcmpPacket::V6(error)).unwrap();
         assert_eq!(reason, "ICMP type 1 code 0 from 2001:db8::1");
+    }
+
+    /// An IP address needs no lookup, so even a zero timeout cannot fail it.
+    #[tokio::test]
+    async fn an_ip_address_is_not_looked_up() {
+        let ip = resolve("127.0.0.1", Duration::ZERO).await.unwrap();
+        assert_eq!(ip, IpAddr::from([127, 0, 0, 1]));
     }
 
     #[test]
