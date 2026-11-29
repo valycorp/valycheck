@@ -6,6 +6,7 @@
 //! binary's database file) and the event stream (the transitions it logs),
 //! and finally stops it with SIGTERM, which must exit cleanly.
 
+mod alerting;
 mod binary;
 mod fixtures;
 mod harness;
