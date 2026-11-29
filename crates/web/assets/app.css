@@ -151,6 +151,36 @@ main {
     font-size: 0.85rem;
 }
 
+a.label {
+    color: inherit;
+    text-decoration: none;
+}
+
+a.label:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.list-view {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    align-items: center;
+}
+
+.active-filters .label a {
+    color: var(--muted);
+    text-decoration: none;
+}
+
+.rollup {
+    font-weight: normal;
+}
+
+.rollup .count {
+    font-variant-numeric: tabular-nums;
+}
+
 .monitor-table {
     width: 100%;
     border-collapse: collapse;
