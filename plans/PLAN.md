@@ -297,6 +297,15 @@ own random token.
   (version 4). Email gets a default `subject` and `body` (plain text); a webhook's default body is that JSON, not a
   template, and `body` overrides it (so non-Alertmanager webhooks can be fed); the Alertmanager receiver takes no
   templates. A user template is compiled and rendered against a sample notification when the config loads.
+- 2026-11-29: public status pages landed. They are declared in `valycheck.toml` as `[[status_page]]` (`slug`,
+  `title`, optional `description`, `matchers`) and served at `/status/<slug>` with no login; no UI editing yet.
+  `crates/web` now depends on `crates/notify` to reuse its `Matcher` (same syntax as routes' `matchers`), rather
+  than a second matcher in core. A page matches monitor labels only (a matcher on a reserved label is rejected, as
+  monitors never carry one); no matchers selects every monitor. Slugs are 1 to 64 of `[a-z0-9-]`, unique per file.
+  A page shows only name, health (pending reads "Degraded"), 24-hour uptime and hourly uptime bars, through a view
+  type (`views::status::Entry`) that has no field for ids, labels, check targets or latency. The overall state ranks
+  down (all: major outage, some: partial) over pending (degraded) over maintenance; paused and unchecked monitors do
+  not count. The page has its own layout without the dashboard navigation or scripts and refreshes every 60 s.
 
 ## Handoff: next session
 

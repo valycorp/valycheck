@@ -5,6 +5,7 @@ pub mod charts;
 pub mod layout;
 pub(crate) mod monitor_form;
 pub mod monitors;
+pub mod status;
 
 use axum::http::StatusCode;
 use maud::{Markup, html};

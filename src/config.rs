@@ -21,6 +21,7 @@ use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, RouteDef};
+use valycheck_web::StatusPage;
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
 #[derive(Debug, Clone, Parser)]
@@ -61,6 +62,7 @@ impl Settings {
         let none = || "(none)".to_owned();
         let names: Vec<&str> = file.monitors.iter().map(|m| m.name.as_str()).collect();
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
+        let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
         let mut out = String::new();
         for (key, value) in [
             ("data_dir", self.data_dir.display().to_string()),
@@ -72,6 +74,7 @@ impl Settings {
             ("monitors", names.join(", ")),
             ("receivers", receivers.join(", ")),
             ("routes", file.alerting.routes().routes().len().to_string()),
+            ("status_pages", slugs.join(", ")),
         ] {
             let _ = writeln!(out, "{key} = {value}");
         }
@@ -117,13 +120,16 @@ impl fmt::Display for Retention {
     }
 }
 
-/// `valycheck.toml`: the monitors, receivers and routes declared as code.
+/// `valycheck.toml`: the monitors, receivers, routes and status pages
+/// declared as code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
     /// The `[[monitor]]` tables, in file order, all [`Source::File`].
     pub monitors: Vec<Monitor>,
     /// The `[[receiver]]` and `[[route]]` tables, validated together.
     pub alerting: Alerting,
+    /// The `[[status_page]]` tables, in file order, with unique slugs.
+    pub status_pages: Vec<StatusPage>,
 }
 
 /// The file as written.
@@ -136,6 +142,8 @@ struct FileDef {
     receiver: Vec<NamedReceiver>,
     #[serde(default)]
     route: Vec<RouteDef>,
+    #[serde(default)]
+    status_page: Vec<StatusPage>,
 }
 
 impl FileConfig {
@@ -150,7 +158,7 @@ impl FileConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
         let alerting = Alerting::new(def.receiver, def.route)?;
-        let config = Self { monitors: def.monitor, alerting };
+        let config = Self { monitors: def.monitor, alerting, status_pages: def.status_page };
         config.validate()?;
         Ok(config)
     }
@@ -163,6 +171,13 @@ impl FileConfig {
                 return Err(format!("monitor name `{}` is used more than once", monitor.name));
             }
             monitor.check_rules().map_err(|e| format!("monitor `{}`: {e}", monitor.name))?;
+        }
+        let mut slugs = BTreeSet::new();
+        for page in &self.status_pages {
+            if !slugs.insert(&page.slug) {
+                return Err(format!("status page slug `{}` is used more than once", page.slug));
+            }
+            page.check().map_err(|e| format!("status page `{}`: {e}", page.slug))?;
         }
         Ok(())
     }

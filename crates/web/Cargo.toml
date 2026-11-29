@@ -25,6 +25,7 @@ tower-http = { workspace = true, features = ["trace"] }
 tower-sessions.workspace = true
 tracing.workspace = true
 valycheck-core.workspace = true
+valycheck-notify.workspace = true
 valycheck-store.workspace = true
 
 [dev-dependencies]

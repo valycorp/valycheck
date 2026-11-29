@@ -13,6 +13,7 @@ mod manage;
 mod metrics;
 mod push;
 mod sse;
+mod status;
 pub mod views;
 
 use std::io;
@@ -34,6 +35,7 @@ pub use crate::auth::AuthConfig;
 pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
+pub use crate::status::{Slug, StatusPage};
 
 /// What every handler can reach.
 ///
@@ -56,6 +58,8 @@ pub struct AppState {
     /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
     /// without a trailing slash, for push URLs.
     base_url: Option<Arc<str>>,
+    /// The public status pages, from `valycheck.toml`.
+    status_pages: Arc<[StatusPage]>,
 }
 
 impl AppState {
@@ -72,6 +76,7 @@ impl AppState {
             events,
             control: None,
             base_url: None,
+            status_pages: Arc::new([]),
         }
     }
 
@@ -112,6 +117,15 @@ impl AppState {
         self.base_url = Some(base_url.trim_end_matches('/').into());
         self
     }
+
+    /// Serves `pages` under `/status/<slug>`, open to anyone; without
+    /// this there are none. Slugs are expected to be unique (the config
+    /// checks); a repeated slug serves its first page.
+    #[must_use]
+    pub fn with_status_pages(mut self, pages: Vec<StatusPage>) -> Self {
+        self.status_pages = pages.into();
+        self
+    }
 }
 
 /// Builds the application router: every route, behind the CSRF check and the
@@ -130,6 +144,7 @@ pub fn router(state: AppState) -> Router {
         .merge(list::routes())
         .merge(push::routes())
         .merge(manage::routes())
+        .merge(status::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn(auth::csrf))

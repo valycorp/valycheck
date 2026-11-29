@@ -250,3 +250,45 @@ fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
     assert_eq!(current, before);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+const STATUS_PAGE: &str = r#"
+[[status_page]]
+slug = "public"
+title = "Example status"
+description = "Our public services."
+matchers = ["env = prod"]
+"#;
+
+#[test]
+fn status_pages_parse_and_select_by_labels() {
+    let config = FileConfig::parse(&format!("{PLAN_EXAMPLE}{STATUS_PAGE}")).unwrap();
+    let [page] = config.status_pages.as_slice() else { panic!("{config:?}") };
+    assert_eq!(page.slug.as_str(), "public");
+    assert_eq!(page.title, "Example status");
+    assert_eq!(page.description.as_deref(), Some("Our public services."));
+    assert!(page.selects(&config.monitors[0].labels));
+    let summary = settings(&[]).summary(&config);
+    assert!(summary.contains("status_pages = public\n"), "{summary}");
+}
+
+#[test]
+fn invalid_status_pages_get_a_pointed_error() {
+    assert_invalid(
+        &format!("{STATUS_PAGE}{STATUS_PAGE}"),
+        &["status page slug `public` is used more than once"],
+    );
+    assert_invalid(
+        &STATUS_PAGE.replace("\"public\"", "\"Public Page\""),
+        &["invalid slug `Public Page`"],
+    );
+    assert_invalid(
+        &STATUS_PAGE.replace("env = prod", "monitor = api"),
+        &["status page `public`: matcher", "not a monitor label"],
+    );
+    assert_invalid(
+        &STATUS_PAGE.replace("title = \"Example status\"", "title = \"\""),
+        &["status page `public`: the title is empty"],
+    );
+    assert_invalid(&STATUS_PAGE.replace("matchers", "match"), &["unknown field `match`"]);
+    assert_invalid(&STATUS_PAGE.replace("env = prod", "env =~ prod"), &["regular expressions"]);
+}

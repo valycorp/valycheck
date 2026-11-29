@@ -153,7 +153,7 @@ fn format_latency(latency: Duration) -> String {
 }
 
 /// Two decimals, rounded down, so 99.999% never reads as 100%.
-fn format_percent(percent: f64) -> String {
+pub(crate) fn format_percent(percent: f64) -> String {
     let floored = (percent * 100.0).floor() / 100.0;
     if floored >= 100.0 { "100%".to_owned() } else { format!("{floored:.2}%") }
 }
