@@ -11,6 +11,13 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+clap.workspace = true
+jiff.workspace = true
+serde.workspace = true
+toml.workspace = true
+valycheck-core.workspace = true
+
 [workspace]
 members = [
     "crates/core",
@@ -41,6 +48,7 @@ valycheck-web = { path = "crates/web", version = "0.1.0", default-features = fal
 # Third-party dependencies, in alphabetical order. Features are enabled here
 # only when every consumer needs them; a member adds its own on top.
 axum = { version = "0.8.9", default-features = false }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 insta = "1.49.0"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 maud = "0.27.0"

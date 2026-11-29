@@ -1,0 +1,209 @@
+use std::fs;
+
+use super::*;
+
+fn settings(args: &[&str]) -> Settings {
+    Settings::try_parse_from(std::iter::once("valycheck").chain(args.iter().copied())).unwrap()
+}
+
+fn monitors(toml: &str) -> Vec<Monitor> {
+    FileConfig::parse(toml).unwrap().monitors
+}
+
+const API: &str = r#"
+[[monitor]]
+name = "api"
+interval = "30s"
+check = { tcp = { host = "api", port = 443 } }
+"#;
+
+const DB: &str = r#"
+[[monitor]]
+name = "db"
+interval = "30s"
+check = { tcp = { host = "db", port = 5432 } }
+"#;
+
+/// The full example file from `plans/PLAN.md`, verbatim.
+const PLAN_EXAMPLE: &str = r#"
+[[monitor]]
+name = "api"
+interval = "30s"
+retries = 2
+labels = { team = "core", env = "prod" }
+check = { http = { url = "https://api.example.com/health", assert = [{ status = "2xx" }, { body_contains = "ok" }] } }
+
+[[receiver]]
+name = "oncall-mail"
+email = { to = ["ops@example.com"] }
+
+[[route]]
+match = { env = "prod" }
+receiver = "oncall-mail"
+repeat = "4h"
+"#;
+
+#[test]
+fn defaults_apply_without_flags() {
+    // Only meaningful without VALYCHECK_* in the test environment; tests/cli.rs
+    // covers the environment with a clean one.
+    if std::env::vars().any(|(k, _)| k.starts_with("VALYCHECK_")) {
+        return;
+    }
+    let s = settings(&[]);
+    assert_eq!(s.listen, "127.0.0.1:3001".parse().unwrap());
+    assert_eq!(s.data_dir, PathBuf::from("data"));
+    assert_eq!(s.log, "info");
+    assert_eq!(s.base_url, None);
+    assert_eq!(s.config, None);
+    assert_eq!(s.retention.as_duration(), Duration::from_hours(30 * 24));
+}
+
+#[test]
+fn flags_parse_into_types() {
+    let s = settings(&[
+        "--listen=0.0.0.0:8080",
+        "--data-dir=/var/lib/valycheck",
+        "--log=debug",
+        "--base-url=https://up.example.com",
+        "--config=/etc/valycheck.toml",
+        "--retention=720h",
+    ]);
+    assert_eq!(s.listen, "0.0.0.0:8080".parse().unwrap());
+    assert_eq!(s.data_dir, PathBuf::from("/var/lib/valycheck"));
+    assert_eq!(s.base_url.as_deref(), Some("https://up.example.com"));
+    assert_eq!(s.config, Some(PathBuf::from("/etc/valycheck.toml")));
+    assert_eq!(s.retention.as_duration(), Duration::from_hours(720));
+}
+
+#[test]
+fn bad_flag_values_are_rejected() {
+    let parse = |arg: &str| Settings::try_parse_from(["valycheck", arg]).unwrap_err().to_string();
+    assert!(parse("--listen=localhost").contains("--listen"));
+    for bad in ["--retention=0d", "--retention=soon", "--retention=-1d"] {
+        let err = parse(bad);
+        assert!(err.contains("\"30d\""), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn retention_accepts_days_and_keeps_its_text() {
+    let r: Retention = "1w 2d".parse().unwrap();
+    assert_eq!(r.as_duration(), Duration::from_hours(9 * 24));
+    assert_eq!(r.to_string(), "1w 2d");
+    assert!("1 month".parse::<Retention>().is_err());
+}
+
+#[test]
+fn plan_example_loads_with_receivers_and_routes_reserved() {
+    let config = FileConfig::parse(PLAN_EXAMPLE).unwrap();
+    assert_eq!(config.monitors.len(), 1);
+    assert_eq!(config.monitors[0].id, MonitorId::new("api"));
+    assert_eq!(config.monitors[0].source, Source::File);
+}
+
+#[test]
+fn empty_file_has_no_monitors() {
+    assert_eq!(FileConfig::parse("").unwrap(), FileConfig::default());
+}
+
+fn assert_invalid(toml: &str, needles: &[&str]) {
+    let err = FileConfig::parse(toml).unwrap_err();
+    for needle in needles {
+        assert!(err.contains(needle), "error lacks {needle:?}:\n{err}");
+    }
+}
+
+#[test]
+fn invalid_files_get_a_pointed_error() {
+    assert_invalid(&format!("{API}{API}"), &["monitor name `api` is used more than once"]);
+    assert_invalid(
+        &API.replace("30s", "500ms"),
+        &["monitor `api`: interval 500ms is below the minimum of 1s"],
+    );
+    assert_invalid(
+        "[[monitors]]\nname = \"a\"",
+        &["unknown field `monitors`", "`monitor`", "line 1"],
+    );
+    assert_invalid(&API.replace("port = 443", "port = \"https\""), &["port", "line 5"]);
+    assert_invalid("receiver = 1", &["receiver"]);
+}
+
+#[test]
+fn load_names_the_file_in_its_errors() {
+    let dir = std::env::temp_dir().join(format!("valycheck-config-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bad.toml");
+    fs::write(&path, format!("{API}{API}")).unwrap();
+    let err = FileConfig::load(&path).unwrap_err().to_string();
+    assert!(err.starts_with(&format!("invalid {}: ", path.display())), "{err}");
+    let missing = dir.join("missing.toml");
+    let err = FileConfig::load(&missing).unwrap_err().to_string();
+    assert!(err.starts_with(&format!("cannot read {}: ", missing.display())), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn diff_of_identical_configs_is_empty() {
+    let all = monitors(&format!("{API}{DB}"));
+    assert!(diff(&all, &all).is_empty());
+    assert!(diff(&[], &[]).is_empty());
+}
+
+#[test]
+fn diff_finds_added_changed_and_removed() {
+    let old = monitors(&format!("{API}{DB}"));
+    let web = API.replace("\"api\"", "\"web\"");
+    let api_v2 = API.replace("30s", "1m");
+    let new = monitors(&format!("{web}{api_v2}"));
+    let d = diff(&old, &new);
+    assert_eq!(d.added, vec![new[0].clone()]);
+    assert_eq!(d.changed, vec![new[1].clone()]);
+    assert_eq!(d.removed, vec![MonitorId::new("db")]);
+}
+
+#[test]
+fn diff_detects_a_change_in_any_field() {
+    let old = monitors(PLAN_EXAMPLE);
+    for (from, to) in
+        [("retries = 2", "retries = 3"), ("env = \"prod\"", "env = \"dev\""), ("2xx", "200")]
+    {
+        let new = monitors(&PLAN_EXAMPLE.replace(from, to));
+        assert_eq!(diff(&old, &new).changed, new, "{from} -> {to}");
+    }
+}
+
+#[test]
+fn diff_ignores_ui_monitors() {
+    let file = monitors(API);
+    let mut ui = monitors(DB);
+    ui[0].source = Source::Ui;
+    assert_eq!(diff(&ui, &file).removed, Vec::<MonitorId>::new());
+    assert_eq!(diff(&ui, &file).added, file);
+    assert_eq!(diff(&file, &ui).added, Vec::<Monitor>::new());
+    assert_eq!(diff(&file, &ui).removed, vec![MonitorId::new("api")]);
+}
+
+#[test]
+fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
+    let dir = std::env::temp_dir().join(format!("valycheck-reload-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("valycheck.toml");
+    fs::write(&path, API).unwrap();
+    let mut current = FileConfig::load(&path).unwrap();
+
+    fs::write(&path, format!("{API}{DB}")).unwrap();
+    let d = reload(&mut current, &path).unwrap();
+    assert_eq!(d.added.len(), 1);
+    assert_eq!(current.monitors.len(), 2);
+
+    let before = current.clone();
+    fs::write(&path, format!("{DB}{DB}")).unwrap();
+    assert!(reload(&mut current, &path).is_err());
+    assert_eq!(current, before);
+
+    fs::remove_file(&path).unwrap();
+    assert!(matches!(reload(&mut current, &path), Err(ConfigError::Read { .. })));
+    assert_eq!(current, before);
+    fs::remove_dir_all(&dir).unwrap();
+}
