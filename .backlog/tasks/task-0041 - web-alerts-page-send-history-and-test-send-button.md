@@ -4,6 +4,7 @@ title: 'web: alerts page, send history and test-send button'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 15:10'
 labels:
   - phase-3
   - web
@@ -33,3 +34,9 @@ Alerts page: firing / resolved / history, live via SSE from the same Alert strea
 - [ ] #1 Handler tests for alerts list and test-send (fake receiver)
 - [ ] #2 SSE pushes new alerts
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0040 (feat/alert-wiring): the binary holds the dispatcher's DispatchHandle (src/app/alerting.rs, Alerts::handle) and one composite Notifier, app::alerting::Receivers (Clone; implements valycheck_notify::Notifier by receiver name, records valycheck_notifications_total). For the web trait (test send, alerts list): implement it in the binary over Receivers (call notify with a synthetic Notification for the receiver) and/or DispatchHandle, add an accessor on Alerts (e.g. Alerts::receivers()), and wire it in app::web_state with your with_* builder. Send history and alerts are in the store (alerts, notifications tables). No web trait existed when TASK-0040 landed, so none is implemented.
+<!-- SECTION:NOTES:END -->

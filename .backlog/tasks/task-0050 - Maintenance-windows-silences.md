@@ -4,7 +4,7 @@ title: 'Maintenance windows (silences)'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 12:21'
+updated_date: '2026-11-29 15:10'
 labels:
   - phase-6
   - scheduler
@@ -40,5 +40,7 @@ From CodeRabbit on PR #8 (declined there as out of scope for core::step): when a
 From TASK-0035: Alert::resolve(at) is the hook for resolving an open alert when a monitor enters maintenance; silences can reuse valycheck_notify::Matcher (= / != over labels, missing label = empty string).
 
 From TASK-0036: when a monitor enters a maintenance window call valycheck_notify::DispatchHandle::resolve(&monitor_id, at) to resolve its open alert (nothing else does).
+
+From TASK-0040: the binary already resolves open alerts on Event::State { health: Maintenance | Paused } (src/app/alerting.rs::forward), so a monitor task that starts in Maintenance gets its alert resolved with no extra wiring; muting alerts of matching labels in the dispatcher is still to do.
 
 <!-- SECTION:NOTES:END -->
