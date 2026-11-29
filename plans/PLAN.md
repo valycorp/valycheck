@@ -213,6 +213,11 @@ own random token.
   check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
   JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
   `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
+- 2026-11-29: HTTP check. A check with no assertions asserts `status = "2xx"`; any explicit list replaces that
+  default. reqwest runs on rustls with the ring provider (installed as the process default when none is), so the
+  binary and later reqwest users (notify) should use ring too. Each run opens a fresh connection (no idle pool) so
+  the TLS certificate is seen every time; the body read stops at 1 MiB and assertions see only that much. The leaf
+  certificate's not_after is parsed with x509-cert.
 
 ## Handoff: next session
 
