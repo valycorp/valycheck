@@ -1,0 +1,336 @@
+//! The monitor form: new and edit pages, one form per check kind, and the
+//! assertions editor's row.
+//!
+//! The forms post as plain HTML forms (same-origin, so they pass the CSRF
+//! check); htmx adds an assertion row in place and asks before a delete.
+
+use std::fmt::Write as _;
+
+use maud::{Markup, html};
+use valycheck_core::{Cmp, Method, MonitorId, RecordType, Source, TlsPolicy};
+
+use super::{Flash, page};
+use crate::manage::form::{ASSERTION_KINDS, AssertionRow, Kind, MonitorForm, variant_name};
+
+/// Where the fragment with one more assertion row is served.
+pub(crate) const ASSERTION_ROW_PATH: &str = "/monitors/new/assertion";
+
+/// The path of the monitor `id`, its id percent-encoded as one segment
+/// (a file monitor's id is its name, which may hold any character).
+pub(crate) fn monitor_path(id: &MonitorId) -> String {
+    let mut path = String::from("/monitors/");
+    for byte in id.as_str().bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            path.push(char::from(byte));
+        } else {
+            let _ = write!(path, "%{byte:02X}");
+        }
+    }
+    path
+}
+
+/// A push monitor's URL, as the edit page shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PushUrl {
+    /// The URL, or only its path when no base URL is set.
+    pub url: String,
+    /// Whether `url` starts with the base URL.
+    pub absolute: bool,
+}
+
+/// What the edit page shows besides the form.
+#[derive(Clone, Debug)]
+pub(crate) struct Edit<'a> {
+    pub id: &'a MonitorId,
+    pub form: &'a MonitorForm,
+    pub source: Source,
+    pub paused: bool,
+    pub push_url: Option<PushUrl>,
+}
+
+/// `GET /monitors/new`: a tab per check kind and the form of `form.kind`.
+pub(crate) fn new_page(form: &MonitorForm, flash: Option<&Flash>) -> Markup {
+    let content = html! {
+        section.monitor-form {
+            h1 { "New monitor" }
+            nav.kind-tabs aria-label="Check kind" hx-boost="true" {
+                @for kind in Kind::ALL {
+                    a href={ "/monitors/new?kind=" (kind.as_str()) }
+                        aria-current=[(kind == form.kind).then_some("page")] { (kind.label()) }
+                }
+            }
+            form method="post" action="/monitors/new" {
+                (fields(form, false))
+                button type="submit" { "Create monitor" }
+            }
+        }
+    };
+    page("New monitor", flash, &content)
+}
+
+/// `GET /monitors/{id}/edit`: the form, pause or resume, and delete. A file
+/// monitor's form is read-only; it can be deleted only once it has left the
+/// config file.
+pub(crate) fn edit_page(edit: &Edit<'_>, flash: Option<&Flash>) -> Markup {
+    let path = monitor_path(edit.id);
+    let from_file = edit.source == Source::File;
+    let title = format!("Edit {}", edit.form.name);
+    let content = html! {
+        section.monitor-form {
+            h1 { (edit.form.name) }
+            (status_note(edit))
+            @if let Some(push) = &edit.push_url {
+                section.push-url {
+                    h2 { "Push URL" }
+                    p { "Have the monitored job call this URL:" }
+                    pre { code { (push.url) } }
+                    @if !push.absolute {
+                        p.hint { "Set VALYCHECK_BASE_URL to show the full URL." }
+                    }
+                }
+            }
+            @if from_file {
+                (fields(edit.form, true))
+            } @else {
+                form method="post" action={ (path) "/edit" } {
+                    (fields(edit.form, false))
+                    button type="submit" { "Save" }
+                }
+            }
+            (actions(edit, &path))
+        }
+    };
+    page(&title, flash, &content)
+}
+
+/// Why the monitor cannot be edited or is not running, if either.
+fn status_note(edit: &Edit<'_>) -> Markup {
+    html! {
+        @if edit.source == Source::File {
+            p.note {
+                @if edit.paused {
+                    "This monitor is no longer in valycheck.toml. Its history is kept until \
+                     you delete it."
+                } @else {
+                    "Managed by valycheck.toml: change it there and reload."
+                }
+            }
+        } @else if edit.paused {
+            p.note { "Paused: no checks run until it is resumed." }
+        }
+    }
+}
+
+/// Pause or resume (UI monitors only) and delete (UI monitors, and file
+/// monitors that left the config).
+fn actions(edit: &Edit<'_>, path: &str) -> Markup {
+    let from_file = edit.source == Source::File;
+    html! {
+        div.monitor-actions {
+            @if !from_file {
+                @if edit.paused {
+                    form method="post" action={ (path) "/resume" } {
+                        button type="submit" { "Resume" }
+                    }
+                } @else {
+                    form method="post" action={ (path) "/pause" } {
+                        button type="submit" { "Pause" }
+                    }
+                }
+            }
+            @if !from_file || edit.paused {
+                form method="post" action={ (path) "/delete" } hx-post={ (path) "/delete" }
+                    hx-confirm={ "Delete " (edit.form.name) " and all its history?" } {
+                    button.danger type="submit" { "Delete" }
+                }
+            }
+        }
+    }
+}
+
+/// The fields of `form`: the common ones, then those of its kind.
+fn fields(form: &MonitorForm, read_only: bool) -> Markup {
+    html! {
+        fieldset disabled[read_only] {
+            input type="hidden" name="kind" value=(form.kind.as_str());
+            (text("Name", "name", &form.name, None))
+            (text("Interval", "interval", &form.interval, Some("Such as 30s, 5m or 1h.")))
+            label for="retries" { "Retries" }
+            input #retries type="number" name="retries" min="0" max="255" value=(form.retries);
+            p.hint { "Failures tolerated before the monitor is down." }
+            (textarea("Labels", "labels", &form.labels, "One key=value per line."))
+            @match form.kind {
+                Kind::Http => (http_fields(form)),
+                Kind::Tcp => {
+                    (text("Host", "host", &form.host, None))
+                    label for="port" { "Port" }
+                    input #port type="number" name="port" min="0" max="65535" value=(form.port)
+                        required;
+                }
+                Kind::Dns => {
+                    (text("Name to look up", "dns_name", &form.dns_name, None))
+                    (select("Record type", "record", &form.record, &RECORDS.map(|r| {
+                        let name = variant_name(&r);
+                        (name.clone(), name)
+                    })))
+                    (text("Resolver", "resolver", &form.resolver,
+                        Some("An ip:port such as 1.1.1.1:53; blank for the system resolver.")))
+                    (textarea("Expected records", "expected", &form.expected,
+                        "One per line; blank accepts any answer."))
+                }
+                Kind::Ping => {
+                    (text("Host", "host", &form.host, None))
+                    label for="count" { "Echo requests" }
+                    input #count type="number" name="count" min="1" max="255" value=(form.count);
+                }
+                Kind::Push => {
+                    (text("Grace", "grace", &form.grace,
+                        Some("Extra time after the interval before a missing push counts; blank for none.")))
+                }
+            }
+        }
+    }
+}
+
+const METHODS: [Method; 7] = [
+    Method::Get,
+    Method::Head,
+    Method::Post,
+    Method::Put,
+    Method::Patch,
+    Method::Delete,
+    Method::Options,
+];
+
+const RECORDS: [RecordType; 10] = [
+    RecordType::A,
+    RecordType::Aaaa,
+    RecordType::Cname,
+    RecordType::Mx,
+    RecordType::Ns,
+    RecordType::Txt,
+    RecordType::Srv,
+    RecordType::Caa,
+    RecordType::Ptr,
+    RecordType::Soa,
+];
+
+const OPS: [(Cmp, &str); 6] = [
+    (Cmp::Eq, "equals"),
+    (Cmp::Ne, "does not equal"),
+    (Cmp::Lt, "is less than"),
+    (Cmp::Le, "is at most"),
+    (Cmp::Gt, "is greater than"),
+    (Cmp::Ge, "is at least"),
+];
+
+fn http_fields(form: &MonitorForm) -> Markup {
+    let methods = METHODS.map(|m| {
+        let name = variant_name(&m);
+        (name.clone(), name)
+    });
+    let tls = [
+        (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
+        (variant_name(&TlsPolicy::Insecure), "Accept any certificate".to_owned()),
+    ];
+    html! {
+        label for="url" { "URL" }
+        input #url type="url" name="url" value=(form.url) required;
+        (select("Method", "method", &form.method, &methods))
+        (textarea("Headers", "headers", &form.headers, "One Name: value per line."))
+        (text("Timeout", "timeout", &form.timeout, None))
+        (select("TLS", "tls", &form.tls, &tls))
+        fieldset.assertions {
+            legend { "Assertions" }
+            p.hint { "All must hold. With none, the status must be 2xx. Clear a row's kind to remove it." }
+            div #assertions {
+                @for row in &form.assertions {
+                    (assertion_row(row))
+                }
+                (assertion_row(&AssertionRow::default()))
+            }
+            button type="button" hx-get=(ASSERTION_ROW_PATH) hx-target="#assertions"
+                hx-swap="beforeend" { "Add assertion" }
+        }
+    }
+}
+
+/// One row of the assertions editor. Every row has every field, so the
+/// submitted fields pair up by position.
+pub(crate) fn assertion_row(row: &AssertionRow) -> Markup {
+    let ops = OPS.map(|(op, label)| (variant_name(&op), label.to_owned()));
+    html! {
+        div.assertion {
+            select name="assert_kind" aria-label="Assertion" {
+                option value="" selected[row.kind.is_empty()] { "(none)" }
+                @for (value, label) in ASSERTION_KINDS {
+                    option value=(value) selected[row.kind == value] { (label) }
+                }
+            }
+            input type="text" name="assert_pointer" value=(row.pointer)
+                placeholder="/json/pointer" aria-label="JSON pointer (JSON assertions only)";
+            select name="assert_op" aria-label="Comparison (JSON assertions only)" {
+                @for (value, label) in &ops {
+                    option value=(value) selected[&row.op == value] { (label) }
+                }
+            }
+            input type="text" name="assert_value" value=(row.value)
+                placeholder="2xx, text, JSON, 500ms or days" aria-label="Value";
+        }
+    }
+}
+
+fn text(label: &str, name: &str, value: &str, hint: Option<&str>) -> Markup {
+    html! {
+        label for=(name) { (label) }
+        input id=(name) type="text" name=(name) value=(value);
+        @if let Some(hint) = hint {
+            p.hint { (hint) }
+        }
+    }
+}
+
+fn textarea(label: &str, name: &str, value: &str, hint: &str) -> Markup {
+    html! {
+        label for=(name) { (label) }
+        textarea id=(name) name=(name) rows="3" { (value) }
+        p.hint { (hint) }
+    }
+}
+
+fn select(label: &str, name: &str, current: &str, choices: &[(String, String)]) -> Markup {
+    html! {
+        label for=(name) { (label) }
+        select id=(name) name=(name) {
+            @for (value, text) in choices {
+                option value=(value) selected[current == value] { (text) }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_paths_encode_the_id_as_one_segment() {
+        assert_eq!(monitor_path(&MonitorId::new("ui-0a1b")), "/monitors/ui-0a1b");
+        assert_eq!(monitor_path(&MonitorId::new("my api/v2")), "/monitors/my%20api%2Fv2");
+        assert_eq!(monitor_path(&MonitorId::new("é")), "/monitors/%C3%A9");
+    }
+
+    #[test]
+    fn a_read_only_form_is_disabled_and_has_no_save_button() {
+        let form = MonitorForm::new(Kind::Tcp);
+        let id = MonitorId::new("db");
+        let edit =
+            Edit { id: &id, form: &form, source: Source::File, paused: false, push_url: None };
+        let html = edit_page(&edit, None).into_string();
+        assert!(html.contains("<fieldset disabled>"), "{html}");
+        assert!(html.contains("Managed by valycheck.toml"), "{html}");
+        assert!(!html.contains("Save"), "{html}");
+        assert!(!html.contains("/delete"), "{html}");
+        assert!(!html.contains("/pause"), "{html}");
+    }
+}

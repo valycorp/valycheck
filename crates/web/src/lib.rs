@@ -7,7 +7,9 @@
 
 mod assets;
 mod auth;
+mod control;
 mod list;
+mod manage;
 mod metrics;
 mod push;
 mod sse;
@@ -29,6 +31,7 @@ use valycheck_core::Event;
 use valycheck_store::Store;
 
 pub use crate::auth::AuthConfig;
+pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
 
@@ -47,6 +50,12 @@ pub struct AppState {
     push: Arc<dyn PushSink>,
     /// The scheduler's event broadcast, which the live views subscribe to.
     events: broadcast::Sender<Event>,
+    /// Told about every monitor the web adds, changes or deletes; without
+    /// one, changes reach the scheduler when it next starts.
+    control: Option<Arc<dyn MonitorControl>>,
+    /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
+    /// without a trailing slash, for push URLs.
+    base_url: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -61,6 +70,8 @@ impl AppState {
             metrics: Metrics::default(),
             push: Arc::new(push::NoPushes),
             events,
+            control: None,
+            base_url: None,
         }
     }
 
@@ -86,6 +97,21 @@ impl AppState {
         self.events = events;
         self
     }
+
+    /// Tells `control` about monitor changes made in the web UI.
+    #[must_use]
+    pub fn with_monitor_control(mut self, control: Arc<dyn MonitorControl>) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// The public URL valycheck is reached at, such as
+    /// `https://status.example.com`; push URLs are shown under it.
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = Some(base_url.trim_end_matches('/').into());
+        self
+    }
 }
 
 /// Builds the application router: every route, behind the CSRF check and the
@@ -103,6 +129,7 @@ pub fn router(state: AppState) -> Router {
         .merge(metrics::routes())
         .merge(list::routes())
         .merge(push::routes())
+        .merge(manage::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn(auth::csrf))

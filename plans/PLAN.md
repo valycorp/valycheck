@@ -264,6 +264,18 @@ own random token.
   names are sanitized to the Prometheus charset (`label_name` in core: other characters become `_`, a leading digit
   gets a `_` prefix). The reserved label names move to core (`RESERVED_LABELS`: `alertname`, `kind`, `monitor`,
   `state`), and `check_labels` rejects a reserved name, a `__` prefix or two labels sanitizing to the same name.
+- 2026-11-29: monitor management in the UI. Forms post as plain same-origin HTML forms (`/monitors/new`,
+  `/monitors/{id}/edit`, `/monitors/{id}/{pause,resume,delete}`); htmx only adds assertion rows and confirms a
+  delete. A form parses through the core types plus `Monitor::check_rules` (minimum interval 1s, then
+  `check_labels`), which `valycheck.toml` now applies too, so core's `RESERVED_LABELS` is the one list of reserved
+  names (notify's copy is gone; a notify test checks every label an alert sets is in it). A UI monitor's id is
+  `ui-` plus 16 random hex digits; a push token is 256 random bits as hex, made on create and kept on edit (getrandom,
+  already in the tree via argon2). The web reaches the scheduler through
+  `valycheck_web::MonitorControl` (add / restart / remove), implemented by the binary's `Handle`. Only UI monitors
+  can be paused: Paused on a file monitor keeps meaning "left the config", so no second marker is needed. Every
+  change to a file monitor is refused with 403, except deleting one that has left the config (Paused).
+  Pausing is `set_state(Paused)` then a restart; a beat already in flight when the pause lands can overwrite the
+  state, the same race the config sync's pause of removed file monitors has.
 
 ## Handoff: next session
 

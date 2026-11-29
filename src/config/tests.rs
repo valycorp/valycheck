@@ -173,13 +173,6 @@ fn invalid_files_get_a_pointed_error() {
 }
 
 #[test]
-fn every_label_alerts_set_is_reserved_for_monitors() {
-    for name in valycheck_notify::RESERVED_LABELS {
-        assert!(valycheck_core::RESERVED_LABELS.contains(&name), "{name}");
-    }
-}
-
-#[test]
 fn load_names_the_file_in_its_errors() {
     let dir = std::env::temp_dir().join(format!("valycheck-config-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

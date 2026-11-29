@@ -19,11 +19,8 @@ use std::{
 use clap::Parser;
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
-use valycheck_core::{Monitor, MonitorId, Source, check_labels};
+use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, RouteDef};
-
-/// The shortest interval a monitor may run at.
-const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
 #[derive(Debug, Clone, Parser)]
@@ -165,14 +162,7 @@ impl FileConfig {
             if !seen.insert(&monitor.id) {
                 return Err(format!("monitor name `{}` is used more than once", monitor.name));
             }
-            if monitor.interval.as_duration() < MIN_INTERVAL {
-                return Err(format!(
-                    "monitor `{}`: interval {} is below the minimum of 1s",
-                    monitor.name, monitor.interval
-                ));
-            }
-            check_labels(&monitor.labels)
-                .map_err(|why| format!("monitor `{}`: {why}", monitor.name))?;
+            monitor.check_rules().map_err(|e| format!("monitor `{}`: {e}", monitor.name))?;
         }
         Ok(())
     }

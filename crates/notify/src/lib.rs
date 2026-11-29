@@ -15,8 +15,8 @@ mod route;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use alert::{
-    ALERTNAME_DOWN, Alert, AlertState, Annotations, Change, Fingerprint, RESERVED_LABELS,
-    alert_labels, on_transition,
+    ALERTNAME_DOWN, Alert, AlertState, Annotations, Change, Fingerprint, alert_labels,
+    on_transition,
 };
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,

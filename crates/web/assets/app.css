@@ -205,3 +205,46 @@ main {
 .pill-none {
     background: var(--muted);
 }
+
+/* Monitor forms. */
+
+.monitor-form fieldset {
+    display: grid;
+    gap: 0.25rem;
+    max-width: 40rem;
+    margin: 0 0 1rem;
+    padding: 0;
+    border: 0;
+}
+
+.monitor-form .hint,
+.monitor-form .note {
+    margin: 0 0 0.5rem;
+    color: var(--muted);
+}
+
+.kind-tabs {
+    display: flex;
+    gap: 1rem;
+    margin-bottom: 1rem;
+}
+
+.kind-tabs [aria-current="page"] {
+    font-weight: 700;
+}
+
+.assertion {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.monitor-actions {
+    display: flex;
+    gap: 1rem;
+}
+
+.danger {
+    color: var(--down);
+}
