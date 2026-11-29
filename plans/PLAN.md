@@ -276,6 +276,27 @@ own random token.
   change to a file monitor is refused with 403, except deleting one that has left the config (Paused).
   Pausing is `set_state(Paused)` then a restart; a beat already in flight when the pause lands can overwrite the
   state, the same race the config sync's pause of removed file monitors has.
+- 2026-11-29: alert dispatch landed (`valycheck_notify::Dispatcher`, store migration 0004). It follows Alertmanager:
+  one group per route and `group_by` values (key `<route path>:{label="value",...}`); a group first flushes
+  `group_wait` after its oldest alert started (so alerts restored after a restart flush at once), then every
+  `group_interval`. Each flush compares the group with the receiver's last successful send (the fingerprints it
+  reported firing and resolved): a new firing or newly resolved alert sends; nothing firing sends only if the last
+  send still said firing; otherwise it repeats once `repeat` has passed, so repeats land on the first flush after
+  it. Resolved alerts leave a group after a successful flush; a failed send is logged with its error and retried on
+  the next flush. The store keeps every alert episode (`alerts`, at most one open per fingerprint) and every send
+  attempt (`notifications`); on start the dispatcher restores the open alerts, each group's last successful send and
+  the resolved alerts still reported firing there, so a restart sends nothing twice. Sends run one at a time in the
+  dispatcher task. Time is a `Clock` (wall time at start plus tokio's elapsed time) and storage a trait
+  (`AlertStore`), so tests run under a paused clock with an in-memory store, as the scheduler's do. A monitor that
+  enters maintenance, is paused or is removed is resolved with `DispatchHandle::resolve`, since no transition
+  says so. The notification log is not pruned yet.
+- 2026-11-29: notification templates landed (minijinja 3, no default features: `builtins`, `debug`, `json` for
+  `tojson`, `serde`). The context is Alertmanager's template data with its names (`status`, `receiver`, `alerts`
+  with `startsAt`/`endsAt`/`generatorURL`/`fingerprint`, `groupLabels`, `commonLabels`, `commonAnnotations`,
+  `externalURL` = `VALYCHECK_BASE_URL`, `groupKey`), and serialized it is exactly Alertmanager's webhook body
+  (version 4). Email gets a default `subject` and `body` (plain text); a webhook's default body is that JSON, not a
+  template, and `body` overrides it (so non-Alertmanager webhooks can be fed); the Alertmanager receiver takes no
+  templates. A user template is compiled and rendered against a sample notification when the config loads.
 
 ## Handoff: next session
 

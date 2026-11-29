@@ -13,8 +13,19 @@ workspace = true
 
 [dependencies]
 jiff.workspace = true
+# `builtins` for the standard filters, `debug` for template error locations,
+# `json` for `tojson` in webhook bodies, `serde` to pass the context.
+minijinja = { workspace = true, features = ["builtins", "debug", "json", "serde"] }
 serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
 valycheck-core.workspace = true
+valycheck-store.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 toml.workspace = true

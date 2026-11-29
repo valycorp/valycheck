@@ -1,0 +1,386 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+use serde::Deserialize;
+use tokio::task::JoinHandle;
+use valycheck_core::Health;
+
+use super::*;
+use crate::{Alerting, NamedReceiver, RouteDef};
+
+/// An in-memory [`AlertStore`] with the store's semantics.
+#[derive(Debug, Default)]
+struct Memory {
+    alerts: Mutex<Vec<(MonitorId, Alert)>>,
+    sends: Mutex<Vec<SendLog>>,
+}
+
+#[allow(clippy::unused_async_trait_impl, reason = "the trait's futures, ready at once")]
+impl AlertStore for Arc<Memory> {
+    async fn save_alert(&self, monitor: &MonitorId, alert: &Alert) -> valycheck_store::Result<()> {
+        let mut alerts = self.alerts.lock().unwrap();
+        let same = |a: &Alert| {
+            a.fingerprint() == alert.fingerprint() && a.started_at() == alert.started_at()
+        };
+        match alerts.iter_mut().find(|(_, a)| same(a)) {
+            Some((_, stored)) if stored.state() == AlertState::Firing => *stored = alert.clone(),
+            Some(_) => {}
+            None => alerts.push((monitor.clone(), alert.clone())),
+        }
+        drop(alerts);
+        Ok(())
+    }
+
+    async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+        let alerts = self.alerts.lock().unwrap();
+        Ok(alerts.iter().filter(|(_, a)| a.state() == AlertState::Firing).cloned().collect())
+    }
+
+    async fn latest_alerts(
+        &self,
+        fingerprints: &[Fingerprint],
+    ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+        let alerts = self.alerts.lock().unwrap();
+        Ok(fingerprints
+            .iter()
+            .filter_map(|fp| {
+                alerts
+                    .iter()
+                    .filter(|(_, a)| a.fingerprint() == *fp)
+                    .max_by_key(|(_, a)| a.started_at())
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
+        self.sends.lock().unwrap().push(send.clone());
+        Ok(())
+    }
+
+    async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
+        let mut last: BTreeMap<(String, GroupKey), SendLog> = BTreeMap::new();
+        for send in self.sends.lock().unwrap().iter().filter(|s| s.error.is_none()) {
+            last.insert((send.receiver.clone(), send.group_key.clone()), send.clone());
+        }
+        Ok(last.into_values().filter(|s| !s.firing.is_empty()).collect())
+    }
+}
+
+/// A [`Notifier`] that records what it is sent, and when.
+#[derive(Debug, Default)]
+struct Recorder {
+    sent: Mutex<Vec<(Instant, Notification)>>,
+    failing: AtomicBool,
+}
+
+#[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
+impl Notifier for Arc<Recorder> {
+    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err("connection refused".to_owned());
+        }
+        self.sent.lock().unwrap().push((Instant::now(), notification.clone()));
+        Ok(())
+    }
+}
+
+fn routes(toml: &str) -> RouteTree {
+    #[derive(Deserialize)]
+    struct File {
+        receiver: Vec<NamedReceiver>,
+        route: Vec<RouteDef>,
+    }
+    let file: File = toml::from_str(toml).unwrap();
+    Alerting::new(file.receiver, file.route).unwrap().routes().clone()
+}
+
+const RECEIVER: &str = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n";
+
+/// One route to `pager` with the given extra settings.
+fn route(settings: &str) -> RouteTree {
+    routes(&format!("{RECEIVER}[[route]]\nreceiver = \"pager\"\n{settings}"))
+}
+
+fn monitor(name: &str, team: &str) -> Monitor {
+    let toml = format!(
+        "name = \"{name}\"\ninterval = \"30s\"\nlabels = {{ team = \"{team}\" }}\n\
+         check = {{ tcp = {{ host = \"h\", port = 1 }} }}"
+    );
+    toml::from_str(&toml).unwrap()
+}
+
+fn origin() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+/// A running dispatcher and what it talks to.
+struct Harness {
+    handle: DispatchHandle,
+    cancel: CancellationToken,
+    task: JoinHandle<()>,
+    recorder: Arc<Recorder>,
+    store: Arc<Memory>,
+    clock: Clock,
+    start: Instant,
+}
+
+impl Harness {
+    fn start(routes: RouteTree, store: Arc<Memory>, origin: Timestamp) -> Self {
+        let recorder = Arc::new(Recorder::default());
+        let clock = Clock::starting_at(origin);
+        let cancel = CancellationToken::new();
+        let (dispatcher, handle) =
+            Dispatcher::new(routes, store.clone(), recorder.clone(), clock, cancel.clone());
+        let task = tokio::spawn(dispatcher.run());
+        Self { handle, cancel, task, recorder, store, clock, start: Instant::now() }
+    }
+
+    async fn go(&self, monitor: &Monitor, from: Health, to: Health) {
+        let transition = Transition { from, to, at: self.clock.now() };
+        self.handle.transition(monitor, transition).await.unwrap();
+    }
+
+    async fn down(&self, monitor: &Monitor) {
+        self.go(monitor, Health::Up, Health::Down).await;
+    }
+
+    async fn up(&self, monitor: &Monitor) {
+        self.go(monitor, Health::Down, Health::Up).await;
+    }
+
+    /// Moves the paused clock to `secs` after the start. Nothing runs
+    /// concurrently with the dispatcher, so it has handled everything due
+    /// before then.
+    async fn until(&self, secs: u64) {
+        tokio::time::sleep_until(self.start.checked_add(Duration::from_secs(secs)).unwrap()).await;
+    }
+
+    /// What was sent: the second after the start it was sent at, its
+    /// status, and the monitors in it.
+    fn sent(&self) -> Vec<(u64, AlertState, Vec<String>)> {
+        let sent = self.recorder.sent.lock().unwrap();
+        sent.iter()
+            .map(|(at, n)| {
+                let monitors = n.alerts.iter().map(|a| a.labels()["monitor"].clone()).collect();
+                (at.duration_since(self.start).as_secs(), n.status(), monitors)
+            })
+            .collect()
+    }
+
+    async fn stop(self) -> Arc<Memory> {
+        self.cancel.cancel();
+        self.task.await.unwrap();
+        self.store
+    }
+}
+
+use AlertState::{Firing, Resolved};
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|&n| n.to_owned()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn fires_once_and_resolves_once() {
+    let h = Harness::start(route("group_wait = \"10s\""), Arc::default(), origin());
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(9).await;
+    assert_eq!(h.sent(), []);
+    h.until(11).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    // A second down, as after a pending blip, fires nothing new.
+    h.go(&api, Health::Pending { attempt: 1 }, Health::Down).await;
+    h.until(3600).await;
+    assert_eq!(h.sent().len(), 1);
+
+    h.up(&api).await;
+    // The group flushes every 5 minutes from its first flush at 10s.
+    h.until(3611).await;
+    assert_eq!(h.sent()[1], (3610, Resolved, names(&["api"])));
+    h.up(&api).await;
+    h.until(6 * 3600).await;
+    assert_eq!(h.sent().len(), 2);
+    let store = h.stop().await;
+    let alerts = store.alerts.lock().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].1.ended_at(), Some(later(origin(), Duration::from_secs(3600))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeats_on_schedule_while_firing() {
+    let h = Harness::start(
+        route("group_wait = \"1s\"\ngroup_interval = \"10s\"\nrepeat = \"1m\""),
+        Arc::default(),
+        origin(),
+    );
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(200).await;
+    // Flushes at 1, 11, 21, ...; a repeat is due once a minute has passed.
+    let at: Vec<u64> = h.sent().iter().map(|s| s.0).collect();
+    assert_eq!(at, [1, 61, 121, 181]);
+    h.up(&api).await;
+    h.until(400).await;
+    let last = h.sent().pop().unwrap();
+    assert_eq!(last, (201, Resolved, names(&["api"])));
+    assert_eq!(h.sent().len(), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn grouped_alerts_batch() {
+    let h = Harness::start(
+        route("group_by = [\"team\"]\ngroup_wait = \"30s\"\ngroup_interval = \"1m\""),
+        Arc::default(),
+        origin(),
+    );
+    let (api, db, web, other) = (
+        monitor("api", "core"),
+        monitor("db", "core"),
+        monitor("web", "core"),
+        monitor("x", "ops"),
+    );
+    h.down(&api).await;
+    h.until(5).await;
+    h.down(&db).await;
+    h.down(&other).await;
+    h.until(40).await;
+    // One per team: core's waited from api's start, ops' from its own.
+    assert_eq!(h.sent(), [(30, Firing, names(&["api", "db"])), (35, Firing, names(&["x"]))]);
+    h.down(&web).await;
+    h.up(&db).await;
+    h.until(100).await;
+    assert_eq!(h.sent()[2], (90, Firing, names(&["api", "db", "web"])));
+    let sent = h.recorder.sent.lock().unwrap()[2].1.clone();
+    let states: Vec<AlertState> = sent.alerts.iter().map(Alert::state).collect();
+    assert_eq!(states, [Firing, Resolved, Firing]);
+    h.until(300).await;
+    // db's resolution was sent, so it left the group.
+    assert_eq!(h.sent().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_does_not_notify_again() {
+    let tree = route("group_wait = \"10s\"\ngroup_interval = \"1m\"\nrepeat = \"1h\"");
+    let api = monitor("api", "core");
+    let h = Harness::start(tree.clone(), Arc::default(), origin());
+    h.down(&api).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    let restarted_at = h.clock.now();
+    let store = h.stop().await;
+
+    // Back 30 minutes later: the alert is still open and already notified.
+    let h = Harness::start(tree, store, later(restarted_at, Duration::from_mins(30)));
+    h.until(25 * 60).await;
+    assert_eq!(h.sent(), []);
+    // The repeat is due an hour after the first send (10s in, 30m20s
+    // before this start); the restored group flushes every minute from 0.
+    h.until(30 * 60 + 1).await;
+    assert_eq!(h.sent(), [(30 * 60, Firing, names(&["api"]))]);
+    // The restored alert resolves on the monitor's next transition.
+    h.up(&api).await;
+    h.until(31 * 60 + 1).await;
+    assert_eq!(h.sent()[1], (31 * 60, Resolved, names(&["api"])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resolution_pending_at_a_restart_is_sent_once() {
+    let tree = route("group_wait = \"10s\"\ngroup_interval = \"1m\"");
+    let api = monitor("api", "core");
+    let h = Harness::start(tree.clone(), Arc::default(), origin());
+    h.down(&api).await;
+    h.until(20).await;
+    h.up(&api).await;
+    h.until(30).await;
+    assert_eq!(h.sent().len(), 1);
+    let store = h.stop().await;
+
+    let h = Harness::start(tree.clone(), store, later(origin(), Duration::from_mins(5)));
+    h.until(1).await;
+    assert_eq!(h.sent(), [(0, Resolved, names(&["api"]))]);
+    let store = h.stop().await;
+
+    let h = Harness::start(tree, store, later(origin(), Duration::from_mins(10)));
+    h.until(3600).await;
+    assert_eq!(h.sent(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn resolve_ends_the_open_alert_of_a_paused_monitor() {
+    let h = Harness::start(
+        route("group_wait = \"10s\"\ngroup_interval = \"1m\""),
+        Arc::default(),
+        origin(),
+    );
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(20).await;
+    // Paused: no transition, so the caller resolves.
+    h.handle.resolve(&api.id, h.clock.now()).await.unwrap();
+    h.handle.resolve(&monitor("db", "core").id, h.clock.now()).await.unwrap();
+    h.until(80).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"])), (70, Resolved, names(&["api"]))]);
+    // Back from paused, it starts from up: going down fires a new alert.
+    h.down(&api).await;
+    h.until(200).await;
+    assert_eq!(h.sent().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_send_is_logged_and_retried() {
+    let h = Harness::start(
+        route("group_wait = \"10s\"\ngroup_interval = \"1m\""),
+        Arc::default(),
+        origin(),
+    );
+    h.recorder.failing.store(true, Ordering::SeqCst);
+    h.down(&monitor("api", "core")).await;
+    h.until(20).await;
+    h.recorder.failing.store(false, Ordering::SeqCst);
+    h.until(200).await;
+    assert_eq!(h.sent(), [(70, Firing, names(&["api"]))]);
+    let store = h.stop().await;
+    let errors: Vec<Option<String>> =
+        store.sends.lock().unwrap().iter().map(|s| s.error.clone()).collect();
+    assert_eq!(errors, [Some("connection refused".to_owned()), None]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_alert_no_route_matches_is_stored_but_not_sent() {
+    let h = Harness::start(route("match = { team = \"ops\" }"), Arc::default(), origin());
+    h.down(&monitor("api", "core")).await;
+    h.until(3600).await;
+    assert_eq!(h.sent(), []);
+    assert_eq!(h.stop().await.alerts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_store_keeps_what_the_dispatcher_restores() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let api = monitor("api", "core");
+    store.insert_monitor(&api).await.unwrap();
+    let mut alert = Alert::firing(&api, origin());
+    AlertStore::save_alert(&store, &api.id, &alert).await.unwrap();
+    assert_eq!(AlertStore::open_alerts(&store).await.unwrap(), [(api.id.clone(), alert.clone())]);
+    alert.resolve(later(origin(), Duration::from_secs(60)));
+    AlertStore::save_alert(&store, &api.id, &alert).await.unwrap();
+    assert_eq!(AlertStore::open_alerts(&store).await.unwrap(), []);
+    let latest = AlertStore::latest_alerts(&store, &[alert.fingerprint()]).await.unwrap();
+    assert_eq!(latest, [(api.id.clone(), alert.clone())]);
+
+    let send = SendLog {
+        receiver: "pager".into(),
+        group_key: GroupKey::from_stored(r#"1:{monitor="api"}"#.into()),
+        at: origin(),
+        firing: BTreeSet::from([alert.fingerprint()]),
+        resolved: BTreeSet::new(),
+        error: None,
+    };
+    AlertStore::record_send(&store, &send).await.unwrap();
+    assert_eq!(AlertStore::last_sends(&store).await.unwrap(), [send]);
+}

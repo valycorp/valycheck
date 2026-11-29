@@ -1,9 +1,10 @@
 ---
 id: TASK-0037
 title: 'notify: minijinja templates with defaults per receiver'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 12:24'
 labels:
   - phase-3
   - notify
@@ -25,6 +26,13 @@ minijinja environment with default subject/body per receiver kind; user override
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Default templates snapshot-tested
-- [ ] #2 Broken user template fails config validation
+- [x] #1 Default templates snapshot-tested
+- [x] #2 Broken user template fails config validation
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Done in crates/notify/src/template.rs. Template validation runs in Template's TryFrom<String> (deserialization of [[receiver]]), so FileConfig::parse/load rejects a broken template. Deviation: the webhook kind's default body is Alertmanager's webhook JSON serialized from the Context (not a jinja template); `body` replaces it. Only email has a subject. generatorURL is externalURL until monitor pages have stable URLs.
+<!-- SECTION:NOTES:END -->

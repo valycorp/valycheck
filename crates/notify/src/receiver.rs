@@ -2,6 +2,8 @@
 
 use serde::Deserialize;
 
+use crate::Template;
+
 /// A `[[receiver]]` table: a name routes refer to, and the receiver.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "ReceiverDef")]
@@ -23,21 +25,30 @@ pub enum Receiver {
     Alertmanager(AlertmanagerReceiver),
 }
 
-/// Mail to fixed recipients. The SMTP server and the templates are
-/// configured elsewhere.
+/// Mail to fixed recipients. The SMTP server is configured elsewhere.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailReceiver {
     /// The recipients; at least one, each an address with an `@`.
     pub to: Vec<String>,
+    /// The subject template; [`DEFAULT_EMAIL_SUBJECT`] when unset.
+    ///
+    /// [`DEFAULT_EMAIL_SUBJECT`]: crate::DEFAULT_EMAIL_SUBJECT
+    pub subject: Option<Template>,
+    /// The body template; [`DEFAULT_EMAIL_BODY`] when unset.
+    ///
+    /// [`DEFAULT_EMAIL_BODY`]: crate::DEFAULT_EMAIL_BODY
+    pub body: Option<Template>,
 }
 
 /// An Alertmanager-compatible webhook.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebhookReceiver {
-    /// Where the JSON body is posted.
+    /// Where the body is posted.
     pub url: HttpUrl,
+    /// The body template; Alertmanager's webhook JSON when unset.
+    pub body: Option<Template>,
 }
 
 /// An external Alertmanager.
