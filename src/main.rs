@@ -1,47 +1,43 @@
 //! valycheck: a self-hosted uptime monitor.
 #![forbid(unsafe_code)]
 
+mod admin;
+mod app;
 mod config;
 mod control;
+mod jobs;
 mod scheduler;
 
-use std::{error::Error, path::PathBuf, process::ExitCode};
+use std::{error::Error, process::ExitCode};
 
 use clap::Parser;
-use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use valycheck_store::Store;
 
-use crate::{
-    config::{FileConfig, Settings},
-    scheduler::{Checks, Handle, Scheduler},
-};
-
-/// The database file, inside the data directory.
-const DB_FILE: &str = "valycheck.db";
+use crate::config::{AdminCommand, Command, Settings};
 
 fn main() -> ExitCode {
     let settings = Settings::parse();
+    if let Some(Command::Admin { action }) = &settings.command {
+        return admin_command(&settings, action);
+    }
     let file = match settings.load_file() {
         Ok(file) => file,
-        Err(err) => {
-            eprintln!("valycheck: {err}");
-            return ExitCode::FAILURE;
-        }
+        Err(err) => return fail(&err),
     };
     if settings.check_config {
         print!("{}", settings.summary(&file));
         return ExitCode::SUCCESS;
     }
-    match EnvFilter::try_new(&settings.log) {
-        Ok(filter) => tracing_subscriber::fmt().with_env_filter(filter).init(),
-        Err(err) => {
-            eprintln!("valycheck: invalid log filter {:?}: {err}", settings.log);
-            return ExitCode::FAILURE;
-        }
+    if let Err(err) = EnvFilter::try_new(&settings.log)
+        .map(|filter| tracing_subscriber::fmt().with_env_filter(filter).init())
+    {
+        return fail(&format!("invalid log filter {:?}: {err}", settings.log));
     }
-    match serve(settings, file) {
+    // The one TLS provider for every rustls user (HTTP checks, receivers);
+    // an error only means one is installed already.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    match app::run(settings, file) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!("{err}");
@@ -50,58 +46,36 @@ fn main() -> ExitCode {
     }
 }
 
-/// Opens the store, syncs the file monitors into it and runs the scheduler
-/// until SIGINT or SIGTERM; SIGHUP reloads the config file.
-#[tokio::main]
-async fn serve(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
-    std::fs::create_dir_all(&settings.data_dir)?;
-    let store = Store::open(&settings.data_dir.join(DB_FILE)).await?;
-    scheduler::sync_at_startup(&store, &file).await?;
-
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let hangup = signal(SignalKind::hangup())?;
-
-    let shutdown = CancellationToken::new();
-    let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
-    let supervisor = tokio::spawn(scheduler.run());
-    tokio::spawn(scheduler::log_transitions(handle.subscribe()));
-    let reloader = Reloader { path: settings.config, current: file, store: store.clone(), handle };
-    let reloader = tokio::spawn(reloader.run(hangup, shutdown.clone()));
-    tracing::info!("valycheck started");
-
-    tokio::select! {
-        _ = interrupt.recv() => tracing::info!("SIGINT: shutting down"),
-        _ = terminate.recv() => tracing::info!("SIGTERM: shutting down"),
-    }
-    shutdown.cancel();
-    supervisor.await?;
-    reloader.await?;
-    store.close().await;
-    Ok(())
+/// Prints `err` the way every startup failure is printed.
+fn fail(err: &dyn std::fmt::Display) -> ExitCode {
+    eprintln!("valycheck: {err}");
+    ExitCode::FAILURE
 }
 
-/// What a SIGHUP reloads: the config file into the running config.
-struct Reloader {
-    path: Option<PathBuf>,
-    current: FileConfig,
-    store: Store,
-    handle: Handle,
-}
-
-impl Reloader {
-    /// Reloads on every `hangup` until `shutdown`.
-    async fn run(mut self, mut hangup: Signal, shutdown: CancellationToken) {
-        loop {
-            tokio::select! {
-                () = shutdown.cancelled() => return,
-                _ = hangup.recv() => {}
-            }
-            if let Some(path) = &self.path {
-                scheduler::reload(&mut self.current, path, &self.store, &self.handle).await;
-            } else {
-                tracing::warn!("SIGHUP: no config file to reload");
-            }
+/// Runs `valycheck admin <action>` against the store in the data directory.
+fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
+    let AdminCommand::SetPassword { username } = action;
+    let result = admin::read_password()
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|password| set_password(settings, username.as_deref(), password));
+    match result {
+        Ok(username) => {
+            println!("password set for admin `{username}`; every login session has ended");
+            ExitCode::SUCCESS
         }
+        Err(err) => fail(&err),
     }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn set_password(
+    settings: &Settings,
+    username: Option<&str>,
+    password: String,
+) -> Result<String, Box<dyn Error>> {
+    std::fs::create_dir_all(&settings.data_dir)?;
+    let store = Store::open(&settings.data_dir.join(app::DB_FILE)).await?;
+    let result = admin::set_password(&store, username, password).await;
+    store.close().await;
+    result
 }

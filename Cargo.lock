@@ -3252,7 +3252,9 @@ name = "valycheck"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "hickory-resolver",
  "jiff",
+ "rustls",
  "serde",
  "tempfile",
  "tokio",

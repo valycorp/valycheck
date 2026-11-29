@@ -1,0 +1,174 @@
+//! One test per check kind: a monitor per scenario (up, down, flapping,
+//! slow, retries) against that kind's fixture, all in one running binary.
+
+use crate::{
+    fixtures::{self, ADDRESS, SLOW},
+    harness::{Sandbox, Valycheck, eventually, get, monitor, reason},
+};
+
+const UP: &[&str] = &["Up", "Up", "Up"];
+const DOWN: &[&str] = &["Down", "Down"];
+const TO_DOWN: &[(&str, &str)] = &[("Up", "Down")];
+const FLAPPING: &[&str] = &["Up", "Down", "Up", "Down"];
+const FLAPS: &[(&str, &str)] = &[("Up", "Down"), ("Down", "Up"), ("Up", "Down")];
+/// Two retries, then down.
+const RETRIES: &[&str] = &["Pending", "Pending", "Down", "Down"];
+const RETRIED: &[(&str, &str)] = &[("Up", "Pending"), ("Pending", "Down")];
+
+fn http(url: &str, assert: &str) -> String {
+    format!("{{ http = {{ url = \"{url}\", timeout = \"5s\", assert = [{assert}] }} }}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_monitors() {
+    let server = fixtures::http_server().await;
+    let at = |path: &str| format!("http://{server}{path}");
+    let config = [
+        monitor("http-up", 0, &http(&at("/up"), "")),
+        monitor("http-down", 0, &http(&at("/down"), "")),
+        monitor("http-flapping", 0, &http(&at("/flap"), "")),
+        monitor("http-slow", 0, &http(&at("/slow"), "{ response_time = { max = \"100ms\" } }")),
+        monitor("http-retries", 2, &http(&at("/down"), "")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    let up = app.expect(&store, "http-up", UP, &[]).await;
+    assert!(up[0].outcome.latency.is_some(), "{up:?}");
+    let down = app.expect(&store, "http-down", DOWN, TO_DOWN).await;
+    assert!(reason(&down[0]).contains("500"), "{down:?}");
+    app.expect(&store, "http-flapping", FLAPPING, FLAPS).await;
+    let slow = app.expect(&store, "http-slow", DOWN, TO_DOWN).await;
+    assert!(reason(&slow[0]).contains("over the 100ms limit"), "{slow:?}");
+    app.expect(&store, "http-retries", RETRIES, RETRIED).await;
+    app.stop().await;
+}
+
+fn tcp(port: u16) -> String {
+    format!("{{ tcp = {{ host = \"127.0.0.1\", port = {port} }} }}")
+}
+
+/// A TCP connect cannot be made slow short of the check's 10-second
+/// timeout, so TCP has no slow scenario.
+#[tokio::test(flavor = "multi_thread")]
+async fn tcp_monitors() {
+    let open = fixtures::open_port().await;
+    let flapping = fixtures::open_port().await;
+    let closed = fixtures::closed_port().await;
+    let config = [
+        monitor("tcp-up", 0, &tcp(open.local_addr().unwrap().port())),
+        monitor("tcp-down", 0, &tcp(closed)),
+        monitor("tcp-flapping", 0, &tcp(flapping.local_addr().unwrap().port())),
+        monitor("tcp-retries", 2, &tcp(closed)),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+    let flapper = fixtures::flap_with_beats(store.clone(), "tcp-flapping", flapping);
+
+    app.expect(&store, "tcp-up", UP, &[]).await;
+    app.expect(&store, "tcp-down", DOWN, TO_DOWN).await;
+    app.expect(&store, "tcp-flapping", FLAPPING, FLAPS).await;
+    app.expect(&store, "tcp-retries", RETRIES, RETRIED).await;
+    flapper.abort();
+    app.stop().await;
+}
+
+fn dns(server: std::net::SocketAddr, name: &str) -> String {
+    format!(
+        "{{ dns = {{ name = \"{name}\", resolver = \"{server}\", expected = [\"{ADDRESS}\"] }} }}"
+    )
+}
+
+/// A slow DNS answer within the check's timeout is up, and its latency
+/// shows the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_monitors() {
+    let server = fixtures::dns_server().await;
+    let config = [
+        monitor("dns-up", 0, &dns(server, "up.test.")),
+        monitor("dns-down", 0, &dns(server, "down.test.")),
+        monitor("dns-flapping", 0, &dns(server, "flap.test.")),
+        monitor("dns-slow", 0, &dns(server, "slow.test.")),
+        monitor("dns-retries", 2, &dns(server, "down.test.")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    app.expect(&store, "dns-up", UP, &[]).await;
+    let down = app.expect(&store, "dns-down", DOWN, TO_DOWN).await;
+    assert!(reason(&down[0]).contains("down.test"), "{down:?}");
+    app.expect(&store, "dns-flapping", FLAPPING, FLAPS).await;
+    let slow = app.expect(&store, "dns-slow", UP, &[]).await;
+    assert!(slow.iter().all(|beat| beat.outcome.latency >= Some(SLOW)), "{slow:?}");
+    app.expect(&store, "dns-retries", RETRIES, RETRIED).await;
+    app.stop().await;
+}
+
+/// Pings the loopback address. Where the environment permits no ICMP socket
+/// the test is skipped at run time, saying so, as the ping check's own test
+/// is. Ping has no fixture to make it fail, flap or slow down on cue.
+#[tokio::test(flavor = "multi_thread")]
+async fn ping_monitor() {
+    let config = monitor("ping-up", 0, "{ ping = { host = \"127.0.0.1\" } }");
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+    let first = eventually("a ping beat", async || {
+        crate::harness::beats(&store, "ping-up").await.into_iter().next()
+    })
+    .await;
+    if reason(&first).starts_with("not permitted") {
+        eprintln!("skipped: this environment permits no ICMP socket: {}", reason(&first));
+    } else {
+        app.expect(&store, "ping-up", UP, &[]).await;
+    }
+    app.stop().await;
+}
+
+fn push(token: &str, grace: Option<&str>) -> String {
+    let grace = grace.map_or_else(String::new, |grace| format!(", grace = \"{grace}\""));
+    format!("{{ push = {{ token = \"{token}\"{grace} }} }}")
+}
+
+const UP_TOKEN: &str = "up-0123456789abcdef";
+const DOWN_TOKEN: &str = "down-0123456789abcdef";
+const FLAP_TOKEN: &str = "flap-0123456789abcdef";
+
+/// Push monitors through the real push endpoint. A push that does not come
+/// in time is the push kind's slow case: the window (interval plus grace)
+/// passes and the monitor is down.
+#[tokio::test(flavor = "multi_thread")]
+async fn push_monitors() {
+    let config = [
+        monitor("push-up", 0, &push(UP_TOKEN, None)),
+        monitor("push-down", 0, &push(DOWN_TOKEN, None)),
+        monitor("push-flapping", 0, &push(FLAP_TOKEN, Some("1s"))),
+        monitor("push-late", 0, &push("late-0123456789abcdef", Some("500ms"))),
+        monitor("push-retries", 2, &push("retries-0123456789abcdef", None)),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+    let pushers = [
+        fixtures::pusher(app.addr, UP_TOKEN, |_| ""),
+        fixtures::pusher(app.addr, DOWN_TOKEN, |_| "?status=down&msg=disk%20full"),
+        fixtures::pusher(app.addr, FLAP_TOKEN, |n| {
+            if n.is_multiple_of(2) { "" } else { "?status=down" }
+        }),
+    ];
+    assert_eq!(get(app.addr, "/push/no-such-token", &[]).await.status, 404);
+
+    app.expect(&store, "push-up", UP, &[]).await;
+    let down = app.expect(&store, "push-down", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&down[0]), "disk full");
+    app.expect(&store, "push-flapping", FLAPPING, FLAPS).await;
+    let late = app.expect(&store, "push-late", DOWN, TO_DOWN).await;
+    assert!(reason(&late[0]).starts_with("no push within"), "{late:?}");
+    app.expect(&store, "push-retries", RETRIES, RETRIED).await;
+    for pusher in pushers {
+        pusher.abort();
+    }
+    app.stop().await;
+}
