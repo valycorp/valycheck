@@ -151,15 +151,39 @@ mod tests {
         let handle = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut received = Vec::new();
+            let mut start = 0;
             for reply in replies {
-                let mut buf = [0_u8; 512];
-                let n = stream.read(&mut buf).await.unwrap();
-                received.extend_from_slice(&buf[..n]);
+                // TCP keeps no command boundaries: read until one whole
+                // command has arrived before answering it.
+                while frame_len(&received[start..]).is_none() {
+                    let mut buf = [0_u8; 512];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "the client closed mid-command");
+                    received.extend_from_slice(&buf[..n]);
+                }
+                start = start.checked_add(frame_len(&received[start..]).unwrap()).unwrap();
                 stream.write_all(reply.as_bytes()).await.unwrap();
             }
             String::from_utf8(received).unwrap()
         });
         (addr, handle)
+    }
+
+    /// The length of the RESP array of bulk strings at the start of `buf`,
+    /// or `None` while it is incomplete.
+    fn frame_len(buf: &[u8]) -> Option<usize> {
+        /// The number after a `*` or `$` header, and the bytes after its line.
+        fn header(buf: &[u8]) -> Option<(usize, &[u8])> {
+            let end = buf.windows(2).position(|w| w == b"\r\n")?;
+            let n = std::str::from_utf8(buf.get(1..end)?).ok()?.parse().ok()?;
+            Some((n, buf.get(end.checked_add(2)?..)?))
+        }
+        let (count, mut rest) = header(buf)?;
+        for _ in 0..count {
+            let (len, data) = header(rest)?;
+            rest = data.get(len.checked_add(2)?..)?;
+        }
+        buf.len().checked_sub(rest.len())
     }
 
     #[tokio::test]
