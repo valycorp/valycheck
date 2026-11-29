@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, io, path::PathBuf};
 
 use valycheck_core::MonitorId;
 
@@ -28,6 +28,13 @@ pub enum Error {
     NameTaken(String),
     /// A monitor passed as file-sourced is not.
     NotFromFile(MonitorId),
+    /// A backup could not be written to `path`.
+    Backup {
+        /// The backup file asked for.
+        path: PathBuf,
+        /// Why: it exists already, or a file operation failed.
+        source: io::Error,
+    },
 }
 
 impl Error {
@@ -51,6 +58,9 @@ impl fmt::Display for Error {
                 write!(f, "monitor name `{name}` is already used by a monitor created in the UI")
             }
             Self::NotFromFile(id) => write!(f, "monitor `{id}` is not declared in the config file"),
+            Self::Backup { path, source } => {
+                write!(f, "cannot back up to {}: {source}", path.display())
+            }
         }
     }
 }
@@ -60,6 +70,7 @@ impl std::error::Error for Error {
         match self {
             Self::Db(e) => Some(e),
             Self::Migrate(e) => Some(e),
+            Self::Backup { source, .. } => Some(source),
             Self::Corrupt { .. }
             | Self::Encode { .. }
             | Self::NameTaken(_)

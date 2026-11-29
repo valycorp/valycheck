@@ -36,12 +36,36 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
 | `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open) |
+| `VALYCHECK_BACKUP_INTERVAL` | Back up into `<data dir>/backups` this often, such as `1d` (default: off) |
+| `VALYCHECK_BACKUP_KEEP` | How many scheduled backups to keep (default `7`) |
 
 `examples/valycheck.toml` shows every check kind, receivers and routes;
 `valycheck --check-config --config examples/valycheck.toml` validates a file and
 prints the effective settings. The admin account is created on the `/setup` page at
 first start, or with `valycheck admin set-password --username <name>`, which reads the
 password from standard input and also resets a lost one (ending every session).
+
+## Backups
+
+All of valycheck's state is one SQLite file, `<data dir>/valycheck.db`. Back it up
+while valycheck runs (the copy is consistent, made with SQLite's `VACUUM INTO`):
+
+```sh
+valycheck backup /backups/valycheck-$(date -u +%Y%m%d).db   # refuses an existing file
+```
+
+With `VALYCHECK_BACKUP_INTERVAL` set, valycheck also backs up on its own into
+`<data dir>/backups` as `valycheck-<UTC time>.db` and keeps only the newest
+`VALYCHECK_BACKUP_KEEP`. Copy them off the machine: a backup on the same disk does
+not survive the disk.
+
+To restore, stop valycheck, replace the database with the backup and delete the old
+write-ahead log beside it, then start valycheck again:
+
+```sh
+cp /backups/valycheck-20261129.db data/valycheck.db
+rm -f data/valycheck.db-wal data/valycheck.db-shm
+```
 
 ## Ping checks
 

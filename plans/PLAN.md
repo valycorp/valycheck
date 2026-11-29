@@ -338,6 +338,13 @@ own random token.
   type (`views::status::Entry`) that has no field for ids, labels, check targets or latency. The overall state ranks
   down (all: major outage, some: partial) over pending (degraded) over maintenance; paused and unchecked monitors do
   not count. The page has its own layout without the dashboard navigation or scripts and refreshes every 60 s.
+- 2026-11-29: backups landed. `Store::backup(dest)` runs `VACUUM INTO` on a `<dest>.partial` file beside `dest` and
+  renames it into place, refusing an existing `dest` (`Error::Backup`); writers keep going while it runs.
+  `valycheck backup <path>` copies the database in the data dir (and fails, creating nothing, when there is none).
+  Scheduled backups are off by default: `VALYCHECK_BACKUP_INTERVAL` (at least `1m`, so names never collide; the
+  first one runs one interval after start) writes `<data_dir>/backups/valycheck-<YYYYMMDDTHHMMSSZ>.db`, then deletes
+  all but the newest `VALYCHECK_BACKUP_KEEP` (default 7) such files and any stale `.partial` one; other files in the
+  directory are left alone. Restore is manual: stop the server, replace `valycheck.db`, drop its `-wal`/`-shm`.
 
 ## Handoff: next session
 

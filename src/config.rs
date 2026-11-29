@@ -23,6 +23,8 @@ use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, RouteDef};
 use valycheck_web::StatusPage;
 
+use crate::backup::BackupSettings;
+
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
@@ -59,6 +61,9 @@ pub struct Settings {
     /// without one.
     #[arg(long, env = "VALYCHECK_METRICS_TOKEN", hide_env_values = true)]
     pub metrics_token: Option<Secret>,
+    /// Scheduled backups.
+    #[command(flatten)]
+    pub backup: BackupSettings,
     /// Validate the configuration, print it and exit.
     #[arg(long)]
     pub check_config: bool,
@@ -75,6 +80,12 @@ pub enum Command {
         /// What to do.
         #[command(subcommand)]
         action: AdminCommand,
+    },
+    /// Write a consistent copy of the database to `path`, which must not
+    /// exist yet; safe while valycheck runs.
+    Backup {
+        /// The backup file to create.
+        path: PathBuf,
     },
 }
 
@@ -148,6 +159,11 @@ impl Settings {
                 "metrics_token",
                 self.metrics_token.as_ref().map_or_else(none, |_| "(set)".to_owned()),
             ),
+            (
+                "backup_interval",
+                self.backup.backup_interval.as_ref().map_or_else(none, ToString::to_string),
+            ),
+            ("backup_keep", self.backup.backup_keep.to_string()),
             ("monitors", names.join(", ")),
             ("receivers", receivers.join(", ")),
             ("routes", file.alerting.routes().routes().len().to_string()),
