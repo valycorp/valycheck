@@ -345,3 +345,32 @@ main {
     color: var(--muted);
     font-size: 0.85rem;
 }
+
+/* Alerts and receivers. */
+
+.alerts h2,
+.receiver h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1rem;
+}
+
+.receiver {
+    margin-bottom: 1.5rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.receiver h3 {
+    margin: 1rem 0 0.5rem;
+    font-size: 0.9rem;
+    color: var(--muted);
+}
+
+.receiver .meta,
+.receivers .hint {
+    color: var(--muted);
+}
+
+.receiver form {
+    margin-bottom: 0.75rem;
+}

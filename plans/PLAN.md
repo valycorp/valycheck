@@ -338,6 +338,15 @@ own random token.
   type (`views::status::Entry`) that has no field for ids, labels, check targets or latency. The overall state ranks
   down (all: major outage, some: partial) over pending (degraded) over maintenance; paused and unchecked monitors do
   not count. The page has its own layout without the dashboard navigation or scripts and refreshes every 60 s.
+- 2026-11-29: alerts and receivers pages landed (`/alerts`, `/receivers`). The dispatcher publishes nothing, so the
+  web follows a `broadcast::Sender<valycheck_web::AlertChanged>` (`AppState::with_alert_events`) that the binary sends to
+  after each stored alert change (e.g. from an `AlertStore` wrapper around `Store`); on each change, and after a lag, the
+  page's three sections (firing, the latest 20 resolved, the latest 100 episodes) are re-read from the store and sent
+  as SSE events `firing`, `resolved`, `history`. Receivers are listed read-only from `with_receivers`; a webhook or
+  Alertmanager URL shows only its scheme and host, since its path, query or userinfo may hold a token. "Send test" goes
+  through the web's `TestSender` trait (`with_test_sender`), and each test is logged in the notification log under the
+  group key `test` with nothing firing, so it shows in the receiver's send history (latest 10) and never counts as a
+  group's last send. Test sends are not counted in `valycheck_notifications_total`.
 
 ## Handoff: next session
 

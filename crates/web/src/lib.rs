@@ -5,6 +5,7 @@
 //! a few public ones needs the admin's session.
 #![forbid(unsafe_code)]
 
+mod alerts;
 mod assets;
 mod auth;
 mod control;
@@ -17,6 +18,7 @@ mod sse;
 mod status;
 pub mod views;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,8 +32,10 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 use valycheck_core::Event;
+use valycheck_notify::Receiver;
 use valycheck_store::Store;
 
+pub use crate::alerts::{AlertChanged, TEST_GROUP_KEY, TestFuture, TestSender};
 pub use crate::auth::{AuthConfig, check_credentials, hash_password};
 pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::metrics::Metrics;
@@ -63,6 +67,14 @@ pub struct AppState {
     status_pages: Arc<[StatusPage]>,
     /// The bearer token the metrics endpoints require; open without one.
     metrics_token: Option<Arc<str>>,
+    /// Sent after each change to the stored alerts, which the alerts page
+    /// follows.
+    alerts: broadcast::Sender<AlertChanged>,
+    /// The receivers from `valycheck.toml`, as the receivers page shows them.
+    receivers: Arc<[alerts::ReceiverInfo]>,
+    /// Sends the receivers page's test notifications; without one the
+    /// button says tests are not available.
+    test_sender: Option<Arc<dyn TestSender>>,
 }
 
 impl AppState {
@@ -81,6 +93,9 @@ impl AppState {
             base_url: None,
             status_pages: Arc::new([]),
             metrics_token: None,
+            alerts: broadcast::channel(1).0,
+            receivers: Arc::new([]),
+            test_sender: None,
         }
     }
 
@@ -139,6 +154,29 @@ impl AppState {
         self.metrics_token = Some(token.into());
         self
     }
+
+    /// The alerts page follows `alerts`, sent to after each change to the
+    /// stored alerts. Until this is set it gets a broadcast nobody sends to.
+    #[must_use]
+    pub fn with_alert_events(mut self, alerts: broadcast::Sender<AlertChanged>) -> Self {
+        self.alerts = alerts;
+        self
+    }
+
+    /// Lists `receivers` (from `valycheck.toml`) on the receivers page,
+    /// read-only; without this there are none.
+    #[must_use]
+    pub fn with_receivers(mut self, receivers: &BTreeMap<String, Receiver>) -> Self {
+        self.receivers = alerts::ReceiverInfo::all(receivers).into();
+        self
+    }
+
+    /// Sends the receivers page's test notifications through `sender`.
+    #[must_use]
+    pub fn with_test_sender(mut self, sender: Arc<dyn TestSender>) -> Self {
+        self.test_sender = Some(sender);
+        self
+    }
 }
 
 /// Builds the application router: every route, behind the CSRF check and the
@@ -159,6 +197,7 @@ pub fn router(state: AppState) -> Router {
         .merge(manage::routes())
         .merge(status::routes())
         .merge(detail::routes())
+        .merge(alerts::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))
