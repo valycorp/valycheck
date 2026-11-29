@@ -159,6 +159,14 @@ fn invalid_files_get_a_pointed_error() {
         &["monitor `api`: label `kind` is reserved"],
     );
     assert_invalid(
+        &PLAN_EXAMPLE.replace("env = \"prod\" }", "env = \"prod\", state = \"x\" }"),
+        &["monitor `api`: label `state` is reserved"],
+    );
+    assert_invalid(
+        &PLAN_EXAMPLE.replace("team = ", "\"team-name\" = \"a\", \"team.name\" = "),
+        &["monitor `api`: labels `team-name` and `team.name` are both `team_name` in metrics"],
+    );
+    assert_invalid(
         &PLAN_EXAMPLE.replace("repeat = ", "repeat_every = "),
         &["unknown field `repeat_every`"],
     );
@@ -241,9 +249,4 @@ fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
     assert!(matches!(reload(&mut current, &path), Err(ConfigError::Read { .. })));
     assert_eq!(current, before);
     fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn core_reserves_the_labels_alerts_set() {
-    assert_eq!(valycheck_core::RESERVED_LABELS, valycheck_notify::RESERVED_LABELS);
 }

@@ -4,12 +4,14 @@
 //! straight from `valycheck.toml` and reject unknown fields. The runtime types
 //! ([`Health`], [`Outcome`], [`Beat`]) describe what a check found; [`step()`]
 //! moves a monitor's health on each outcome, [`first_failure`] evaluates HTTP
-//! assertions and [`Rollup`] aggregates beats for charts.
+//! assertions and [`Rollup`] aggregates beats for charts. The scheduler
+//! broadcasts an [`Event`] for each state, beat and transition.
 #![forbid(unsafe_code)]
 
 mod assert;
 mod assertion;
 mod check;
+mod event;
 mod health;
 mod interval;
 mod monitor;
@@ -22,9 +24,12 @@ pub use assertion::{Assertion, Cmp, StatusRange};
 pub use check::{
     Check, DnsCheck, HttpCheck, Method, PingCheck, PushCheck, RecordType, TcpCheck, TlsPolicy,
 };
+pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};
 pub use interval::Interval;
-pub use monitor::{Labels, MIN_INTERVAL, Monitor, MonitorId, RESERVED_LABELS, Source};
+pub use monitor::{
+    Labels, MIN_INTERVAL, Monitor, MonitorId, RESERVED_LABELS, Source, check_labels, label_name,
+};
 pub use parse::ParseError;
 pub use rollup::{LatencyHistogram, Rollup};
 pub use step::{Transition, step};

@@ -103,7 +103,7 @@ async fn body(response: Response) -> String {
 #[tokio::test]
 async fn unauthenticated_requests_go_to_the_login_page() {
     let app = App::with_admin(AuthConfig::default()).await;
-    for uri in ["/", "/monitors/1", "/metricsx"] {
+    for uri in ["/", "/monitors/1", "/monitors/events", "/metricsx"] {
         let response = app.get(uri, None).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
         assert_eq!(location(&response), "/login", "{uri}");
@@ -124,8 +124,8 @@ async fn public_paths_need_no_login() {
         ("/login", StatusCode::OK),
         // Not routed yet: the fallback answers, not the guard.
         ("/push/token", StatusCode::NOT_FOUND),
-        ("/metrics", StatusCode::NOT_FOUND),
-        ("/metrics/monitors", StatusCode::NOT_FOUND),
+        ("/metrics", StatusCode::OK),
+        ("/metrics/monitors", StatusCode::OK),
         // The admin exists, so the setup page is gone.
         ("/setup", StatusCode::NOT_FOUND),
     ] {
@@ -146,8 +146,8 @@ async fn login_ok_sets_a_strict_secure_cookie_that_lets_requests_through() {
     }
 
     let cookie = session_cookie(response.headers());
-    // Past the guard: the fallback's 404, not a redirect.
-    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::NOT_FOUND);
+    // Past the guard: the monitor list, not a redirect.
+    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::OK);
     let again = app.get("/login", Some(&cookie)).await;
     assert_eq!(again.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&again), "/");
@@ -216,7 +216,7 @@ async fn mutating_request_without_htmx_or_same_origin_is_rejected() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin:?}");
     }
     // The session survived every refused logout.
-    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::OK);
 
     let login = Request::post("/login")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -248,7 +248,7 @@ async fn setup_creates_the_admin_once_and_logs_it_in() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/");
     let cookie = session_cookie(response.headers());
-    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::OK);
 
     let admin = app.store.admin().await.unwrap().unwrap();
     assert_eq!(admin.username, USERNAME);
