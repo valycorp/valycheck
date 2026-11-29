@@ -3,7 +3,7 @@
 use std::{
     fmt::Write as _,
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write as _},
     net::SocketAddr,
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
@@ -315,4 +315,34 @@ pub async fn request(
 /// `GET path`.
 pub async fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Response {
     request(addr, "GET", path, headers, "").await
+}
+
+/// The admin password the tests log in with.
+pub const PASSWORD: &str = "correct horse battery";
+
+/// Runs `valycheck admin set-password` with `password` on standard input.
+pub fn set_password(sandbox: &Sandbox, args: &[&str], password: &str) -> (bool, String) {
+    let mut child = sandbox
+        .command()
+        .args(["admin", "set-password"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{password}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).unwrap())
+}
+
+/// Logs in with `password`: the status and the session cookie, if any.
+pub async fn login(app: &Valycheck, password: &str) -> (u16, Option<String>) {
+    let origin = format!("http://{}", app.addr);
+    let headers =
+        [("Origin", origin.as_str()), ("Content-Type", "application/x-www-form-urlencoded")];
+    let form = format!("username=admin&password={}", password.replace(' ', "+"));
+    let response = request(app.addr, "POST", "/login", &headers, &form).await;
+    (response.status, response.header("set-cookie").map(str::to_owned))
 }

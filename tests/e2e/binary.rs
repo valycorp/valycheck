@@ -1,13 +1,13 @@
 //! The binary as a whole: the example config, the web server's wiring, the
 //! admin subcommand, the status pages and signals.
 
-use std::{io::Write as _, path::PathBuf, process::Stdio};
+use std::path::PathBuf;
 
 use valycheck_core::{Health, MonitorId};
 
 use crate::{
     fixtures,
-    harness::{Sandbox, Valycheck, beats, eventually, get, monitor, request},
+    harness::{PASSWORD, Sandbox, Valycheck, beats, eventually, get, login, monitor, set_password},
 };
 
 /// The example `valycheck.toml` committed at `examples/`.
@@ -93,35 +93,6 @@ async fn a_configured_status_page_is_public() {
     assert!(!response.body.contains("internal-db"), "{}", response.body);
     assert_eq!(get(app.addr, "/status/missing", &[]).await.status, 404);
     app.stop().await;
-}
-
-const PASSWORD: &str = "correct horse battery";
-
-/// Runs `valycheck admin set-password` with `password` on standard input.
-fn set_password(sandbox: &Sandbox, args: &[&str], password: &str) -> (bool, String) {
-    let mut child = sandbox
-        .command()
-        .args(["admin", "set-password"])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{password}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    let text = [output.stdout, output.stderr].concat();
-    (output.status.success(), String::from_utf8(text).unwrap())
-}
-
-/// Logs in with `password`: the status and the session cookie, if any.
-async fn login(app: &Valycheck, password: &str) -> (u16, Option<String>) {
-    let origin = format!("http://{}", app.addr);
-    let headers =
-        [("Origin", origin.as_str()), ("Content-Type", "application/x-www-form-urlencoded")];
-    let form = format!("username=admin&password={}", password.replace(' ', "+"));
-    let response = request(app.addr, "POST", "/login", &headers, &form).await;
-    (response.status, response.header("set-cookie").map(str::to_owned))
 }
 
 #[tokio::test(flavor = "multi_thread")]

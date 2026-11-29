@@ -17,7 +17,17 @@ use std::time::Duration;
 use jiff::Timestamp;
 use valycheck_core::Labels;
 
-use crate::{Alert, AlertState, Fingerprint, Route, RouteTree};
+use crate::{Alert, AlertState, Annotations, Fingerprint, Route, RouteTree};
+
+/// The group key of a test notification ([`Notification::test`]).
+///
+/// It is sent and logged under it. A real group key is `<route path>:{...}`, so it never
+/// reads `test`, and a log row with nothing firing never counts as a
+/// group's last send.
+pub const TEST_GROUP_KEY: &str = "test";
+
+/// The `alertname` of a test notification's one alert.
+pub const TEST_ALERTNAME: &str = "TestNotification";
 
 /// Which group an alert is in: the route's path and the alert's values of
 /// the route's `group_by` labels, such as `1:{alertname="MonitorDown"}`.
@@ -74,6 +84,23 @@ pub struct Notification {
 }
 
 impl Notification {
+    /// A test notification for `receiver`, as the receivers page's "send
+    /// test" button sends it: one firing alert named [`TEST_ALERTNAME`],
+    /// started `at`, alone in the group [`TEST_GROUP_KEY`]. It belongs to
+    /// no monitor, so it is never stored as an alert.
+    #[must_use]
+    pub fn test(receiver: impl Into<String>, at: Timestamp) -> Self {
+        let labels = Labels::from([("alertname".to_owned(), TEST_ALERTNAME.to_owned())]);
+        let summary = "A test notification from valycheck: this receiver works.".to_owned();
+        let annotations = Annotations::from([("summary".to_owned(), summary)]);
+        Self {
+            receiver: receiver.into(),
+            group_key: GroupKey(TEST_GROUP_KEY.to_owned()),
+            group_labels: labels.clone(),
+            alerts: vec![Alert::restore(labels, annotations, at, None)],
+        }
+    }
+
     /// Firing while any alert fires, resolved once all have.
     #[must_use]
     pub fn status(&self) -> AlertState {
@@ -286,6 +313,17 @@ mod tests {
             resolved: fps(resolved),
             error: None,
         }
+    }
+
+    #[test]
+    fn a_test_notification_fires_one_alert_in_the_test_group() {
+        let test = Notification::test("hook", at(0));
+        assert_eq!((test.receiver.as_str(), test.group_key.as_str()), ("hook", TEST_GROUP_KEY));
+        assert_eq!(test.status(), AlertState::Firing);
+        let [alert] = test.alerts.as_slice() else { panic!("{test:?}") };
+        assert_eq!(alert.labels().get("alertname").map(String::as_str), Some(TEST_ALERTNAME));
+        assert!(alert.annotations().contains_key("summary"), "{alert:?}");
+        assert_eq!(alert.started_at(), at(0));
     }
 
     #[test]

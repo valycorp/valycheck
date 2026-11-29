@@ -1,20 +1,24 @@
 //! Alerting end to end: a monitor going down and coming back notifies a
-//! webhook and an email receiver once each way, and a SIGHUP reroutes alerts
-//! without a restart.
+//! webhook and an email receiver once each way, a SIGHUP reroutes alerts
+//! without a restart, and the alerts page follows alerts live while the
+//! receivers page's test send reaches the receiver.
 
 use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
+    time::timeout,
 };
+use valycheck_notify::{TEST_ALERTNAME, TEST_GROUP_KEY};
 
 use crate::{
     fixtures,
-    harness::{Sandbox, Valycheck, eventually, get},
+    harness::{PASSWORD, Sandbox, Valycheck, eventually, get, login, request, set_password},
 };
 
 /// What a fixture received, shared with the test.
@@ -237,4 +241,75 @@ async fn sighup_reroutes_alerts_without_a_restart() {
     assert_eq!((resolved[2].path.as_str(), resolved[2].status()), ("/second", "resolved"));
     app.stop().await;
     assert_eq!(posts.lock().unwrap().len(), 3, "{:?}", posts.lock().unwrap());
+}
+
+/// Opens `GET path` on `addr` as an event stream with `cookie`, and
+/// returns it once it has answered 200, with what it sent after its head.
+async fn subscribe(addr: SocketAddr, path: &str, cookie: &str) -> (TcpStream, String) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nAccept: text/event-stream\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let seen = read_until(&mut stream, String::new(), "\r\n\r\n").await;
+    let (head, body) = seen.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    (stream, body.to_owned())
+}
+
+/// Reads `stream`, after `seen`, until it has sent `needle`; everything
+/// read so far.
+async fn read_until(stream: &mut TcpStream, mut seen: String, needle: &str) -> String {
+    let read = async {
+        let mut buf = [0; 4096];
+        while !seen.contains(needle) {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert_ne!(n, 0, "the stream ended before {needle:?}: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        seen
+    };
+    timeout(Duration::from_secs(60), read).await.unwrap_or_else(|_| panic!("no {needle:?}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_alerts_page_follows_alerts_and_a_test_send_reaches_the_receiver() {
+    let (hooks, posts) = webhook_server().await;
+    let up = fixtures::open_port().await;
+    let port = up.local_addr().unwrap().port();
+    let config =
+        format!("{}{}{}", tcp_monitor(port), webhook("hook", hooks, "/hook"), route("hook", false));
+    let sandbox = Sandbox::new(&config);
+    let (ok, out) = set_password(&sandbox, &["--username", "admin"], PASSWORD);
+    assert!(ok, "{out}");
+    let mut app = Valycheck::start(sandbox, &[("VALYCHECK_SECURE_COOKIE", "false")]).await;
+    let (_, cookie) = login(&app, PASSWORD).await;
+    let cookie = cookie.expect("a session cookie");
+    let session = cookie.split(';').next().unwrap();
+
+    // The page is open when the monitor goes down: the alert reaches it.
+    let (mut live, seen) = subscribe(app.addr, "/alerts/events", session).await;
+    drop(up);
+    read_until(&mut live, seen, "Firing (1)").await;
+    received("the firing post", &posts, 1).await;
+
+    let origin = format!("http://{}", app.addr);
+    let headers = [
+        ("Origin", origin.as_str()),
+        ("Cookie", session),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+    ];
+    let response = request(app.addr, "POST", "/receivers/test", &headers, "receiver=hook").await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let posts = received("the test post", &posts, 2).await;
+    assert_eq!(posts[1].path, "/hook", "{posts:?}");
+    let alertname = format!(r#""alertname":"{TEST_ALERTNAME}""#);
+    assert!(posts[1].body.contains(&alertname), "{posts:?}");
+    // Logged once, by the web.
+    let store = app.store().await;
+    let sends = store.sends_to("hook", 10).await.unwrap();
+    let tests = sends.iter().filter(|send| send.group_key == TEST_GROUP_KEY).count();
+    assert_eq!(tests, 1, "{sends:?}");
+    store.close().await;
+    app.stop().await;
 }

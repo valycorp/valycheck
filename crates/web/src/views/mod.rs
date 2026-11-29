@@ -1,5 +1,6 @@
 //! Server-rendered HTML views, as maud functions over typed values.
 
+pub(crate) mod alerts;
 pub mod auth;
 pub mod charts;
 pub mod layout;

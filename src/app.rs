@@ -58,6 +58,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     let scheduler = scheduler.with_metrics(metrics.clone());
     let control = Control::new(handle.clone(), alerts.handle());
     let state = web_state(&settings, &file, store.clone(), control, metrics.clone());
+    let state = alerts.wire_web(state);
 
     tokio::spawn(scheduler::log_transitions(handle.subscribe()));
     let events = handle.subscribe();
@@ -96,7 +97,8 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
 /// The web server's state: the scheduler's events, push inboxes and, through
 /// `control`, commands (a delete also resolving the monitor's alert), the
 /// metrics it records into, the settings that shape the web, and the status
-/// pages from the config file.
+/// pages from the config file. Alerting adds its part through
+/// [`Alerts::wire_web`].
 fn web_state(
     settings: &Settings,
     file: &FileConfig,

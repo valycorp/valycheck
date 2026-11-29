@@ -183,6 +183,63 @@ impl Store {
         .map(decode_send)
         .collect()
     }
+    /// The latest `limit` alert episodes, firing or resolved, the latest
+    /// started first: the alert history.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored alert no longer decodes.
+    pub async fn alert_history(&self, limit: u32) -> Result<Vec<StoredAlert>> {
+        sqlx::query(
+            "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts \
+             ORDER BY started_at DESC, id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(decode_alert)
+        .collect()
+    }
+
+    /// The latest `limit` resolved alert episodes, the latest resolved
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored alert no longer decodes.
+    pub async fn resolved_alerts(&self, limit: u32) -> Result<Vec<StoredAlert>> {
+        sqlx::query(
+            "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts \
+             WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(decode_alert)
+        .collect()
+    }
+
+    /// The latest `limit` send attempts to `receiver`, successful or not,
+    /// the latest first: its send history.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored row no longer decodes.
+    pub async fn sends_to(&self, receiver: &str, limit: u32) -> Result<Vec<SendRecord>> {
+        sqlx::query(
+            "SELECT receiver, group_key, at, firing, resolved, error FROM notifications \
+             WHERE receiver = ? ORDER BY id DESC LIMIT ?",
+        )
+        .bind(receiver)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(decode_send)
+        .collect()
+    }
 }
 
 #[cfg(test)]
@@ -271,5 +328,34 @@ mod tests {
         store.record_send(&send("b", 20, &[3], None)).await.unwrap();
         store.record_send(&send("b", 30, &[], None)).await.unwrap();
         assert_eq!(store.last_sends().await.unwrap(), [sent]);
+    }
+    #[tokio::test]
+    async fn history_lists_episodes_newest_first_and_resolved_by_end() {
+        let (store, _dir) = with_monitor().await;
+        let old = StoredAlert { ended_at: Some(at(100)), ..alert(1, 0) };
+        let later = StoredAlert { ended_at: Some(at(50)), ..alert(2, 10) };
+        let open = alert(3, 200);
+        for a in [&old, &later, &open] {
+            store.save_alert(a).await.unwrap();
+        }
+        assert_eq!(
+            store.alert_history(10).await.unwrap(),
+            [open.clone(), later.clone(), old.clone()]
+        );
+        assert_eq!(store.alert_history(1).await.unwrap(), [open]);
+        assert_eq!(store.resolved_alerts(10).await.unwrap(), [old, later]);
+    }
+
+    #[tokio::test]
+    async fn sends_to_is_one_receivers_log_newest_first() {
+        let (store, _dir) = fresh().await;
+        let first = send("a", 0, &[1], None);
+        let failed = send("a", 10, &[1], Some("timeout"));
+        store.record_send(&first).await.unwrap();
+        store.record_send(&failed).await.unwrap();
+        store.record_send(&SendRecord { receiver: "mail".into(), ..first.clone() }).await.unwrap();
+        assert_eq!(store.sends_to("pager", 10).await.unwrap(), [failed.clone(), first]);
+        assert_eq!(store.sends_to("pager", 1).await.unwrap(), [failed]);
+        assert_eq!(store.sends_to("nobody", 10).await.unwrap(), []);
     }
 }

@@ -19,8 +19,8 @@ use std::convert::Infallible;
 
 use axum::extract::{Query, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use futures_util::Stream;
 use futures_util::stream;
+use futures_util::{Stream, StreamExt as _};
 use jiff::Timestamp;
 use serde::Deserialize;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -58,7 +58,8 @@ pub(crate) async fn events(
         view,
         pending: VecDeque::new(),
     };
-    Sse::new(stream::unfold(feed, Feed::next)).keep_alive(KeepAlive::default())
+    let feed = stream::unfold(feed, Feed::next).take_until(state.shutdown.cancelled_owned());
+    Sse::new(feed).keep_alive(KeepAlive::default())
 }
 
 /// One subscriber's position in the event broadcast.
