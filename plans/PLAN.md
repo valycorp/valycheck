@@ -208,6 +208,11 @@ own random token.
   excludes beats in maintenance or paused; latency stats cover up beats only; p95 comes from a fixed 2^(1/4)-step
   histogram per bucket (1 ms to ~65.5 s), merged by adding counts, which within that range overstates p95 by at most
   19%; latencies under 1 ms report 1 ms and those beyond ~65.5 s report ~65.5 s.
+- 2026-11-28: the store uses runtime-checked `sqlx::query` throughout, not the `query!` macros, so builds and CI
+  need no `DATABASE_URL` and no committed `.sqlx` data; repository tests against a migrated temp database
+  check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
+  JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
+  `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
 
 ## Handoff: next session
 
