@@ -4,6 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:03'
 labels:
   - phase-1
   - integration
@@ -35,3 +36,9 @@ main.rs wiring: config → store → scheduler → web, rollup job, SIGHUP reloa
 - [ ] #2 `valycheck --config example.toml` runs and serves /metrics/monitors
 - [ ] #3 Committed example `valycheck.toml`
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0021: schedule Store::roll_up(Timestamp::now()) then Store::prune(now, VALYCHECK_RETENTION) on an interval (e.g. every minute); both are idempotent and safe to run concurrently (BEGIN IMMEDIATE).
+<!-- SECTION:NOTES:END -->

@@ -13,7 +13,7 @@ use crate::{
 const UPSERT_STATE: &str = "INSERT INTO monitor_state (monitor_id, health, attempt) VALUES (?, ?, ?) \
      ON CONFLICT (monitor_id) DO UPDATE SET health = excluded.health, attempt = excluded.attempt";
 
-fn decode(row: &SqliteRow) -> Result<Beat> {
+pub(crate) fn decode(row: &SqliteRow) -> Result<Beat> {
     let message: Option<String> = row.try_get("message")?;
     let latency: Option<i64> = row.try_get("latency_us")?;
     let cert: Option<i64> = row.try_get("cert_expires_at")?;
