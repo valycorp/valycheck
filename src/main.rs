@@ -55,8 +55,7 @@ fn main() -> ExitCode {
 async fn serve(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&settings.data_dir)?;
     let store = Store::open(&settings.data_dir.join(DB_FILE)).await?;
-    let stored = store.monitors().await?;
-    scheduler::sync_file_monitors(&store, config::diff(&stored, &file.monitors)).await;
+    scheduler::sync_at_startup(&store, &file).await?;
 
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;

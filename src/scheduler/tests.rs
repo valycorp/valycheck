@@ -391,7 +391,9 @@ async fn reload_syncs_the_store_and_sends_commands() {
             if c.name == "c" && a.as_str() == "a" && b.as_str() == "b"),
         "{next:?}"
     );
-    assert_eq!(stored_names(&store).await, ["a", "c"]);
+    // b left the file: paused and kept, not deleted.
+    assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
+    assert_eq!(store.state(&MonitorId::new("b")).await.unwrap(), Some(Health::Paused));
     let a = store.monitor(&MonitorId::new("a")).await.unwrap().unwrap();
     assert_eq!(a.interval.as_duration(), Duration::from_secs(10));
 
@@ -399,5 +401,63 @@ async fn reload_syncs_the_store_and_sends_commands() {
     reload(&mut current, &path, &store, &handle).await;
     assert_eq!(queued(&mut scheduler), []);
     assert_eq!(current.monitors.len(), 2);
-    assert_eq!(stored_names(&store).await, ["a", "c"]);
+    assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
+}
+
+fn beat_for(id: &MonitorId) -> Beat {
+    Beat { monitor: id.clone(), at: Timestamp::now(), outcome: up(), health: Health::Up }
+}
+
+#[tokio::test]
+async fn a_monitor_leaving_the_file_is_paused_with_its_history_and_revived_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    let (mut scheduler, handle) = Scheduler::new(store.clone(), Checks, CancellationToken::new());
+    let mut current = FileConfig::default();
+    let b = MonitorId::new("b");
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    queued(&mut scheduler);
+    store.append_beat(&beat_for(&b)).await.unwrap();
+    store.append_beat(&beat_for(&b)).await.unwrap();
+
+    std::fs::write(&path, FILE_V2).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    assert!(queued(&mut scheduler).contains(&Command::Remove(b.clone())));
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Paused));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 2);
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    let back = queued(&mut scheduler);
+    assert!(back.iter().any(|c| matches!(c, Command::Add(m) if m.id == b)), "{back:?}");
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 2);
+    assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn startup_pauses_monitors_gone_from_the_file_and_revives_returning_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    let b = MonitorId::new("b");
+
+    std::fs::write(&path, FILE_V1).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    store.append_beat(&beat_for(&b)).await.unwrap();
+
+    std::fs::write(&path, FILE_V2).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Paused));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
+
+    // b comes back unchanged, so only its pause marks it as gone.
+    std::fs::write(&path, FILE_V1).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
+    assert_eq!(store.state(&MonitorId::new("c")).await.unwrap(), Some(Health::Paused));
 }

@@ -26,7 +26,7 @@ use tokio::{
     time::{Instant, Interval as Ticks, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
-use valycheck_core::{Beat, Check, Health, Monitor, MonitorId, Outcome, Transition, step};
+use valycheck_core::{Beat, Check, Health, Monitor, MonitorId, Outcome, Source, Transition, step};
 use valycheck_store::Store;
 
 use crate::config::{self, Diff, FileConfig};
@@ -368,16 +368,47 @@ fn jitter(period: Duration, seed: u64) -> Duration {
     period.checked_div(STEPS).unwrap_or_default().saturating_mul(step)
 }
 
+/// Makes the store's file monitors match `file` before the scheduler starts.
+///
+/// A file monitor paused because it left the config counts as absent, so one
+/// that is back in `file` is revived like a newly added one.
+///
+/// # Errors
+///
+/// When the stored monitors or their health cannot be read.
+pub async fn sync_at_startup(store: &Store, file: &FileConfig) -> valycheck_store::Result<()> {
+    let mut active = Vec::new();
+    for monitor in store.monitors().await? {
+        if monitor.source == Source::File && store.state(&monitor.id).await? == Some(Health::Paused)
+        {
+            continue;
+        }
+        active.push(monitor);
+    }
+    // Nothing runs yet: the scheduler starts from the store afterwards.
+    sync_file_monitors(store, config::diff(&active, &file.monitors)).await;
+    Ok(())
+}
+
 /// Makes the store's file monitors match `diff` and returns the commands
 /// that bring a running scheduler in line. A monitor that cannot be stored is
 /// logged and skipped.
+///
+/// A removed monitor keeps its row, beats and rollups and is marked
+/// [`Health::Paused`]; when its name comes back it is upserted under the
+/// same id and set back to [`Health::Up`], its history intact.
 pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
     let mut commands = Vec::new();
     for monitor in diff.added {
-        match store.upsert_file_monitor(&monitor).await {
-            Ok(()) => commands.push(Command::Add(monitor)),
-            Err(e) => tracing::error!(monitor = %monitor.id, "cannot add file monitor: {e}"),
+        if let Err(e) = store.upsert_file_monitor(&monitor).await {
+            tracing::error!(monitor = %monitor.id, "cannot add file monitor: {e}");
+            continue;
         }
+        if let Err(e) = revive(store, &monitor.id).await {
+            tracing::error!(monitor = %monitor.id, "cannot resume file monitor: {e}");
+            continue;
+        }
+        commands.push(Command::Add(monitor));
     }
     for monitor in diff.changed {
         match store.upsert_file_monitor(&monitor).await {
@@ -386,12 +417,21 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
         }
     }
     for id in diff.removed {
-        match store.delete_monitor(&id).await {
-            Ok(_) => commands.push(Command::Remove(id)),
-            Err(e) => tracing::error!(monitor = %id, "cannot remove file monitor: {e}"),
+        match store.set_state(&id, Health::Paused).await {
+            Ok(()) => commands.push(Command::Remove(id)),
+            Err(e) => tracing::error!(monitor = %id, "cannot pause file monitor: {e}"),
         }
     }
     commands
+}
+
+/// Sets a monitor paused by leaving the config back to Up; a monitor in any
+/// other health keeps it.
+async fn revive(store: &Store, id: &MonitorId) -> valycheck_store::Result<()> {
+    if store.state(id).await? == Some(Health::Paused) {
+        store.set_state(id, Health::Up).await?;
+    }
+    Ok(())
 }
 
 /// Reloads `valycheck.toml` from `path` into `current` and applies what
