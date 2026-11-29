@@ -19,8 +19,8 @@ use std::{
 use clap::Parser;
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
-use valycheck_core::{Monitor, MonitorId, Source};
-use valycheck_notify::{Alerting, NamedReceiver, RESERVED_LABELS, RouteDef};
+use valycheck_core::{Monitor, MonitorId, Source, check_labels};
+use valycheck_notify::{Alerting, NamedReceiver, RouteDef};
 
 /// The shortest interval a monitor may run at.
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -171,12 +171,8 @@ impl FileConfig {
                     monitor.name, monitor.interval
                 ));
             }
-            if let Some(label) = RESERVED_LABELS.iter().find(|l| monitor.labels.contains_key(**l)) {
-                return Err(format!(
-                    "monitor `{}`: label `{label}` is reserved; alerts set it themselves",
-                    monitor.name
-                ));
-            }
+            check_labels(&monitor.labels)
+                .map_err(|why| format!("monitor `{}`: {why}", monitor.name))?;
         }
         Ok(())
     }

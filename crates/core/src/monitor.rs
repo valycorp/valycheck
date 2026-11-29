@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt};
+use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 use serde::Deserialize;
 
@@ -6,6 +6,63 @@ use crate::{Check, Interval};
 
 /// A monitor's labels, which routes match to pick receivers.
 pub type Labels = BTreeMap<String, String>;
+
+/// The label names valycheck sets itself on alerts and metrics, which a
+/// monitor's own labels may not use: `alertname`, `monitor` and `kind` on
+/// alerts, `monitor`, `kind` and `state` on `/metrics/monitors`.
+pub const RESERVED_LABELS: [&str; 4] = ["alertname", "kind", "monitor", "state"];
+
+/// `name` as a Prometheus label name: every character but ASCII letters,
+/// digits and `_` becomes `_`, and a leading digit (or an empty name) gets a
+/// `_` in front.
+#[must_use]
+pub fn label_name(name: &str) -> Cow<'_, str> {
+    let valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let starts_well = name.chars().next().is_some_and(|c| !c.is_ascii_digit());
+    if starts_well && name.chars().all(valid) {
+        return Cow::Borrowed(name);
+    }
+    let mut out = String::with_capacity(name.len().saturating_add(1));
+    if !starts_well {
+        out.push('_');
+    }
+    out.extend(name.chars().map(|c| if valid(c) { c } else { '_' }));
+    Cow::Owned(out)
+}
+
+/// Checks a monitor's labels against the names valycheck owns.
+///
+/// Each name, as [`label_name`] turns it into a Prometheus label, must not
+/// be empty, be one of [`RESERVED_LABELS`], start with `__` (Prometheus'
+/// own) or equal another label's.
+///
+/// # Errors
+///
+/// The first label that breaks a rule, described for people.
+pub fn check_labels(labels: &Labels) -> Result<(), String> {
+    let mut seen: BTreeMap<Cow<'_, str>, &str> = BTreeMap::new();
+    for name in labels.keys() {
+        if name.is_empty() {
+            return Err("a label name must not be empty".to_owned());
+        }
+        let metric = label_name(name);
+        let shown = if metric == name.as_str() {
+            format!("label `{name}`")
+        } else {
+            format!("label `{name}` (`{metric}` in metrics)")
+        };
+        if RESERVED_LABELS.contains(&metric.as_ref()) {
+            return Err(format!("{shown} is reserved; alerts and metrics set it themselves"));
+        }
+        if metric.starts_with("__") {
+            return Err(format!("{shown} is reserved: names starting with `__` are Prometheus'"));
+        }
+        if let Some(other) = seen.insert(metric.clone(), name) {
+            return Err(format!("labels `{other}` and `{name}` are both `{metric}` in metrics"));
+        }
+    }
+    Ok(())
+}
 
 /// A stable identifier for a monitor.
 ///
@@ -278,6 +335,43 @@ check = { push = { token = "s3cret", grace = "5m" } }
             "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", assert = [{ response_time = { max = \"1s\", min = \"0s\" } }] } }",
             &["unexpected keys in table: min", "available keys: max"],
         );
+    }
+
+    #[test]
+    fn label_names_are_sanitized_to_the_prometheus_charset() {
+        for (raw, metric) in [
+            ("env", "env"),
+            ("_x9", "_x9"),
+            ("team-name", "team_name"),
+            ("app.kubernetes.io/name", "app_kubernetes_io_name"),
+            ("9lives", "_9lives"),
+            ("zoné", "zon_"),
+            ("", "_"),
+        ] {
+            assert_eq!(label_name(raw), metric, "{raw:?}");
+        }
+        assert!(matches!(label_name("env"), Cow::Borrowed(_)));
+    }
+
+    fn labels(names: &[&str]) -> Labels {
+        names.iter().map(|n| ((*n).to_owned(), "v".to_owned())).collect()
+    }
+
+    #[test]
+    fn labels_may_not_take_reserved_or_clashing_names() {
+        assert_eq!(check_labels(&labels(&["env", "team-name", "9lives"])), Ok(()));
+        for (names, error) in [
+            (&["kind"][..], "label `kind` is reserved"),
+            (&["state"], "label `state` is reserved"),
+            (&["alertname"], "label `alertname` is reserved"),
+            (&["__name__"], "label `__name__` is reserved: names starting with `__`"),
+            (&["_.x"], "label `_.x` (`__x` in metrics) is reserved"),
+            (&["a-b", "a.b"], "labels `a-b` and `a.b` are both `a_b` in metrics"),
+            (&[""], "a label name must not be empty"),
+        ] {
+            let err = check_labels(&labels(names)).unwrap_err();
+            assert!(err.starts_with(error), "{names:?}: {err}");
+        }
     }
 
     #[test]

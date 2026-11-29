@@ -1,0 +1,81 @@
+---
+source: crates/web/src/metrics/tests.rs
+expression: body
+---
+# HELP valycheck_check_duration_seconds How long each check took to run, by check kind.
+# TYPE valycheck_check_duration_seconds histogram
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.005"} 0
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.01"} 0
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.02"} 0
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.04"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.08"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.16"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.32"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="0.64"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="1.28"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="2.56"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="5.12"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="10.24"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="20.48"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="40.96"} 1
+valycheck_check_duration_seconds_bucket{kind="tcp",le="+Inf"} 1
+valycheck_check_duration_seconds_sum{kind="tcp"} 0.03
+valycheck_check_duration_seconds_count{kind="tcp"} 1
+# HELP valycheck_scheduler_lag_seconds How late checks started after their scheduled tick.
+# TYPE valycheck_scheduler_lag_seconds histogram
+valycheck_scheduler_lag_seconds_bucket{le="0.001"} 0
+valycheck_scheduler_lag_seconds_bucket{le="0.002"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.004"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.008"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.016"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.032"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.064"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.128"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.256"} 1
+valycheck_scheduler_lag_seconds_bucket{le="0.512"} 1
+valycheck_scheduler_lag_seconds_bucket{le="1.024"} 1
+valycheck_scheduler_lag_seconds_bucket{le="2.048"} 1
+valycheck_scheduler_lag_seconds_bucket{le="+Inf"} 1
+valycheck_scheduler_lag_seconds_sum 0.002
+valycheck_scheduler_lag_seconds_count 1
+# HELP valycheck_store_query_duration_seconds How long store queries took, by query.
+# TYPE valycheck_store_query_duration_seconds histogram
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.0005"} 0
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.001"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.002"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.004"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.008"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.016"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.032"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.064"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.128"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.256"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="0.512"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="1.024"} 1
+valycheck_store_query_duration_seconds_bucket{query="append_beat",le="+Inf"} 1
+valycheck_store_query_duration_seconds_sum{query="append_beat"} 0.0007
+valycheck_store_query_duration_seconds_count{query="append_beat"} 1
+# HELP valycheck_http_requests_total HTTP requests served, by method, route and status.
+# TYPE valycheck_http_requests_total counter
+valycheck_http_requests_total{method="GET",route="/healthz",status="200"} 1
+# HELP valycheck_http_request_duration_seconds How long HTTP requests took until their response started, by method and route.
+# TYPE valycheck_http_request_duration_seconds histogram
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.001"} 0
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.002"} 0
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.004"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.008"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.016"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.032"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.064"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.128"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.256"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="0.512"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="1.024"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="2.048"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="4.096"} 1
+valycheck_http_request_duration_seconds_bucket{method="GET",route="/healthz",le="+Inf"} 1
+valycheck_http_request_duration_seconds_sum{method="GET",route="/healthz"} 0.003
+valycheck_http_request_duration_seconds_count{method="GET",route="/healthz"} 1
+# HELP valycheck_notifications_total Notifications sent, by receiver and result (success or failure).
+# TYPE valycheck_notifications_total counter
+valycheck_notifications_total{receiver="oncall-mail",result="failure"} 1

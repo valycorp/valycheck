@@ -4,6 +4,7 @@ title: 'Wire scheduler transitions into the notify dispatcher'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 12:19'
 labels:
   - phase-3
   - integration
@@ -31,3 +32,9 @@ Binary subscribes the dispatcher to scheduler transitions; config reload updates
 - [ ] #1 E2E: fixture monitor goes down → one webhook + one email; recovers → one resolved each
 - [ ] #2 Reloading routes takes effect without restart
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0026 (feat/metrics): the counter is valycheck_notifications_total{receiver, result}; call Metrics::record_notification(receiver_name, sent_ok) with the same Metrics the web server serves.
+<!-- SECTION:NOTES:END -->

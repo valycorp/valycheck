@@ -8,6 +8,7 @@
 mod assets;
 mod auth;
 mod list;
+mod metrics;
 mod push;
 mod sse;
 pub mod views;
@@ -28,6 +29,7 @@ use valycheck_core::Event;
 use valycheck_store::Store;
 
 pub use crate::auth::AuthConfig;
+pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
 
 /// What every handler can reach.
@@ -41,6 +43,7 @@ pub struct AppState {
     store: Store,
     auth: AuthConfig,
     limiter: Arc<auth::Limiter>,
+    metrics: Metrics,
     push: Arc<dyn PushSink>,
     /// The scheduler's event broadcast, which the live views subscribe to.
     events: broadcast::Sender<Event>,
@@ -51,7 +54,22 @@ impl AppState {
     #[must_use]
     pub fn new(store: Store, auth: AuthConfig) -> Self {
         let (events, _) = broadcast::channel(1);
-        Self { store, auth, limiter: Arc::default(), push: Arc::new(push::NoPushes), events }
+        Self {
+            store,
+            auth,
+            limiter: Arc::default(),
+            metrics: Metrics::default(),
+            push: Arc::new(push::NoPushes),
+            events,
+        }
+    }
+
+    /// The same state recording into `metrics`, shared with the scheduler,
+    /// instead of metrics of its own.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Metrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// Sends push reports to `sink`; without one every push token is unknown.
@@ -77,10 +95,12 @@ impl AppState {
 /// `404` page (after login, so the guard gives nothing away).
 pub fn router(state: AppState) -> Router {
     let sessions = auth::session_layer(&state.store, state.auth);
+    let tracked = state.metrics.clone();
     Router::new()
         .route("/healthz", get(healthz))
         .route("/assets/{*path}", get(assets::serve))
         .merge(auth::routes())
+        .merge(metrics::routes())
         .merge(list::routes())
         .merge(push::routes())
         .fallback(views::not_found)
@@ -88,6 +108,7 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(auth::csrf))
         .layer(sessions)
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(tracked, metrics::track))
         .with_state(state)
 }
 
