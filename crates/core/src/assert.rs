@@ -85,11 +85,21 @@ impl Assertion {
             }
             Self::ResponseTime { max } if response.elapsed <= max.as_duration() => Ok(()),
             Self::ResponseTime { max } => Err(format!(
-                "response took {}ms, over the {max} limit",
-                response.elapsed.as_millis()
+                "response took {}, over the {max} limit",
+                elapsed(response.elapsed, max.as_duration())
             )),
             Self::CertExpiresAfter { days } => cert_expires_after(response, *days, now),
         }
+    }
+}
+
+/// `elapsed` in whole milliseconds, or exactly when those would not show that
+/// it is over `limit`.
+fn elapsed(elapsed: Duration, limit: Duration) -> String {
+    if elapsed.as_millis() > limit.as_millis() {
+        format!("{}ms", elapsed.as_millis())
+    } else {
+        format!("{elapsed:?}")
     }
 }
 
@@ -126,8 +136,18 @@ fn holds(op: Cmp, actual: &Value, expected: &Value) -> Option<bool> {
     }
 }
 
+/// Equality by [`ordering`] where it applies, so numbers nested in arrays and
+/// objects compare by value too.
 fn equal(a: &Value, b: &Value) -> bool {
-    ordering(a, b).map_or_else(|| a == b, Ordering::is_eq)
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| equal(a, b)))
+        }
+        _ => ordering(a, b).map_or_else(|| a == b, Ordering::is_eq),
+    }
 }
 
 /// Numbers order by value, strings lexicographically; nothing else orders.
@@ -288,6 +308,22 @@ mod tests {
     }
 
     #[test]
+    fn json_pointer_compares_nested_numbers_by_value() {
+        let body = response(r#"{"counts":[3,4],"limits":{"max":3}}"#);
+        let passing = [
+            pointer("/counts", Cmp::Eq, json!([3.0, 4])),
+            pointer("/counts", Cmp::Ne, json!([3])),
+            pointer("/counts", Cmp::Ne, json!([4, 3])),
+            pointer("/limits", Cmp::Eq, json!({"max": 3.0})),
+            pointer("/limits", Cmp::Ne, json!({"min": 3})),
+            pointer("/limits", Cmp::Ne, json!({"max": 3, "min": 1})),
+        ];
+        for assertion in passing {
+            assert_eq!(check(&assertion, &body), Ok(()), "{assertion:?}");
+        }
+    }
+
+    #[test]
     fn json_pointer_compares_large_integers_exactly() {
         let body = response(r#"{"id":9007199254740993,"neg":-9007199254740993}"#);
         let cases = [
@@ -335,6 +371,11 @@ mod tests {
         assert_eq!(
             check(&assertion, &slow),
             Err("response took 812ms, over the 500ms limit".to_owned())
+        );
+        let just_over = HttpResponse { elapsed: Duration::from_micros(500_001), ..response("") };
+        assert_eq!(
+            check(&assertion, &just_over),
+            Err("response took 500.001ms, over the 500ms limit".to_owned())
         );
     }
 
