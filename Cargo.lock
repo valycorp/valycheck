@@ -3358,6 +3358,7 @@ dependencies = [
  "tower-sessions",
  "tracing",
  "valycheck-core",
+ "valycheck-notify",
  "valycheck-store",
 ]
 

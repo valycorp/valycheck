@@ -48,7 +48,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     let metrics = Metrics::default();
     let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
     let scheduler = scheduler.with_metrics(metrics.clone());
-    let state = web_state(&settings, store.clone(), &handle, metrics.clone());
+    let state = web_state(&settings, &file, store.clone(), &handle, metrics.clone());
 
     tokio::spawn(scheduler::log_transitions(handle.subscribe()));
     let supervisor = tokio::spawn(scheduler.run());
@@ -78,14 +78,22 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
 }
 
 /// The web server's state: the scheduler's events, push inboxes and commands,
-/// the metrics it records into, and the settings that shape the web.
-fn web_state(settings: &Settings, store: Store, handle: &Handle, metrics: Metrics) -> AppState {
+/// the metrics it records into, the settings that shape the web, and the
+/// status pages from the config file.
+fn web_state(
+    settings: &Settings,
+    file: &FileConfig,
+    store: Store,
+    handle: &Handle,
+    metrics: Metrics,
+) -> AppState {
     let auth = AuthConfig { secure_cookie: settings.secure_cookie };
     let mut state = AppState::new(store, auth)
         .with_metrics(metrics)
         .with_events(handle.events())
         .with_push(handle.pushes())
-        .with_monitor_control(Arc::new(handle.clone()));
+        .with_monitor_control(Arc::new(handle.clone()))
+        .with_status_pages(file.status_pages.clone());
     if let Some(base_url) = &settings.base_url {
         state = state.with_base_url(base_url);
     }

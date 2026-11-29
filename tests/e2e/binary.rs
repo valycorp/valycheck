@@ -1,5 +1,5 @@
 //! The binary as a whole: the example config, the web server's wiring, the
-//! admin subcommand and signals.
+//! admin subcommand, the status pages and signals.
 
 use std::{io::Write as _, path::PathBuf, process::Stdio};
 
@@ -66,6 +66,32 @@ async fn the_metrics_token_guards_metrics_the_scheduler_feeds() {
     }
     let monitors = get(app.addr, "/metrics/monitors", &bearer).await;
     assert!(monitors.body.contains("valycheck_monitor_up{monitor=\"web\",kind=\"http\"} 1"));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configured_status_page_is_public() {
+    let open = fixtures::open_port().await;
+    let port = open.local_addr().unwrap().port();
+    let check = format!("{{ tcp = {{ host = \"127.0.0.1\", port = {port} }} }}");
+    let table = |name: &str, env: &str| {
+        format!(
+            "[[monitor]]\nname = \"{name}\"\ninterval = \"1s\"\nlabels = {{ env = \"{env}\" }}\ncheck = {check}\n\n"
+        )
+    };
+    let page = "[[status_page]]\nslug = \"public\"\ntitle = \"Example status\"\nmatchers = [\"env = prod\"]\n";
+    let config = format!("{}{}{page}", table("shop", "prod"), table("internal-db", "dev"));
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+    eventually("a beat of shop", async || beats(&store, "shop").await.pop()).await;
+
+    // No admin, no session: the page is served all the same.
+    let response = get(app.addr, "/status/public", &[]).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert!(response.body.contains("Example status"), "{}", response.body);
+    assert!(response.body.contains("shop"), "{}", response.body);
+    assert!(!response.body.contains("internal-db"), "{}", response.body);
+    assert_eq!(get(app.addr, "/status/missing", &[]).await.status, 404);
     app.stop().await;
 }
 

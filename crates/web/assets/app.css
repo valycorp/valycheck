@@ -304,3 +304,44 @@ main {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
+
+/* Public status pages. */
+
+.status-page .description {
+    color: var(--muted);
+}
+
+.overall {
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius);
+    color: #ffffff;
+    font-weight: 600;
+}
+
+.overall-up {
+    background: var(--up);
+}
+
+.overall-down {
+    background: var(--down);
+}
+
+.overall-pending {
+    background: var(--pending);
+}
+
+.overall-maintenance {
+    background: var(--accent);
+}
+
+.overall-none {
+    background: var(--muted);
+}
+
+.status-footer {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 1rem;
+    color: var(--muted);
+    font-size: 0.85rem;
+}
