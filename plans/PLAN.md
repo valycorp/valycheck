@@ -206,7 +206,8 @@ own random token.
   monitor recovering while pending notifies nobody. Maintenance and Paused ignore outcomes; the caller sets them, and
   a monitor leaving either starts again from Up. Rollup uptime counts check verdicts (a pending failure is down) and
   excludes beats in maintenance or paused; latency stats cover up beats only; p95 comes from a fixed 2^(1/4)-step
-  histogram per bucket (1 ms to ~65.5 s), merged by adding counts, which overstates p95 by at most 19%.
+  histogram per bucket (1 ms to ~65.5 s), merged by adding counts, which within that range overstates p95 by at most
+  19%; latencies under 1 ms report 1 ms and those beyond ~65.5 s report ~65.5 s.
 
 ## Handoff: next session
 

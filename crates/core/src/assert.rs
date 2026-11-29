@@ -133,10 +133,18 @@ fn equal(a: &Value, b: &Value) -> bool {
 /// Numbers order by value, strings lexicographically; nothing else orders.
 fn ordering(a: &Value, b: &Value) -> Option<Ordering> {
     match (a, b) {
-        (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        (Value::Number(a), Value::Number(b)) => match (integer(a), integer(b)) {
+            (Some(a), Some(b)) => Some(a.cmp(&b)),
+            _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        },
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
         _ => None,
     }
+}
+
+/// An integer JSON number, exactly; `as_f64` rounds beyond 2^53.
+fn integer(number: &serde_json::Number) -> Option<i128> {
+    number.as_i64().map(i128::from).or_else(|| number.as_u64().map(i128::from))
 }
 
 const fn symbol(op: Cmp) -> &'static str {
@@ -243,6 +251,20 @@ mod tests {
         ];
         for assertion in passing {
             assert_eq!(check(&assertion, &body), Ok(()), "{assertion:?}");
+        }
+    }
+
+    #[test]
+    fn json_pointer_compares_large_integers_exactly() {
+        let body = response(r#"{"id":9007199254740993,"neg":-9007199254740993}"#);
+        let cases = [
+            (pointer("/id", Cmp::Gt, json!(9_007_199_254_740_992_u64)), true),
+            (pointer("/id", Cmp::Eq, json!(9_007_199_254_740_992_u64)), false),
+            (pointer("/neg", Cmp::Lt, json!(-9_007_199_254_740_992_i64)), true),
+            (pointer("/neg", Cmp::Lt, json!(u64::MAX)), true),
+        ];
+        for (assertion, holds) in cases {
+            assert_eq!(check(&assertion, &body).is_ok(), holds, "{assertion:?}");
         }
     }
 

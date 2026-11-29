@@ -8,7 +8,8 @@ use crate::{Beat, Health, Verdict};
 
 /// Upper bounds of the latency buckets, in microseconds: `1000 * 2^(i/4)`,
 /// rounded. A latency falls into the first bucket whose bound it does not
-/// exceed, or into the overflow bucket after the last.
+/// exceed, or into the overflow bucket after the last. Bounds are compared
+/// in nanoseconds, so a latency just past a bound lands in the next bucket.
 const BOUNDS_US: [u64; 65] = [
     1_000, 1_189, 1_414, 1_682, 2_000, 2_378, 2_828, 3_364, 4_000, 4_757, 5_657, 6_727, 8_000,
     9_514, 11_314, 13_454, 16_000, 19_027, 22_627, 26_909, 32_000, 38_055, 45_255, 53_817, 64_000,
@@ -30,9 +31,10 @@ const BUCKETS: usize = BOUNDS_US.len() + 1;
 /// plus an overflow bucket. Merging adds the counts bucket by bucket, which is
 /// exact, associative and commutative, and the p95 of any merged span is read
 /// from its histogram. The reported value is the upper bound of the bucket
-/// holding the 95th-percentile sample, so it overstates the true p95 by at
-/// most 19% and never understates it; latencies beyond the last bound report
-/// that bound.
+/// holding the 95th-percentile sample, so within 1 ms to 65.536 s it
+/// overstates the true p95 by at most 19% and never understates it. Outside
+/// that range the value is clamped: latencies under 1 ms report 1 ms, and
+/// latencies beyond 65.536 s report 65.536 s, which understates them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LatencyHistogram {
     counts: [u32; BUCKETS],
@@ -47,8 +49,9 @@ impl Default for LatencyHistogram {
 impl LatencyHistogram {
     /// Counts one latency.
     pub fn record(&mut self, latency: Duration) {
-        let us = u64::try_from(latency.as_micros()).unwrap_or(u64::MAX);
-        let bucket = BOUNDS_US.partition_point(|&bound| bound < us);
+        let nanos = latency.as_nanos();
+        let bucket =
+            BOUNDS_US.partition_point(|&bound| u128::from(bound).saturating_mul(1_000) < nanos);
         if let Some(count) = self.counts.get_mut(bucket) {
             *count = count.saturating_add(1);
         }
@@ -172,8 +175,10 @@ impl Rollup {
     /// The mean latency of the up beats; `None` when none measured one.
     #[must_use]
     pub fn avg_latency(&self) -> Option<Duration> {
-        let samples = u32::try_from(self.latency.len()).unwrap_or(u32::MAX);
-        self.latency_total.checked_div(samples)
+        let nanos = self.latency_total.as_nanos().checked_div(u128::from(self.latency.len()))?;
+        let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+        let subsec = u32::try_from(nanos % 1_000_000_000).ok()?;
+        Some(Duration::new(secs, subsec))
     }
 
     /// The 95th-percentile latency of the up beats; see
@@ -290,6 +295,32 @@ mod tests {
             let exact = Duration::from_millis(ms);
             assert!(p95 >= exact && p95 <= exact.mul_f64(1.2), "{ms} ms gave {p95:?}");
         }
+    }
+
+    #[test]
+    fn avg_latency_divides_by_the_full_sample_count() {
+        let mut counts = [0; BUCKETS];
+        counts[0] = u32::MAX;
+        counts[4] = u32::MAX;
+        let samples = 2 * u64::from(u32::MAX);
+        let rollup = Rollup {
+            // Half the samples at 1 ms and half at 2 ms.
+            latency_total: Duration::from_micros(1_500).saturating_mul(u32::MAX) * 2,
+            latency: LatencyHistogram::from_counts(counts),
+            ..Rollup::default()
+        };
+        assert_eq!(rollup.latency.len(), samples);
+        assert_eq!(rollup.avg_latency(), Some(Duration::from_micros(1_500)));
+    }
+
+    #[test]
+    fn latency_just_past_a_bound_falls_in_the_next_bucket() {
+        let mut exact = LatencyHistogram::default();
+        exact.record(Duration::from_millis(1));
+        assert_eq!(exact.p95(), Some(Duration::from_millis(1)));
+        let mut past = LatencyHistogram::default();
+        past.record(Duration::from_nanos(1_000_001));
+        assert_eq!(past.p95(), Some(Duration::from_micros(1_189)));
     }
 
     #[test]
