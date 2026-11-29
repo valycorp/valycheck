@@ -114,7 +114,8 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{Assets, HTMX, STYLESHEET, hex, url};
-    use crate::{AppState, router};
+    use crate::router;
+    use crate::test_support::state;
 
     /// The embedded sha256 recorded in `assets/README.md` for the vendored htmx
     /// 2.0.11: the upstream file plus the final newline the EOF gate requires.
@@ -126,7 +127,8 @@ mod tests {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
         let request = request.body(Body::empty()).unwrap();
-        router(AppState::default()).oneshot(request).await.unwrap()
+        let (state, _dir) = state().await;
+        router(state).oneshot(request).await.unwrap()
     }
 
     fn header_of(response: &Response, name: header::HeaderName) -> &str {

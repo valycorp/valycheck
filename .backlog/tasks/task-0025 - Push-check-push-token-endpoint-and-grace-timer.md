@@ -39,6 +39,7 @@ Passive check. `GET/POST /push/{token}` (random 128-bit+ token per monitor, cons
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0018 (PR #9): checks::run returns a Down "push checks are passive" outcome for Push; the scheduler must never call run for Push monitors.
 
+From TASK-0028: /push/* is public in the auth guard and exempt from the CSRF check, so POST /push/{token} from scripts works without HX-Request/Origin.
 From TASK-0023 (feat/scheduler): the push hook is in src/scheduler.rs watch(): for Check::Push the task only waits on its cancel token. Replace that with the push wait/grace timer; feed outcomes through Shared::record so beats, step and events stay in one place. The push endpoint will need a way to reach the monitor task (e.g. a per-monitor channel held by the supervisor).
 
 <!-- SECTION:NOTES:END -->

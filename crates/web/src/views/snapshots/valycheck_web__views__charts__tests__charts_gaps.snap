@@ -1,0 +1,41 @@
+---
+source: crates/web/src/views/charts.rs
+expression: render(&gaps())
+---
+<svg xmlns="http://www.w3.org/2000/svg" class="chart uptime-bars" role="img" aria-label="Uptime 100%" width="62" height="24" viewBox="0 0 62 24">
+<title>Uptime 100%</title>
+<rect class="bar bar-up" fill="#1f8a4c" x="0" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 10:00 UTC: 100% up (60 of 60 checks)</title>
+</rect>
+<rect class="bar bar-up" fill="#1f8a4c" x="8" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 11:00 UTC: 100% up (60 of 60 checks)</title>
+</rect>
+<rect class="bar bar-none" fill="#d8dde2" x="16" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 12:00 UTC: no data</title>
+</rect>
+<rect class="bar bar-up" fill="#1f8a4c" x="24" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 13:00 UTC: 100% up (60 of 60 checks)</title>
+</rect>
+<rect class="bar bar-none" fill="#d8dde2" x="32" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 14:00 UTC: no data</title>
+</rect>
+<rect class="bar bar-none" fill="#d8dde2" x="40" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 15:00 UTC: no data</title>
+</rect>
+<rect class="bar bar-up" fill="#1f8a4c" x="48" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 16:00 UTC: 100% up (30 of 30 checks)</title>
+</rect>
+<rect class="bar bar-up" fill="#1f8a4c" x="56" y="0" width="6" height="24" rx="1">
+<title>2026-11-29 17:00 UTC: 100% up (60 of 60 checks)</title>
+</rect>
+</svg>
+
+<svg xmlns="http://www.w3.org/2000/svg" class="chart sparkline" role="img" aria-label="Response time: mean 136 ms, slowest 300 ms" width="64" height="32" viewBox="0 0 64 32">
+<title>Response time: mean 136 ms, slowest 300 ms</title>
+<path class="spark-line" fill="none" stroke="#2f6fdb" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d="M4 20.7 L12 16.9">
+</path>
+<circle class="spark-dot" fill="#2f6fdb" cx="28" cy="2" r="1.5">
+</circle>
+<path class="spark-line" fill="none" stroke="#2f6fdb" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d="M52 24.4 L60 22.5">
+</path>
+</svg>

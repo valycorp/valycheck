@@ -14,6 +14,7 @@ serde_json.workspace = true
 # `macros` only for `migrate!`, which embeds the migrations; queries are
 # runtime-checked, so no DATABASE_URL or offline query data is needed.
 sqlx = { workspace = true, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
+tower-sessions-sqlx-store.workspace = true
 valycheck-core.workspace = true
 
 [dev-dependencies]

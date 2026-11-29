@@ -213,6 +213,37 @@ own random token.
   check every query instead. Migrations are embedded with `sqlx::migrate!`. `Check` and `labels` are stored as
   JSON; a `Health` is two columns (`health` text plus `attempt`, non-zero only for `pending`, enforced by a
   `CHECK`). Times and durations are integer microseconds. Tables are `STRICT`.
+- 2026-11-29: HTTP check. A check with no assertions asserts `status = "2xx"`; any explicit list replaces that
+  default. reqwest runs on rustls with the ring provider (installed as the process default when none is), so the
+  binary and later reqwest users (notify) should use ring too. Each run opens a fresh connection (no idle pool) so
+  the TLS certificate is seen every time; the body read stops at 1 MiB and assertions see only that much. The leaf
+  certificate's not_after is parsed with x509-cert.
+- 2026-11-29: rollups landed (migration 0002). The rollup tables now mirror core's `Rollup` (`up`, `down`, `excluded`,
+  `latency_total_us`, `latency` = JSON array of histogram counts) instead of per-health counts. Each level (minutely,
+  hourly, daily; UTC-aligned) has a watermark in `rollup_watermarks`; a run fills each level up to what the level below
+  finished, minutes only once they are 5 minutes old (a beat stored later stays raw and is missing from rollups), in
+  transactions of 60 buckets that each advance the watermark. Pruning never deletes what is not yet rolled up; besides
+  raw beats past `VALYCHECK_RETENTION` it drops minutely buckets after 2 days and hourly after 32 days (as Kuma does);
+  daily buckets are kept. Charts: 24h reads minutely, 7d and 30d hourly, 1y daily, so the newest hour (7d/30d) or day
+  (1y) is not yet charted.
+- 2026-11-29: alert model and routing config landed (`crates/notify`). An alert's labels are the monitor's own plus
+  `alertname` (`MonitorDown`), `monitor` and `kind`, which monitors may not set themselves; its fingerprint is
+  Prometheus/Alertmanager's (64-bit FNV-1a over the sorted labels with `0xff` separators), so it is stable across
+  restarts and equals what Alertmanager computes. Routes take `match = { k = "v" }` (equality, as in the example) and
+  `matchers = ["k != v"]`; regex matchers are left out until needed. Child routes nest as `[[route.routes]]` and
+  inherit receiver, `group_by` and timings; defaults follow Alertmanager (`group_wait` 30s, `group_interval` 5m,
+  `repeat` 4h) except `group_by`, which defaults to `["alertname", "monitor"]`. An alert no route matches reaches no
+  receiver (web UI only); a route with no matchers is the catch-all.
+- 2026-11-29: auth landed (single admin). Sessions use `tower-sessions-sqlx-store` rather than a hand-written
+  `SessionStore`: it is maintained with tower-sessions and is on sqlx 0.9 like the store, so sessions share the store's
+  pool and its one bundled SQLite. Its `tower_sessions` table comes from store migration 0003 (with the `admin` table),
+  not from `SqliteStore::migrate`. First-run setup is a `/setup` page that exists only while there is no admin; the
+  `valycheck admin set-password` subcommand waits for the binary wiring, as the binary does not open the store yet.
+  CSRF is `SameSite=Strict` plus, on every mutating request, `HX-Request: true` or an `Origin` matching `Host`
+  (`/push/*` exempt). Logins are limited to 5 failures per client address per 15-minute window, in memory. The cookie
+  is `Secure` unless `AuthConfig::secure_cookie` is off, and a session ends after 7 idle days. `/metrics*` stays open
+  (fine on the default localhost bind); its later protection is an optional bearer token checked by the metrics
+  handlers, since Prometheus sends `Authorization: Bearer` and keeps no cookie.
 - 2026-11-29: scheduler landed. Both the check runner and the storage the scheduler uses are traits (`Runner`,
   `Repo`, implemented by `Checks` and `Store`), so tests run under a paused clock with no network and no SQLite
   thread for the clock to race. `Command::Add` carries the monitor; `Restart(id)` re-reads it from the store. Events

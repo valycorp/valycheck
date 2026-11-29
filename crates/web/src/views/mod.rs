@@ -1,5 +1,7 @@
 //! Server-rendered HTML views, as maud functions over typed values.
 
+pub mod auth;
+pub mod charts;
 pub mod layout;
 
 use axum::http::StatusCode;
@@ -36,12 +38,16 @@ mod tests {
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
 
-    use crate::{AppState, router};
+    use crate::router;
+    use crate::test_support::state;
 
     #[tokio::test]
     async fn unknown_route_is_an_html_error_page() {
-        let request = Request::get("/nope").body(Body::empty()).unwrap();
-        let response = router(AppState::default()).oneshot(request).await.unwrap();
+        // `/push/` is public, so an unknown push path reaches the fallback
+        // without a login.
+        let (state, _dir) = state().await;
+        let request = Request::get("/push/nope").body(Body::empty()).unwrap();
+        let response = router(state).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),

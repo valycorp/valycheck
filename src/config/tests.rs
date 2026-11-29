@@ -1,5 +1,7 @@
 use std::fs;
 
+use valycheck_notify::{Alert, MatchOp, Matcher, Receiver};
+
 use super::*;
 
 fn settings(args: &[&str]) -> Settings {
@@ -95,11 +97,30 @@ fn retention_accepts_days_and_keeps_its_text() {
 }
 
 #[test]
-fn plan_example_loads_with_receivers_and_routes_reserved() {
+fn plan_example_parses_and_validates() {
     let config = FileConfig::parse(PLAN_EXAMPLE).unwrap();
     assert_eq!(config.monitors.len(), 1);
     assert_eq!(config.monitors[0].id, MonitorId::new("api"));
     assert_eq!(config.monitors[0].source, Source::File);
+
+    let alerting = &config.alerting;
+    let Some(Receiver::Email(mail)) = alerting.receiver("oncall-mail") else {
+        panic!("{alerting:?}");
+    };
+    assert_eq!(mail.to, ["ops@example.com"]);
+    let [route] = alerting.routes().routes() else { panic!("{alerting:?}") };
+    assert_eq!(route.receiver(), "oncall-mail");
+    assert_eq!(route.timing().repeat, Duration::from_hours(4));
+    assert_eq!(
+        route.matchers(),
+        [Matcher { name: "env".to_owned(), op: MatchOp::Equal, value: "prod".to_owned() }]
+    );
+
+    // The monitor's alert reaches the route.
+    let alert = Alert::firing(&config.monitors[0], jiff::Timestamp::UNIX_EPOCH);
+    let routes: Vec<&str> =
+        alerting.routes().matches(alert.labels()).iter().map(|r| r.receiver()).collect();
+    assert_eq!(routes, ["oncall-mail"]);
 }
 
 #[test]
@@ -127,6 +148,20 @@ fn invalid_files_get_a_pointed_error() {
     );
     assert_invalid(&API.replace("port = 443", "port = \"https\""), &["port", "line 5"]);
     assert_invalid("receiver = 1", &["receiver"]);
+    assert_invalid(
+        &PLAN_EXAMPLE.replace("receiver = \"oncall-mail\"", "receiver = \"pager\""),
+        &["route 1: receiver `pager` does not exist"],
+    );
+    let receiver = "[[receiver]]\nname = \"r\"\nwebhook = { url = \"https://h\" }\n";
+    assert_invalid(&format!("{receiver}{receiver}"), &["receiver name `r` is used more than once"]);
+    assert_invalid(
+        &PLAN_EXAMPLE.replace("env = \"prod\" }", "env = \"prod\", kind = \"x\" }"),
+        &["monitor `api`: label `kind` is reserved"],
+    );
+    assert_invalid(
+        &PLAN_EXAMPLE.replace("repeat = ", "repeat_every = "),
+        &["unknown field `repeat_every`"],
+    );
 }
 
 #[test]
