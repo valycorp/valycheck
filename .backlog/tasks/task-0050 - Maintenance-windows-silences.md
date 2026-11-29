@@ -4,6 +4,7 @@ title: 'Maintenance windows (silences)'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 09:20'
 labels:
   - phase-6
   - scheduler
@@ -30,3 +31,9 @@ Windows (one-off and recurring, timezone-aware with jiff) matched by labels like
 - [ ] #1 Recurring window DST test
 - [ ] #2 Monitor in window produces no alert, resumes after
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From CodeRabbit on PR #8 (declined there as out of scope for core::step): when a monitor is Down with an open alert and then enters Maintenance or Paused, step emits no Transition, and leaving restarts it from Up, so the open alert would never resolve. The alerting side must reconcile: resolve (or suppress) open alerts when a monitor enters Maintenance/Paused or is removed.
+<!-- SECTION:NOTES:END -->

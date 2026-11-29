@@ -4,6 +4,7 @@ title: 'notify: Alert model, routes, receivers config'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 09:20'
 labels:
   - phase-3
   - notify
@@ -32,3 +33,12 @@ In `crates/notify`: `Alert { labels, annotations, state: Firing|Resolved, starte
 - [ ] #2 Route matching table tests incl. continue and default route
 - [ ] #3 Fingerprint stable across restarts
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0014 (PR #8): a Transition is any change between Up, Pending and Down (Pending attempt increments are not). Alerts should fire on a transition to Down and resolve on one from Down; Up->Pending->Up must not notify.
+
+From CodeRabbit on PR #8 (declined there as out of scope for core::step): when a monitor is Down with an open alert and then enters Maintenance or Paused, step emits no Transition, and leaving restarts it from Up, so the open alert would never resolve. The alerting side must reconcile: resolve (or suppress) open alerts when a monitor enters Maintenance/Paused or is removed.
+
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: 'store: rollup and retention jobs'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:36'
 labels:
   - phase-1
   - store
@@ -30,3 +31,9 @@ Pulled forward from phase 6 because the phase-2 charts must never scan raw beats
 - [ ] #2 Re-running a job is a no-op
 - [ ] #3 Query API for chart ranges (24h/7d/30d/1y) reads only rollup tables
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0016 (PR #8) and TASK-0020 (PR #10): core LatencyHistogram (66 log buckets plus overflow) exposes counts()/from_counts() for persistence. The store rollup tables carry a `latency` JSON column; check it fits the histogram and add a migration if not.
+<!-- SECTION:NOTES:END -->
