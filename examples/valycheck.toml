@@ -11,11 +11,15 @@
 # running config stays.
 
 # An HTTPS page: up when every assertion holds. Without `assert`, any 2xx is up.
+# `badges = true` serves its SVG badges to anyone (off by default):
+# /badge/website/status.svg, /badge/website/uptime/30d.svg (24h, 7d, 30d, 1y)
+# and /badge/website/response.svg.
 [[monitor]]
 name = "website"
 interval = "1m"
 retries = 2
 labels = { team = "web", env = "prod" }
+badges = true
 
 [monitor.check.http]
 url = "https://example.com/"

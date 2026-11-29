@@ -262,7 +262,14 @@ async fn setup_creates_the_admin_once_and_logs_it_in() {
 
 #[test]
 fn public_paths() {
-    for path in ["/healthz", "/assets/app.css", "/push/abc", "/metrics", "/metrics/monitors"] {
+    for path in [
+        "/healthz",
+        "/assets/app.css",
+        "/push/abc",
+        "/metrics",
+        "/metrics/monitors",
+        "/badge/a/status.svg",
+    ] {
         assert!(is_public(path), "{path}");
     }
     for path in ["/", "/logout", "/metricsx", "/assets", "/push", "/healthz/x"] {
