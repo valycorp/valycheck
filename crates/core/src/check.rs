@@ -324,13 +324,17 @@ impl fmt::Debug for RedisCheck {
 /// A `password` query parameter, which PostgreSQL URLs accept, is replaced too:
 /// `postgres://db/app?password=s3cret` becomes `postgres://db/app?password=***`.
 ///
-/// Text without `://` is not read as a URL, so all of it is shown as `***`:
-/// it may still hold a password, as `postgres:/app:s3cret@db` does. An `@`
+/// Text without `://` after a valid scheme is not read as a URL, so all of it
+/// is shown as `***`: it may still hold a password, as `postgres:/app:s3cret@db`
+/// and `postgres:/app:s3cret@db?next=https://example.com` do. An `@`
 /// after the authority makes it ambiguous where the userinfo ends, as in
 /// `mysql://app:sec/ret@db`, so all of it after the scheme is shown as `***`.
 #[must_use]
 pub fn redact_url(url: &str) -> Cow<'_, str> {
     let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed("***") };
+    if !is_scheme(scheme) {
+        return Cow::Borrowed("***");
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let tail = rest.get(authority.len()..).unwrap_or_default();
     if tail.contains('@') {
@@ -345,6 +349,14 @@ pub fn redact_url(url: &str) -> Cow<'_, str> {
         (None, Cow::Owned(tail)) => Cow::Owned(format!("{scheme}://{authority}{tail}")),
         (Some((user, host)), tail) => Cow::Owned(format!("{scheme}://{user}:***@{host}{tail}")),
     }
+}
+
+/// Whether `text` is a URL scheme: a letter, then letters, digits, `+`, `-`
+/// or `.`.
+fn is_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// The path, query and fragment of a URL with the value of every `password`
@@ -483,6 +495,7 @@ mod tests {
         assert_eq!(redact_url("not a url"), "***");
         assert_eq!(redact_url("postgres:/app:s3cret@db/app"), "***");
         assert_eq!(redact_url("mysql://app:sec/ret@db/app"), "mysql://***");
+        assert_eq!(redact_url("postgres:/app:s3cret@db/app?next=https://example.com"), "***");
         assert_eq!(redact_url("postgres://app:s3?cret@db/app"), "postgres://***");
         assert_eq!(redact_url("postgres://app:p@x/y@db/app"), "postgres://***");
         assert_eq!(
