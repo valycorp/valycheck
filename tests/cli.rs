@@ -3,13 +3,15 @@
 
 use std::{fs, path::PathBuf, process::Command};
 
-const VARS: [&str; 6] = [
+const VARS: [&str; 8] = [
     "VALYCHECK_DATA_DIR",
     "VALYCHECK_LISTEN",
     "VALYCHECK_LOG",
     "VALYCHECK_BASE_URL",
     "VALYCHECK_CONFIG",
     "VALYCHECK_RETENTION",
+    "VALYCHECK_SECURE_COOKIE",
+    "VALYCHECK_METRICS_TOKEN",
 ];
 
 /// Runs `valycheck --check-config <args>` with only `env` set of the

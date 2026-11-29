@@ -10,7 +10,8 @@ use valycheck_store::{Admin, Store};
 
 use super::limiter::MAX_FAILURES;
 use super::{
-    AuthConfig, NewAdmin, SetupForm, hash_password, is_public, is_same_origin, verify_password,
+    AuthConfig, NewAdmin, SetupForm, hash_password, is_base_origin, is_public, is_same_origin,
+    verify_password,
 };
 use crate::test_support::state;
 use crate::{AppState, router};
@@ -283,6 +284,40 @@ fn same_origin_compares_origin_with_host() {
     assert!(!is_same_origin(&headers("https://evil.example", "status.example")));
     assert!(!is_same_origin(&headers("null", "status.example")));
     assert!(!is_same_origin(&HeaderMap::new()));
+}
+
+#[test]
+fn base_origin_is_the_scheme_and_authority_of_the_base_url() {
+    let origin = |value: &'static str| {
+        let mut map = HeaderMap::new();
+        map.insert(header::ORIGIN, HeaderValue::from_static(value));
+        map
+    };
+    let base = Some("https://status.example/valycheck");
+    assert!(is_base_origin(&origin("https://status.example"), base));
+    assert!(is_base_origin(&origin("https://Status.Example"), Some("https://status.example")));
+    assert!(!is_base_origin(&origin("http://status.example"), base));
+    assert!(!is_base_origin(&origin("https://status.example.evil"), base));
+    assert!(!is_base_origin(&origin("https://status.example"), None));
+    assert!(!is_base_origin(&origin("https://status.example"), Some("status.example")));
+    assert!(!is_base_origin(&HeaderMap::new(), base));
+}
+
+#[tokio::test]
+async fn a_form_post_through_a_proxy_passes_with_the_base_url() {
+    let (state, _dir) = state().await;
+    let app = router(state.with_base_url("https://status.example/"));
+    let post = |origin: &'static str| {
+        Request::post("/logout")
+            .header(header::HOST, "127.0.0.1:3001")
+            .header(header::ORIGIN, origin)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(post("https://status.example")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = app.oneshot(post("https://evil.example")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[test]
