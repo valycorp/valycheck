@@ -338,6 +338,13 @@ own random token.
   type (`views::status::Entry`) that has no field for ids, labels, check targets or latency. The overall state ranks
   down (all: major outage, some: partial) over pending (degraded) over maintenance; paused and unchecked monitors do
   not count. The page has its own layout without the dashboard navigation or scripts and refreshes every 60 s.
+- 2026-11-29: Docker image landed on Debian slim, not distroless: the `HEALTHCHECK` needs a shell (bash's
+  `/dev/tcp` asks `/healthz`; no curl, no healthcheck mode in the binary) and TLS needs `ca-certificates`. The
+  build pins `rust:<mise version>-slim-trixie` and `debian:trixie-slim` by digest and runs `apt-get upgrade` for
+  security fixes newer than the digest. It runs as uid 10001 with `/data` as a volume. Ping relies on
+  `net.ipv4.ping_group_range` (Docker and Podman open it in containers by default), since a non-root process does not
+  get `CAP_NET_RAW` from `--cap-add`. CI (`docker.yml`) builds the image without pushing and checks it turns healthy;
+  publishing to GHCR is not decided yet.
 
 ## Handoff: next session
 
