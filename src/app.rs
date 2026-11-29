@@ -66,6 +66,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     let supervisor = tokio::spawn(scheduler.run());
     let retention = settings.retention.as_duration();
     let upkeep = tokio::spawn(jobs::upkeep(store.clone(), retention, metrics, shutdown.clone()));
+    crate::backup::spawn(&settings, &store, &shutdown);
     let reloader =
         Reloader { path: settings.config, current: file, store: store.clone(), handle, alerts };
     let reloader = tokio::spawn(reloader.run(hangup, shutdown.clone()));

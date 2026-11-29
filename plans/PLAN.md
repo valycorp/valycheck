@@ -352,6 +352,13 @@ own random token.
   resolved ones not yet notified under the new routes. A group whose key and receiver are unchanged keeps its log
   and is not notified again; a receiver that gains a group is notified at once (its alerts are older than
   `group_wait`); a receiver that loses a group is not told it resolved, as with Alertmanager's reload.
+- 2026-11-29: backups landed. `Store::backup(dest)` runs `VACUUM INTO` on a `<dest>.partial` file beside `dest` and
+  renames it into place, refusing an existing `dest` (`Error::Backup`); writers keep going while it runs.
+  `valycheck backup <path>` copies the database in the data dir (and fails, creating nothing, when there is none).
+  Scheduled backups are off by default: `VALYCHECK_BACKUP_INTERVAL` (at least `1m`, so names never collide; the
+  first one runs one interval after start) writes `<data_dir>/backups/valycheck-<YYYYMMDDTHHMMSSZ>.db`, then deletes
+  all but the newest `VALYCHECK_BACKUP_KEEP` (default 7) such files and any stale `.partial` one; other files in the
+  directory are left alone. Restore is manual: stop the server, replace `valycheck.db`, drop its `-wal`/`-shm`.
 
 ## Handoff: next session
 
