@@ -1,8 +1,9 @@
 //! Receiver configuration: where a route sends its alerts.
 
 use serde::Deserialize;
+use valycheck_core::Interval;
 
-use crate::Template;
+use crate::{BasicAuth, Headers, Retries, Template};
 
 /// A `[[receiver]]` table: a name routes refer to, and the receiver.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -55,6 +56,16 @@ pub struct WebhookReceiver {
     pub url: HttpUrl,
     /// The body template; Alertmanager's webhook JSON when unset.
     pub body: Option<Template>,
+    /// Extra request headers.
+    #[serde(default)]
+    pub headers: Headers,
+    /// HTTP basic authentication.
+    pub basic_auth: Option<BasicAuth>,
+    /// How long one attempt may take; 10s when unset.
+    pub timeout: Option<Interval>,
+    /// How many times a failed send is tried again.
+    #[serde(default)]
+    pub retries: Retries,
 }
 
 /// An external Alertmanager.
@@ -63,6 +74,15 @@ pub struct WebhookReceiver {
 pub struct AlertmanagerReceiver {
     /// Its base URL; alerts go to `{url}/api/v2/alerts`.
     pub url: HttpUrl,
+    /// How long after a send a firing alert ends unless sent again
+    /// (`endsAt`); 5h when unset. Keep it above the route's `repeat`, or
+    /// Alertmanager resolves the alert between repeats.
+    pub ends_after: Option<Interval>,
+    /// How long one attempt may take; 10s when unset.
+    pub timeout: Option<Interval>,
+    /// How many times a failed send is tried again.
+    #[serde(default)]
+    pub retries: Retries,
 }
 
 /// An `http://` or `https://` URL with a host.

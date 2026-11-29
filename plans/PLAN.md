@@ -319,6 +319,16 @@ own random token.
   `html` template (default `DEFAULT_EMAIL_HTML`), rendered with minijinja's HTML auto-escaping. `EmailNotifier` is the
   dispatcher's `Notifier` for the email receivers only; the binary composes it with the other receivers' notifiers.
   Recipients are checked with lettre's address parser when the config loads; each send opens its own connection.
+- 2026-11-29: webhook and Alertmanager receivers landed (`WebhookNotifier`, `AlertmanagerNotifier`, each a `Notifier`
+  for one receiver; reqwest on rustls/ring with one shared client). Both take `timeout` (10s) and `retries` (2, at most
+  5; only a transport error, 5xx or 429 is retried, after 1s, then 2s, ...); redirects are not followed, so a 3xx is a
+  failed send like any non-2xx, whose status and the first 256 characters of the body are the logged error. A webhook
+  also takes `headers` (validated at load, values never printed) and `basic_auth = { username, password }`, which
+  replaces an `Authorization` header; secrets sit in the TOML for now (no `*_env`). The Alertmanager receiver posts
+  `postableAlert`s; a firing alert's `endsAt` is the send time plus `ends_after` (default 5h, above the default
+  4h `repeat`), as Prometheus does, so Alertmanager neither resolves it between repeats (its `resolve_timeout` when
+  `endsAt` is missing) nor keeps it firing forever once valycheck stops sending. `generatorURL` is left out when
+  `VALYCHECK_BASE_URL` is unset.
 
 ## Handoff: next session
 

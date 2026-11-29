@@ -1,10 +1,10 @@
 ---
 id: TASK-0039
 title: 'notify: Webhook and Alertmanager receivers'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 12:24'
+updated_date: '2026-11-29 13:02'
 labels:
   - phase-3
   - notify
@@ -28,8 +28,9 @@ Webhook: POST Alertmanager webhook v4 JSON body (version, groupKey, status, rece
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mock HTTP tests assert exact JSON payloads for both
-- [ ] #2 Non-2xx is recorded as a failed send
+- [x] #1 Mock HTTP tests assert exact JSON payloads for both
+- [x] #2 Non-2xx is recorded as a failed send
+
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,5 +39,7 @@ Webhook: POST Alertmanager webhook v4 JSON body (version, groupKey, status, rece
 From TASK-0035: WebhookReceiver/AlertmanagerReceiver have only `url: HttpUrl` (shape-checked http(s) URL); add headers/basic auth/timeout there. The alert fingerprint already matches Alertmanager's, so the webhook body's fingerprint field can use Fingerprint's Display.
 
 From TASK-0037: WebhookReceiver::render(&Context::new(&notification, base_url)) returns the POST body: Alertmanager's v4 webhook JSON by default (snapshot in crates/notify/src/snapshots), or the user's `body` template. Send it as application/json.
+
+Done in crates/notify/src/{http,webhook,alertmanager}.rs (+ config fields in receiver.rs). Config: webhook gains headers, basic_auth { username, password }, timeout (default 10s), retries (default 2, max 5); alertmanager gains timeout, retries and ends_after (firing alerts' endsAt = send time + ends_after, default 5h; see PLAN Decisions). Deviations: no password_env / header-from-env (webhook URLs carry secrets anyway); redirects are not followed (3xx = failed send). Notifier is implemented per receiver (WebhookNotifier::new(receiver, base_url), AlertmanagerNotifier::new(receiver, base_url)); the Notifier the dispatcher gets, which picks the receiver by Notification::receiver, is left to the wiring (TASK-0027) since the email receiver lands in parallel.
 
 <!-- SECTION:NOTES:END -->

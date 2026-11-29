@@ -54,4 +54,6 @@ Done in feat/wire-binary. Wiring in src/app.rs (store, scheduler with one shared
 
 From TASK-0038 (feat/receiver-email): add an optional top-level `[smtp]` table to the config file as `smtp: Option<valycheck_notify::Smtp>` and reject a config with an email receiver but no [smtp]. Build `valycheck_notify::Mailer::new(&smtp)?` at startup (reads password_env once; fails if unset) and `EmailNotifier::new(mailer, &alerting, base_url)`. EmailNotifier implements Notifier only for email receivers (errors for other names), so the Dispatcher's notifier should be a small composite that routes by receiver kind (alerting.receiver(name)) to the email / webhook / alertmanager notifiers.
 
+From TASK-0039 (feat/receiver-webhook): the dispatcher takes one Notifier, so the binary needs a small notifier that looks up Notification::receiver in Alerting::receivers() and delegates: Receiver::Webhook(r) -> valycheck_notify::WebhookNotifier::new(r, base_url), Receiver::Alertmanager(r) -> AlertmanagerNotifier::new(r, base_url) (build them once at startup/reload, keyed by name), Email -> TASK-0038's sender. base_url is VALYCHECK_BASE_URL or empty.
+
 <!-- SECTION:NOTES:END -->
