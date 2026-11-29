@@ -4,7 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 12:23'
+updated_date: '2026-11-29 13:03'
 labels:
   - phase-1
   - integration
@@ -48,5 +48,7 @@ From TASK-0031 (feat/monitor-list): give the web state the scheduler's broadcast
 From TASK-0025: wire the push endpoint with AppState::with_push(handle.pushes()) and drop the cfg_attr(not(test), expect(dead_code)) on scheduler::Handle::pushes.
 From TASK-0026 (feat/metrics): create one valycheck_web::Metrics and pass clones to Scheduler::with_metrics (remove its expect(dead_code)) and AppState::with_metrics, so /metrics shows scheduler data. Optional bearer token for /metrics and /metrics/monitors (e.g. VALYCHECK_METRICS_TOKEN): not implemented; check Authorization: Bearer in the two handlers in crates/web/src/metrics.rs, compared in constant time.
 From TASK-0033 (feat/monitor-crud): wire the web state with .with_monitor_control(Arc::new(handle.clone())) (MonitorControl is implemented for scheduler::Handle in src/control.rs) and .with_base_url(&base_url) when VALYCHECK_BASE_URL is set, so push URLs are absolute.
+
+From TASK-0038 (feat/receiver-email): add an optional top-level `[smtp]` table to the config file as `smtp: Option<valycheck_notify::Smtp>` and reject a config with an email receiver but no [smtp]. Build `valycheck_notify::Mailer::new(&smtp)?` at startup (reads password_env once; fails if unset) and `EmailNotifier::new(mailer, &alerting, base_url)`. EmailNotifier implements Notifier only for email receivers (errors for other names), so the Dispatcher's notifier should be a small composite that routes by receiver kind (alerting.receiver(name)) to the email / webhook / alertmanager notifiers.
 
 <!-- SECTION:NOTES:END -->

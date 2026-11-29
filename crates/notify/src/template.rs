@@ -8,15 +8,17 @@
 //! as JSON, is Alertmanager's webhook body (version 4), which is the
 //! webhook receiver's default body.
 //!
-//! Email has a default subject and body; a webhook a default body. A
-//! receiver's `subject` or `body` overrides them. A user template is
+//! Email has a default subject, plain-text body and HTML body; a webhook a
+//! default body. A receiver's `subject`, `body` or `html` overrides them.
+//! An email's HTML body is rendered with HTML escaping, so label values
+//! cannot inject markup. A user template is
 //! compiled and rendered against a sample notification when the config
 //! loads, so a broken one fails there and not at the first alert.
 
 use std::fmt;
 
 use jiff::Timestamp;
-use minijinja::Environment;
+use minijinja::{AutoEscape, Environment};
 use serde::{Deserialize, Serialize};
 use valycheck_core::Labels;
 
@@ -40,6 +42,25 @@ Started: {{ alert.startsAt }}
 {% endfor -%}
 {% if externalURL %}{{ externalURL }}
 {% endif %}";
+
+/// The default HTML email body: the plain-text body's content as HTML.
+pub const DEFAULT_EMAIL_HTML: &str = "\
+<!DOCTYPE html>
+<html>
+<body style=\"font-family: sans-serif\">
+{% for alert in alerts -%}
+<h3>[{{ alert.status | upper }}] {{ alert.annotations.summary or alert.labels.monitor }}</h3>
+<p>Started: {{ alert.startsAt }}{% if alert.status == \"resolved\" %}<br>Ended: {{ alert.endsAt }}{% endif %}</p>
+<table>
+{% for name, value in alert.labels | items %}<tr><td>{{ name }}</td><td>{{ value }}</td></tr>
+{% endfor -%}
+</table>
+{% endfor -%}
+{% if externalURL %}<p><a href=\"{{ externalURL }}\">{{ externalURL }}</a></p>
+{% endif -%}
+</body>
+</html>
+";
 
 /// What Alertmanager writes as the end of an alert still firing.
 const NO_END: &str = "0001-01-01T00:00:00Z";
@@ -82,8 +103,18 @@ impl TryFrom<String> for Template {
 }
 
 fn render(source: &str, context: &Context) -> Result<String, String> {
-    Environment::new()
-        .render_str(source, minijinja::value::Serde(context))
+    render_in(&Environment::new(), source, context)
+}
+
+/// Renders `source` with every value HTML-escaped.
+fn render_html(source: &str, context: &Context) -> Result<String, String> {
+    let mut env = Environment::new();
+    env.set_auto_escape_callback(|_| AutoEscape::Html);
+    render_in(&env, source, context)
+}
+
+fn render_in(env: &Environment<'_>, source: &str, context: &Context) -> Result<String, String> {
+    env.render_str(source, minijinja::value::Serde(context))
         .map_err(|e| format!("invalid template: {e:#}"))
 }
 
@@ -99,6 +130,8 @@ pub struct EmailMessage {
     pub subject: String,
     /// The plain-text body.
     pub body: String,
+    /// The HTML body, sent beside the plain text.
+    pub html: String,
 }
 
 impl EmailReceiver {
@@ -112,6 +145,7 @@ impl EmailReceiver {
         Ok(EmailMessage {
             subject: render(pick(self.subject.as_ref(), DEFAULT_EMAIL_SUBJECT), context)?,
             body: render(pick(self.body.as_ref(), DEFAULT_EMAIL_BODY), context)?,
+            html: render_html(pick(self.html.as_ref(), DEFAULT_EMAIL_HTML), context)?,
         })
     }
 }
@@ -315,6 +349,26 @@ mod tests {
     }
 
     #[test]
+    fn default_email_html_partly_resolved() {
+        let message = email("").unwrap().render(&context(true, false)).unwrap();
+        insta::assert_snapshot!(message.html);
+    }
+
+    #[test]
+    fn email_html_escapes_values() {
+        let mail = email(", html = \"<p>{{ externalURL }}</p>\"").unwrap();
+        let notification = Notification {
+            receiver: "oncall".into(),
+            group_key: GroupKey::from_stored("1:{}".into()),
+            group_labels: Labels::new(),
+            alerts: vec![Alert::firing(&monitor("api"), at(0))],
+        };
+        let message = mail.render(&Context::new(&notification, "https://up/?a=<b>&c")).unwrap();
+        assert_eq!(message.html, "<p>https:&#x2f;&#x2f;up&#x2f;?a=&lt;b&gt;&amp;c</p>");
+        assert!(message.body.ends_with("https://up/?a=<b>&c\n"), "{}", message.body);
+    }
+
+    #[test]
     fn default_webhook_body_is_alertmanagers_json() {
         let Receiver::Webhook(hook) =
             parse("[[receiver]]\nname = \"h\"\nwebhook = { url = \"http://h\" }").unwrap()
@@ -386,7 +440,7 @@ mod tests {
     #[test]
     fn the_defaults_render_the_sample() {
         let sample = Context::sample();
-        for source in [DEFAULT_EMAIL_SUBJECT, DEFAULT_EMAIL_BODY] {
+        for source in [DEFAULT_EMAIL_SUBJECT, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_HTML] {
             Template::try_from(source.to_owned()).unwrap().render(&sample).unwrap();
         }
     }

@@ -297,6 +297,16 @@ own random token.
   (version 4). Email gets a default `subject` and `body` (plain text); a webhook's default body is that JSON, not a
   template, and `body` overrides it (so non-Alertmanager webhooks can be fed); the Alertmanager receiver takes no
   templates. A user template is compiled and rendered against a sample notification when the config loads.
+- 2026-11-29: email receiver landed (lettre 0.11, no default features: `builder`, `smtp-transport`, `tokio1-rustls`,
+  `ring`, `rustls-platform-verifier`, so no native-tls and the verifier reqwest already brings). The SMTP server is one
+  global `[smtp]` table (`valycheck_notify::Smtp`: `host`, `port`, `tls` = `starttls` (default) | `tls` | `none`,
+  `from`, optional `username` with `password` or `password_env`), not fields on each receiver, as Alertmanager's global
+  `smtp_*` settings: a receiver stays `email = { to = [...] }`. The default port follows `tls` (587, 465, 25).
+  STARTTLS is required, never opportunistic. A `password_env` is read once, when the `Mailer` is built, so a missing
+  variable fails at startup. Mail is `multipart/alternative`: the plain-text `body` plus an HTML part from a new
+  `html` template (default `DEFAULT_EMAIL_HTML`), rendered with minijinja's HTML auto-escaping. `EmailNotifier` is the
+  dispatcher's `Notifier` for the email receivers only; the binary composes it with the other receivers' notifiers.
+  Recipients are checked with lettre's address parser when the config loads; each send opens its own connection.
 
 ## Handoff: next session
 
