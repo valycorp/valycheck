@@ -1,4 +1,7 @@
 //! The base layout every page renders into: head, navigation, flash slot.
+//!
+//! Every page loads htmx and its SSE extension; a page opts into live updates
+//! with `hx-ext="sse"` and `sse-connect`.
 
 use maud::{DOCTYPE, Markup, html};
 
@@ -65,6 +68,7 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
                 title { (title) " · valycheck" }
                 link rel="stylesheet" href=(assets::url(assets::STYLESHEET));
                 script src=(assets::url(assets::HTMX)) defer {}
+                script src=(assets::url(assets::HTMX_SSE)) defer {}
             }
             body {
                 header.site-header { (nav()) }
@@ -89,6 +93,11 @@ fn nav() -> Markup {
                 li { a href="/" { "Monitors" } }
                 li { a href="/alerts" { "Alerts" } }
             }
+            // A plain form: the browser sends a same-origin `Origin`, which
+            // passes the CSRF check.
+            form.logout method="post" action="/logout" {
+                button type="submit" { "Log out" }
+            }
         }
     }
 }
@@ -98,7 +107,7 @@ mod tests {
     use maud::html;
 
     use super::{Flash, FlashKind, page};
-    use crate::assets::{self, HTMX, STYLESHEET};
+    use crate::assets::{self, HTMX, HTMX_SSE, STYLESHEET};
 
     /// The page as reviewable text: one tag per line, and the asset versions
     /// masked so a stylesheet edit does not churn the snapshot.
@@ -106,6 +115,7 @@ mod tests {
         let html = page(title, flash, &html! { p { "Body & <text>" } }).into_string();
         html.replace(&assets::url(STYLESHEET), "/assets/app.css?v=[version]")
             .replace(&assets::url(HTMX), "/assets/htmx.min.js?v=[version]")
+            .replace(&assets::url(HTMX_SSE), "/assets/htmx-ext-sse.min.js?v=[version]")
             .replace("><", ">\n<")
     }
 

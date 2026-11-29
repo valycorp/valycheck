@@ -3227,6 +3227,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "futures-util",
  "insta",
  "jiff",
  "maud",
@@ -3239,6 +3240,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tower-sessions",
+ "tracing",
  "valycheck-core",
  "valycheck-store",
 ]

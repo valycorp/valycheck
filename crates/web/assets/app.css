@@ -116,3 +116,92 @@ main {
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
+
+.logout {
+    margin-left: auto;
+}
+
+.logout button {
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    cursor: pointer;
+}
+
+.logout button:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.monitor-group h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1rem;
+    color: var(--muted);
+}
+
+.label {
+    padding: 0.1rem 0.4rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    font-family: ui-monospace, monospace;
+    font-size: 0.85rem;
+}
+
+.monitor-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.monitor-table th,
+.monitor-table td {
+    padding: 0.5rem;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.monitor-table th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 0.85rem;
+}
+
+.monitor-table .num {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.pill {
+    display: inline-block;
+    padding: 0.1rem 0.6rem;
+    border-radius: 999px;
+    color: #ffffff;
+    font-size: 0.85rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.pill-up {
+    background: var(--up);
+}
+
+.pill-down {
+    background: var(--down);
+}
+
+.pill-pending {
+    background: var(--pending);
+}
+
+.pill-maintenance {
+    background: var(--accent);
+}
+
+.pill-paused,
+.pill-none {
+    background: var(--muted);
+}

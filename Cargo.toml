@@ -61,6 +61,7 @@ valycheck-web = { path = "crates/web", version = "0.1.0", default-features = fal
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }
 axum = { version = "0.8.9", default-features = false }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+futures-util = { version = "0.3.34", default-features = false }
 hickory-resolver = { version = "0.26.4", default-features = false }
 insta = "1.49.0"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }

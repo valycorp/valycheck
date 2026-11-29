@@ -11,6 +11,8 @@ expression: "render(\"Monitors\", Some(&flash))"
 <link rel="stylesheet" href="/assets/app.css?v=[version]">
 <script src="/assets/htmx.min.js?v=[version]" defer>
 </script>
+<script src="/assets/htmx-ext-sse.min.js?v=[version]" defer>
+</script>
 </head>
 <body>
 <header class="site-header">
@@ -24,6 +26,9 @@ expression: "render(\"Monitors\", Some(&flash))"
 <a href="/alerts">Alerts</a>
 </li>
 </ul>
+<form class="logout" method="post" action="/logout">
+<button type="submit">Log out</button>
+</form>
 </nav>
 </header>
 <main>
