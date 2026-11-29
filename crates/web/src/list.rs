@@ -91,21 +91,38 @@ pub(crate) async fn row(
 /// Minutely buckets merged into the 24 hours ending with the current one,
 /// oldest first; an hour with no buckets is a gap.
 fn hours(buckets: &[valycheck_store::Bucket], now: Timestamp) -> Vec<Bucket> {
-    let first = now.as_second().div_euclid(HOUR_S).saturating_sub(HOURS - 1).saturating_mul(HOUR_S);
-    let mut hours: Vec<Bucket> = (0..HOURS)
+    spans(buckets, now, HOUR_S, HOURS)
+}
+
+/// Rollup buckets merged into `count` UTC-aligned spans of `width_s`
+/// seconds ending with the span holding `now`, oldest first; a span with no
+/// buckets is a gap. Buckets outside the spans are dropped.
+pub(crate) fn spans(
+    buckets: &[valycheck_store::Bucket],
+    now: Timestamp,
+    width_s: i64,
+    count: i64,
+) -> Vec<Bucket> {
+    let width_s = width_s.max(1);
+    let first = now
+        .as_second()
+        .div_euclid(width_s)
+        .saturating_sub(count.saturating_sub(1))
+        .saturating_mul(width_s);
+    let mut spans: Vec<Bucket> = (0..count)
         .map(|i| Bucket {
-            start: Timestamp::from_second(first.saturating_add(i.saturating_mul(HOUR_S)))
+            start: Timestamp::from_second(first.saturating_add(i.saturating_mul(width_s)))
                 .unwrap_or(now),
             rollup: Rollup::default(),
         })
         .collect();
     for bucket in buckets {
-        let index = bucket.start.as_second().saturating_sub(first).div_euclid(HOUR_S);
-        if let Some(hour) = usize::try_from(index).ok().and_then(|i| hours.get_mut(i)) {
-            hour.rollup.merge(&bucket.rollup);
+        let index = bucket.start.as_second().saturating_sub(first).div_euclid(width_s);
+        if let Some(span) = usize::try_from(index).ok().and_then(|i| spans.get_mut(i)) {
+            span.rollup.merge(&bucket.rollup);
         }
     }
-    hours
+    spans
 }
 
 #[cfg(test)]
@@ -172,6 +189,10 @@ mod tests {
             monitors::dom_id(&api.id)
         );
         assert!(html.contains(&api_row), "{html}");
+        assert!(
+            html.contains(r#"<td class="name"><a href="/monitors/api">api</a></td>"#),
+            "{html}"
+        );
         assert!(html.contains(r#"<span class="pill pill-up">Up</span>"#), "{html}");
         assert!(html.contains("42 ms"), "{html}");
         assert!(html.contains("100%"), "{html}");

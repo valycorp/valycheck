@@ -21,16 +21,17 @@
 //!     check ran.
 //!
 //! Both are in the Prometheus text format (0.0.4). Both are public (see the
-//! auth module); an optional bearer token for a public bind is left to the
-//! binary's wiring.
+//! auth module), unless the state carries a metrics token: then each answers
+//! `401` to a request without `Authorization: Bearer <token>`.
 
 use std::fmt;
+use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -266,12 +267,18 @@ pub(crate) async fn track(
 }
 
 /// `GET /metrics`: valycheck's own metrics.
-async fn own(State(state): State<AppState>) -> Response {
+async fn own(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(refused) = refuse(&state, &headers) {
+        return refused;
+    }
     exposition(state.metrics.encode())
 }
 
 /// `GET /metrics/monitors`: one series set per monitor, from the store.
-async fn monitors(State(state): State<AppState>) -> Response {
+async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(refused) = refuse(&state, &headers) {
+        return refused;
+    }
     let started = Instant::now();
     let statuses = load(&state.store).await;
     state.metrics.observe_store_query("metrics_monitors", started.elapsed());
@@ -279,6 +286,34 @@ async fn monitors(State(state): State<AppState>) -> Response {
         Ok(statuses) => exposition(render_monitors(statuses)),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "cannot read the monitors\n").into_response(),
     }
+}
+
+/// A `401` when the state has a metrics token and `headers` do not carry
+/// it as `Authorization: Bearer <token>`; `None` to go on.
+fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+    let expected = state.metrics_token.as_deref()?;
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
+    if given.is_some_and(|given| same_token(expected, given)) {
+        return None;
+    }
+    let challenge = [(header::WWW_AUTHENTICATE, "Bearer realm=\"valycheck\"")];
+    Some((StatusCode::UNAUTHORIZED, challenge, "a bearer token is required\n").into_response())
+}
+
+/// Whether `given` is `expected`, in a time that does not depend on where
+/// they first differ; only a length mismatch returns early.
+fn same_token(expected: &str, given: &str) -> bool {
+    let (expected, given) = (expected.as_bytes(), given.as_bytes());
+    if expected.len() != given.len() {
+        return false;
+    }
+    let diff = expected.iter().zip(given).fold(0, |acc, (a, b)| acc | (a ^ b));
+    black_box(diff) == 0
 }
 
 fn exposition(text: Result<String, fmt::Error>) -> Response {

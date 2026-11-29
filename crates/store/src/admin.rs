@@ -63,6 +63,30 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Makes `admin` the admin account, replacing the one there is, and
+    /// deletes every login session, so nobody stays logged in on the old
+    /// password.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails, or `admin` breaks the table's checks (an empty
+    /// username, a hash that is not argon2id); then nothing changes.
+    pub async fn replace_admin(&self, admin: &Admin) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO admin (id, username, password_hash) VALUES (1, ?, ?) \
+             ON CONFLICT (id) DO UPDATE SET username = excluded.username, \
+             password_hash = excluded.password_hash",
+        )
+        .bind(&admin.username)
+        .bind(&admin.password_hash)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM tower_sessions").execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// The login session store, on this database's pool. Its table comes
     /// with the migrations.
     #[must_use]
@@ -103,6 +127,45 @@ mod tests {
         let plain = Admin { password_hash: "hunter2".to_owned(), ..admin("root") };
         assert!(store.create_admin(&plain).await.is_err());
         assert_eq!(store.admin().await.unwrap(), None);
+    }
+
+    async fn sessions(store: &crate::Store) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM tower_sessions")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn replacing_the_admin_ends_every_session() {
+        let (store, _dir) = fresh().await;
+        // No admin yet: replacing creates one.
+        store.replace_admin(&admin("root")).await.unwrap();
+        assert_eq!(store.admin().await.unwrap(), Some(admin("root")));
+
+        sqlx::query(
+            "INSERT INTO tower_sessions (id, data, expiry_date) VALUES ('s', x'00', '9999')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(sessions(&store).await, 1);
+        let new = Admin {
+            password_hash: "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$b3RoZXI".to_owned(),
+            ..admin("boss")
+        };
+        store.replace_admin(&new).await.unwrap();
+        assert_eq!(store.admin().await.unwrap(), Some(new));
+        assert_eq!(sessions(&store).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_bad_replacement_changes_nothing() {
+        let (store, _dir) = fresh().await;
+        store.replace_admin(&admin("root")).await.unwrap();
+        let plain = Admin { password_hash: "hunter2".to_owned(), ..admin("root") };
+        assert!(store.replace_admin(&plain).await.is_err());
+        assert_eq!(store.admin().await.unwrap(), Some(admin("root")));
     }
 
     #[test]

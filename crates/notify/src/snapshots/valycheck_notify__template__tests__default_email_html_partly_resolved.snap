@@ -1,0 +1,28 @@
+---
+source: crates/notify/src/template.rs
+expression: message.html
+---
+<!DOCTYPE html>
+<html>
+<body style="font-family: sans-serif">
+<h3>[FIRING] api is down</h3>
+<p>Started: 2027-01-15T08:00:00Z</p>
+<table>
+<tr><td>alertname</td><td>MonitorDown</td></tr>
+<tr><td>env</td><td>prod</td></tr>
+<tr><td>kind</td><td>tcp</td></tr>
+<tr><td>monitor</td><td>api</td></tr>
+<tr><td>team</td><td>api</td></tr>
+</table>
+<h3>[RESOLVED] db is down</h3>
+<p>Started: 2027-01-15T08:00:30Z<br>Ended: 2027-01-15T08:05:00Z</p>
+<table>
+<tr><td>alertname</td><td>MonitorDown</td></tr>
+<tr><td>env</td><td>prod</td></tr>
+<tr><td>kind</td><td>tcp</td></tr>
+<tr><td>monitor</td><td>db</td></tr>
+<tr><td>team</td><td>db</td></tr>
+</table>
+<p><a href="https:&#x2f;&#x2f;up.example.com">https:&#x2f;&#x2f;up.example.com</a></p>
+</body>
+</html>

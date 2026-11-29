@@ -11,12 +11,14 @@
 //! Receivers render notifications with minijinja [`Template`]s over a
 //! [`Context`] shaped like Alertmanager's. [`WebhookNotifier`] and
 //! [`AlertmanagerNotifier`] send to one webhook or Alertmanager receiver
-//! each.
+//! each. [`EmailNotifier`] sends the email receivers' notifications through
+//! one [`Mailer`], built from the `[smtp]` table ([`Smtp`]).
 #![forbid(unsafe_code)]
 
 mod alert;
 mod alertmanager;
 mod dispatch;
+mod email;
 mod group;
 mod http;
 mod receiver;
@@ -32,13 +34,16 @@ pub use alert::{
 };
 pub use alertmanager::AlertmanagerNotifier;
 pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stopped};
+pub use email::{EmailNotifier, Mailer, Password, Smtp, SmtpAuth, SmtpTls};
 pub use group::{GroupKey, Notification, SendLog, needs_update};
 pub use http::Retries;
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };
 pub use route::{MatchOp, Matcher, Route, RouteDef, RouteTree, Timing};
-pub use template::{Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template};
+pub use template::{
+    Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_HTML, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template,
+};
 pub use webhook::{BasicAuth, Headers, WebhookNotifier};
 
 /// The alerting configuration: receivers by name and the routes to them.

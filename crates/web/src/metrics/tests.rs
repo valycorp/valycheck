@@ -163,3 +163,43 @@ fn series_labels_skip_names_the_config_would_reject() {
     assert_eq!(labels[1].1, "tcp");
     assert_eq!(labels[3].1, "1");
 }
+
+/// `GET uri` with `authorization` as the `Authorization` header, if any.
+async fn get_with(state: crate::AppState, uri: &str, authorization: Option<&str>) -> StatusCode {
+    let mut request = Request::get(uri);
+    if let Some(value) = authorization {
+        request = request.header(header::AUTHORIZATION, value);
+    }
+    let response = router(state).oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    response.status()
+}
+
+#[tokio::test]
+async fn a_metrics_token_guards_both_endpoints() {
+    let (state, _dir) = state().await;
+    let state = state.with_metrics_token("s3cret");
+    for uri in ["/metrics", "/metrics/monitors"] {
+        for (authorization, want) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("Bearer wrong!"), StatusCode::UNAUTHORIZED),
+            (Some("Bearer s3cre"), StatusCode::UNAUTHORIZED),
+            (Some("Basic s3cret"), StatusCode::UNAUTHORIZED),
+            (Some("s3cret"), StatusCode::UNAUTHORIZED),
+            (Some("Bearer s3cret"), StatusCode::OK),
+            (Some("bearer s3cret"), StatusCode::OK),
+        ] {
+            assert_eq!(
+                get_with(state.clone(), uri, authorization).await,
+                want,
+                "{uri} {authorization:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn without_a_token_the_endpoints_are_open() {
+    let (state, _dir) = state().await;
+    assert_eq!(get_with(state.clone(), "/metrics", None).await, StatusCode::OK);
+    assert_eq!(get_with(state, "/metrics/monitors", Some("Bearer any")).await, StatusCode::OK);
+}

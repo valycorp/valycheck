@@ -26,7 +26,8 @@ pub enum Receiver {
     Alertmanager(AlertmanagerReceiver),
 }
 
-/// Mail to fixed recipients. The SMTP server is configured elsewhere.
+/// Mail to fixed recipients, through the SMTP server of the `[smtp]` table
+/// (see [`Smtp`](crate::Smtp)).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailReceiver {
@@ -40,6 +41,11 @@ pub struct EmailReceiver {
     ///
     /// [`DEFAULT_EMAIL_BODY`]: crate::DEFAULT_EMAIL_BODY
     pub body: Option<Template>,
+    /// The HTML body template, rendered with HTML escaping;
+    /// [`DEFAULT_EMAIL_HTML`] when unset.
+    ///
+    /// [`DEFAULT_EMAIL_HTML`]: crate::DEFAULT_EMAIL_HTML
+    pub html: Option<Template>,
 }
 
 /// An Alertmanager-compatible webhook.
@@ -149,11 +155,9 @@ impl TryFrom<ReceiverDef> for NamedReceiver {
     }
 }
 
-/// `local@domain` with both parts non-empty and no whitespace; the SMTP
-/// library validates fully when it sends.
+/// A bare address (`local@domain`) the SMTP library accepts.
 fn is_address(address: &str) -> bool {
-    address.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
-        && !address.chars().any(char::is_whitespace)
+    address.parse::<lettre::Address>().is_ok()
 }
 
 #[cfg(test)]

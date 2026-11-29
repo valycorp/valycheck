@@ -13,6 +13,7 @@ use maud::{Markup, html};
 use valycheck_core::{Health, Labels, MonitorId};
 
 use super::charts::{Bucket, uptime_bars};
+use super::monitor_form::monitor_path;
 use super::page;
 
 /// Where the list's rows stream from.
@@ -96,7 +97,7 @@ pub fn row(row: &Row) -> Markup {
     let (class, status) = pill(row.health);
     html! {
         tr id=(id) sse-swap=(id) hx-swap="outerHTML" {
-            td.name { (row.name) }
+            td.name { a href=(monitor_path(&row.id)) { (row.name) } }
             td { span class=(class) { (status) } }
             td.num { (row.latency.map_or_else(|| "–".to_owned(), format_latency)) }
             td.num { (row.uptime.map_or_else(|| "–".to_owned(), format_percent)) }
@@ -134,7 +135,7 @@ fn group_heading(labels: &Labels) -> Markup {
 }
 
 /// The pill's class and text for a health.
-fn pill(health: Option<Health>) -> (&'static str, String) {
+pub(crate) fn pill(health: Option<Health>) -> (&'static str, String) {
     match health {
         None => ("pill pill-none", "No data".to_owned()),
         Some(Health::Up) => ("pill pill-up", "Up".to_owned()),
@@ -145,7 +146,7 @@ fn pill(health: Option<Health>) -> (&'static str, String) {
     }
 }
 
-fn format_latency(latency: Duration) -> String {
+pub(crate) fn format_latency(latency: Duration) -> String {
     match latency.as_millis() {
         0 => "<1 ms".to_owned(),
         ms => format!("{ms} ms"),
@@ -153,7 +154,7 @@ fn format_latency(latency: Duration) -> String {
 }
 
 /// Two decimals, rounded down, so 99.999% never reads as 100%.
-fn format_percent(percent: f64) -> String {
+pub(crate) fn format_percent(percent: f64) -> String {
     let floored = (percent * 100.0).floor() / 100.0;
     if floored >= 100.0 { "100%".to_owned() } else { format!("{floored:.2}%") }
 }

@@ -1,10 +1,10 @@
 ---
 id: TASK-0027
 title: 'Wire the binary and add per-kind fixture end-to-end tests'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 13:02'
+updated_date: '2026-11-29 13:09'
 labels:
   - phase-1
   - integration
@@ -32,9 +32,10 @@ main.rs wiring: config → store → scheduler → web, rollup job, SIGHUP reloa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Per-kind e2e tests pass under nextest
-- [ ] #2 `valycheck --config example.toml` runs and serves /metrics/monitors
-- [ ] #3 Committed example `valycheck.toml`
+- [x] #1 Per-kind e2e tests pass under nextest
+- [x] #2 `valycheck --config example.toml` runs and serves /metrics/monitors
+- [x] #3 Committed example `valycheck.toml`
+
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -48,6 +49,10 @@ From TASK-0031 (feat/monitor-list): give the web state the scheduler's broadcast
 From TASK-0025: wire the push endpoint with AppState::with_push(handle.pushes()) and drop the cfg_attr(not(test), expect(dead_code)) on scheduler::Handle::pushes.
 From TASK-0026 (feat/metrics): create one valycheck_web::Metrics and pass clones to Scheduler::with_metrics (remove its expect(dead_code)) and AppState::with_metrics, so /metrics shows scheduler data. Optional bearer token for /metrics and /metrics/monitors (e.g. VALYCHECK_METRICS_TOKEN): not implemented; check Authorization: Bearer in the two handlers in crates/web/src/metrics.rs, compared in constant time.
 From TASK-0033 (feat/monitor-crud): wire the web state with .with_monitor_control(Arc::new(handle.clone())) (MonitorControl is implemented for scheduler::Handle in src/control.rs) and .with_base_url(&base_url) when VALYCHECK_BASE_URL is set, so push URLs are absolute.
+
+Done in feat/wire-binary. Wiring in src/app.rs (store, scheduler with one shared Metrics, web server with with_events/with_push/with_monitor_control/with_base_url/with_metrics_token, transition log, SIGHUP Reloader); src/main.rs only parses settings and dispatches (admin subcommand, --check-config, run). Upkeep job src/jobs.rs: roll_up then prune(VALYCHECK_RETENTION) at startup and every minute, cancellable on shutdown, timed into valycheck_store_query_duration_seconds{query=roll_up|prune}. New settings: VALYCHECK_SECURE_COOKIE (default true, boolish), VALYCHECK_METRICS_TOKEN (Secret type, redacted in Debug and --check-config). Web: AppState::with_metrics_token (401 + WWW-Authenticate: Bearer on /metrics and /metrics/monitors, constant-time compare); CSRF also accepts Origin == origin of VALYCHECK_BASE_URL (csrf now from_fn_with_state); check_credentials and hash_password are pub. Store: Store::replace_admin (upsert admin + DELETE FROM tower_sessions in one transaction). valycheck admin set-password [--username] reads one stdin line (prompted twice and echoed on a terminal; no tty dependency). Handle::events() added; expect(dead_code) on Handle::pushes, Scheduler::with_metrics, Retention::as_duration removed. rustls ring provider installed at startup (root now depends on rustls with ring). The binary logs "listening on http://<addr>" so --listen 127.0.0.1:0 works. Example config: examples/valycheck.toml (every kind, two receivers, two routes). E2E: tests/e2e (real binary, temp data dir, ephemeral ports; fixtures: HTTP server, TCP open/closed/flapping port, UDP DNS responder via hickory proto, push via /push/{token}); assertions on stored beats and on the logged transitions (the event stream), and every test ends with SIGTERM and a clean exit. Deviations: ping has only an up case (gated like the unit test: skipped when no ICMP socket is permitted), TCP has no slow case (connect cannot be slowed short of the 10s timeout); DNS slow means a slow answer within the timeout stays up with its latency recorded; push slow means a late push (window passes). SIGHUP reload is tested end to end. Not done here: notify dispatcher wiring (TASK-0040). Recorded in plans/PLAN.md Decisions.
+
+From TASK-0038 (feat/receiver-email): add an optional top-level `[smtp]` table to the config file as `smtp: Option<valycheck_notify::Smtp>` and reject a config with an email receiver but no [smtp]. Build `valycheck_notify::Mailer::new(&smtp)?` at startup (reads password_env once; fails if unset) and `EmailNotifier::new(mailer, &alerting, base_url)`. EmailNotifier implements Notifier only for email receivers (errors for other names), so the Dispatcher's notifier should be a small composite that routes by receiver kind (alerting.receiver(name)) to the email / webhook / alertmanager notifiers.
 
 From TASK-0039 (feat/receiver-webhook): the dispatcher takes one Notifier, so the binary needs a small notifier that looks up Notification::receiver in Alerting::receivers() and delegates: Receiver::Webhook(r) -> valycheck_notify::WebhookNotifier::new(r, base_url), Receiver::Alertmanager(r) -> AlertmanagerNotifier::new(r, base_url) (build them once at startup/reload, keyed by name), Email -> TASK-0038's sender. base_url is VALYCHECK_BASE_URL or empty.
 

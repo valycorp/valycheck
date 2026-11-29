@@ -1,0 +1,94 @@
+# An example valycheck.toml: monitors, receivers and routes kept as code.
+#
+# Check it without starting anything:
+#   valycheck --check-config --config examples/valycheck.toml
+# Run with it:
+#   valycheck --config examples/valycheck.toml
+#
+# A monitor's name is its id. Monitors from this file are read-only in the web
+# UI. Removing one pauses it and keeps its history; bringing the name back
+# resumes it. SIGHUP reloads the file; an invalid file is refused and the
+# running config stays.
+
+# An HTTPS page: up when every assertion holds. Without `assert`, any 2xx is up.
+[[monitor]]
+name = "website"
+interval = "1m"
+retries = 2
+labels = { team = "web", env = "prod" }
+
+[monitor.check.http]
+url = "https://example.com/"
+timeout = "10s"
+assert = [
+  { status = "2xx" },
+  { body_contains = "Example Domain" },
+  { response_time = { max = "2s" } },
+  { cert_expires_after = { days = 14 } },
+]
+
+# A JSON health endpoint, read with a JSON pointer.
+[[monitor]]
+name = "api"
+interval = "30s"
+retries = 1
+labels = { team = "core", env = "prod" }
+
+[monitor.check.http]
+url = "https://api.example.com/health"
+method = "GET"
+headers = { Accept = "application/json" }
+assert = [{ json_pointer = { pointer = "/status", value = "ok" } }]
+
+# A TCP port that must accept connections.
+[[monitor]]
+name = "database"
+interval = "30s"
+labels = { team = "core", env = "prod" }
+check = { tcp = { host = "db.example.com", port = 5432 } }
+
+# A DNS answer that must contain an address, asked of a chosen resolver.
+[[monitor]]
+name = "dns"
+interval = "5m"
+labels = { team = "infra", env = "prod" }
+check = { dns = { name = "example.com", record = "A", resolver = "1.1.1.1:53" } }
+
+# ICMP echo. Needs an unprivileged ICMP socket (net.ipv4.ping_group_range) or
+# CAP_NET_RAW; without either the check is down and says so.
+[[monitor]]
+name = "gateway"
+interval = "1m"
+labels = { team = "infra", env = "staging" }
+check = { ping = { host = "192.0.2.1", count = 3 } }
+
+# A push monitor: the job calls http://<valycheck>/push/<token> when it runs
+# (add ?status=down&msg=... to report a failure). Down when no call arrives
+# within the interval plus the grace period. Use a long random token.
+[[monitor]]
+name = "nightly-backup"
+interval = "24h"
+labels = { team = "infra", env = "prod" }
+check = { push = { token = "replace-me-with-a-long-random-token", grace = "1h" } }
+
+# Where alerts go. Without receivers, alerts show in the web UI only.
+[[receiver]]
+name = "oncall-mail"
+email = { to = ["oncall@example.com"] }
+
+[[receiver]]
+name = "chat"
+webhook = { url = "https://hooks.example.com/valycheck" }
+
+# Routes match an alert's labels, first match wins; `continue = true` falls
+# through to the next route.
+[[route]]
+match = { env = "prod" }
+receiver = "oncall-mail"
+repeat = "4h"
+continue = true
+
+[[route]]
+match = { team = "infra" }
+receiver = "chat"
+group_wait = "1m"
