@@ -11,6 +11,13 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+clap.workspace = true
+jiff.workspace = true
+serde.workspace = true
+toml.workspace = true
+valycheck-core.workspace = true
+
 [workspace]
 members = [
     "crates/core",
@@ -41,10 +48,17 @@ valycheck-web = { path = "crates/web", version = "0.1.0", default-features = fal
 # Third-party dependencies, in alphabetical order. Features are enabled here
 # only when every consumer needs them; a member adds its own on top.
 axum = { version = "0.8.9", default-features = false }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+hickory-resolver = { version = "0.26.4", default-features = false }
+insta = "1.49.0"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+maud = "0.27.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+rust-embed = "8.14.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.9.1", default-features = false }
+surge-ping = "0.9.1"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }

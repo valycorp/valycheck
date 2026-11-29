@@ -1,0 +1,264 @@
+//! Runtime settings (flags and `VALYCHECK_*` variables) and `valycheck.toml`.
+//!
+//! [`Settings`] is parsed once by clap: a flag wins over its environment
+//! variable, which wins over the default. [`FileConfig`] is `valycheck.toml`,
+//! parsed into the core types and validated as a whole by [`FileConfig::load`].
+//! On SIGHUP the caller runs [`reload`], which swaps the config only when the
+//! new file is valid and returns the [`Diff`] for the scheduler to apply.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{self, Write as _},
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::Duration,
+};
+
+use clap::Parser;
+use jiff::{Span, SpanRelativeTo};
+use serde::Deserialize;
+use valycheck_core::{Monitor, MonitorId, Source};
+
+/// The shortest interval a monitor may run at.
+const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
+#[derive(Debug, Clone, Parser)]
+#[command(version, about)]
+pub struct Settings {
+    /// Directory holding the database file.
+    #[arg(long, env = "VALYCHECK_DATA_DIR", default_value = "data")]
+    pub data_dir: PathBuf,
+    /// Address the web server listens on.
+    #[arg(long, env = "VALYCHECK_LISTEN", default_value = "127.0.0.1:3001")]
+    pub listen: SocketAddr,
+    /// Log filter, such as `info` or `valycheck=debug,warn`.
+    #[arg(long, env = "VALYCHECK_LOG", default_value = "info")]
+    pub log: String,
+    /// The public URL valycheck is reached at, for links in notifications.
+    #[arg(long, env = "VALYCHECK_BASE_URL")]
+    pub base_url: Option<String>,
+    /// Path to `valycheck.toml`; without one, no monitors come from a file.
+    #[arg(long, env = "VALYCHECK_CONFIG")]
+    pub config: Option<PathBuf>,
+    /// How long raw beats are kept, such as `30d` or `720h`.
+    #[arg(long, env = "VALYCHECK_RETENTION", default_value = "30d")]
+    pub retention: Retention,
+    /// Validate the configuration, print it and exit.
+    #[arg(long)]
+    pub check_config: bool,
+}
+
+impl Settings {
+    /// Loads the file named by [`Settings::config`], or an empty config when
+    /// none is named.
+    pub fn load_file(&self) -> Result<FileConfig, ConfigError> {
+        self.config.as_deref().map_or_else(|| Ok(FileConfig::default()), FileConfig::load)
+    }
+
+    /// The effective settings and file monitors, one `key = value` per line.
+    pub fn summary(&self, file: &FileConfig) -> String {
+        let none = || "(none)".to_owned();
+        let names: Vec<&str> = file.monitors.iter().map(|m| m.name.as_str()).collect();
+        let mut out = String::new();
+        for (key, value) in [
+            ("data_dir", self.data_dir.display().to_string()),
+            ("listen", self.listen.to_string()),
+            ("log", self.log.clone()),
+            ("base_url", self.base_url.clone().unwrap_or_else(none)),
+            ("config", self.config.as_ref().map_or_else(none, |p| p.display().to_string())),
+            ("retention", self.retention.to_string()),
+            ("monitors", names.join(", ")),
+        ] {
+            let _ = writeln!(out, "{key} = {value}");
+        }
+        out
+    }
+}
+
+/// How long raw beats are kept: a positive duration where a day is 24 hours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retention {
+    duration: Duration,
+    text: String,
+}
+
+impl Retention {
+    /// The length of time as a [`Duration`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the retention job, not wired yet"))]
+    pub const fn as_duration(&self) -> Duration {
+        self.duration
+    }
+}
+
+impl FromStr for Retention {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let expected = "expected a positive duration such as \"30d\" or \"720h\"";
+        let span: Span = s.parse().map_err(|e| format!("{expected} ({e})"))?;
+        let signed = span
+            .to_duration(SpanRelativeTo::days_are_24_hours())
+            .map_err(|e| format!("{expected} ({e})"))?;
+        if !signed.is_positive() {
+            return Err(format!("{expected}; it must be greater than zero"));
+        }
+        let duration = Duration::try_from(signed).map_err(|e| e.to_string())?;
+        Ok(Self { duration, text: s.to_owned() })
+    }
+}
+
+impl fmt::Display for Retention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// `valycheck.toml`: the monitors declared as code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileConfig {
+    /// The `[[monitor]]` tables, in file order, all [`Source::File`].
+    pub monitors: Vec<Monitor>,
+}
+
+/// The file as written. `[[receiver]]` and `[[route]]` are accepted as any
+/// array of tables until alerting parses them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileDef {
+    #[serde(default)]
+    monitor: Vec<Monitor>,
+    #[serde(default, rename = "receiver")]
+    _receiver: Vec<toml::Table>,
+    #[serde(default, rename = "route")]
+    _route: Vec<toml::Table>,
+}
+
+impl FileConfig {
+    /// Reads, parses and validates the file at `path`.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
+        Self::parse(&text).map_err(|reason| ConfigError::Invalid { path: path.to_owned(), reason })
+    }
+
+    /// Parses and validates the text of a `valycheck.toml`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
+        let config = Self { monitors: def.monitor };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Checks the rules no single monitor can check on its own.
+    fn validate(&self) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for monitor in &self.monitors {
+            if !seen.insert(&monitor.id) {
+                return Err(format!("monitor name `{}` is used more than once", monitor.name));
+            }
+            if monitor.interval.as_duration() < MIN_INTERVAL {
+                return Err(format!(
+                    "monitor `{}`: interval {} is below the minimum of 1s",
+                    monitor.name, monitor.interval
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why `valycheck.toml` could not be loaded.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// The file could not be read.
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
+    /// The file does not parse, or breaks a rule.
+    Invalid {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong and where.
+        reason: String,
+    },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => write!(f, "cannot read {}: {source}", path.display()),
+            Self::Invalid { path, reason } => write!(f, "invalid {}: {reason}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read { source, .. } => Some(source),
+            Self::Invalid { .. } => None,
+        }
+    }
+}
+
+/// How the file monitors changed between two configs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Diff {
+    /// Monitors that are new, in the new file's order.
+    pub added: Vec<Monitor>,
+    /// Monitors whose definition changed, in the new file's order.
+    pub changed: Vec<Monitor>,
+    /// Monitors that are gone, by id.
+    pub removed: Vec<MonitorId>,
+}
+
+impl Diff {
+    /// Whether nothing changed.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the scheduler, not wired yet"))]
+    pub const fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// The [`Source::File`] monitors added, changed and removed going from
+/// `old` to `new`, matched by id. Other monitors are ignored.
+pub fn diff(old: &[Monitor], new: &[Monitor]) -> Diff {
+    let file = |monitors: &[Monitor]| -> Vec<Monitor> {
+        monitors.iter().filter(|m| m.source == Source::File).cloned().collect()
+    };
+    let old: BTreeMap<MonitorId, Monitor> =
+        file(old).into_iter().map(|m| (m.id.clone(), m)).collect();
+    let new = file(new);
+    let mut out = Diff::default();
+    for monitor in &new {
+        match old.get(&monitor.id) {
+            None => out.added.push(monitor.clone()),
+            Some(prev) if prev != monitor => out.changed.push(monitor.clone()),
+            Some(_) => {}
+        }
+    }
+    let kept: BTreeSet<&MonitorId> = new.iter().map(|m| &m.id).collect();
+    out.removed = old.into_keys().filter(|id| !kept.contains(id)).collect();
+    out
+}
+
+/// Reloads the file at `path` into `current` and returns what changed.
+///
+/// When the file is unreadable or invalid, `current` is left as it was and
+/// the error is returned for the caller to log.
+#[cfg_attr(not(test), expect(dead_code, reason = "called by the SIGHUP handler, not wired yet"))]
+pub fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
+    let next = FileConfig::load(path)?;
+    let changes = diff(&current.monitors, &next.monitors);
+    *current = next;
+    Ok(changes)
+}
+
+#[cfg(test)]
+mod tests;

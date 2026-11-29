@@ -1,9 +1,10 @@
 ---
 id: TASK-0015
 title: 'core: assertion evaluation'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-28 22:31'
 labels:
   - phase-1
   - core
@@ -25,6 +26,13 @@ Pure evaluation of `Assertion` against a response summary type (status, body byt
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each Assertion variant has pass/fail unit tests
-- [ ] #2 Failure reason strings are stable and tested
+- [x] #1 Each Assertion variant has pass/fail unit tests
+- [x] #2 Failure reason strings are stable and tested
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Response summary is core::HttpResponse { status, body: Vec<u8>, elapsed, cert_expires_at }. Assertion::evaluate(&response, now) and first_failure(&assertions, &response, now) -> Option<AssertionFailure>; now is passed in for cert expiry. JSON numbers compare by value (3 == 3.0); strings order lexicographically; other pairs only support ==/!=.
+<!-- SECTION:NOTES:END -->

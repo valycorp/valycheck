@@ -35,6 +35,20 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_CONFIG` | Path to `valycheck.toml` |
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 
+## Ping checks
+
+Ping checks send ICMP echo requests. valycheck first opens an unprivileged ICMP
+datagram socket, which Linux allows when the process's group is in
+`net.ipv4.ping_group_range` (many distributions set `0 2147483647`, everyone), and
+falls back to a raw socket, which needs `CAP_NET_RAW`. When neither is allowed the
+check is down with a message saying so. To allow one:
+
+```sh
+sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"   # unprivileged ping
+sudo setcap cap_net_raw+ep "$(command -v valycheck)"      # or: raw sockets
+docker run --cap-add NET_RAW ...                          # or, in Docker
+```
+
 ## Development
 
 The toolchain and gate tools are pinned in `mise.toml`:

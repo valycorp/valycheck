@@ -2,16 +2,22 @@
 //!
 //! The configuration types ([`Monitor`], [`Check`], [`Assertion`]) deserialize
 //! straight from `valycheck.toml` and reject unknown fields. The runtime types
-//! ([`Health`], [`Outcome`], [`Beat`]) describe what a check found.
+//! ([`Health`], [`Outcome`], [`Beat`]) describe what a check found; [`step()`]
+//! moves a monitor's health on each outcome, [`first_failure`] evaluates HTTP
+//! assertions and [`Rollup`] aggregates beats for charts.
 #![forbid(unsafe_code)]
 
+mod assert;
 mod assertion;
 mod check;
 mod health;
 mod interval;
 mod monitor;
 mod parse;
+mod rollup;
+mod step;
 
+pub use assert::{AssertionFailure, HttpResponse, first_failure};
 pub use assertion::{Assertion, Cmp, StatusRange};
 pub use check::{
     Check, DnsCheck, HttpCheck, Method, PingCheck, PushCheck, RecordType, TcpCheck, TlsPolicy,
@@ -20,3 +26,5 @@ pub use health::{Beat, Health, Outcome, Verdict};
 pub use interval::Interval;
 pub use monitor::{Labels, Monitor, MonitorId, Source};
 pub use parse::ParseError;
+pub use rollup::{LatencyHistogram, Rollup};
+pub use step::{Transition, step};

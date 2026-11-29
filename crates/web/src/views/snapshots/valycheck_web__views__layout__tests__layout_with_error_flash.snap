@@ -1,0 +1,36 @@
+---
+source: crates/web/src/views/layout.rs
+expression: "render(\"Monitors\", Some(&flash))"
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitors · valycheck</title>
+<link rel="stylesheet" href="/assets/app.css?v=[version]">
+<script src="/assets/htmx.min.js?v=[version]" defer>
+</script>
+</head>
+<body>
+<header class="site-header">
+<nav aria-label="Main">
+<a class="brand" href="/">valycheck</a>
+<ul>
+<li>
+<a href="/">Monitors</a>
+</li>
+<li>
+<a href="/alerts">Alerts</a>
+</li>
+</ul>
+</nav>
+</header>
+<main>
+<div id="flash">
+<div class="flash flash-error" role="alert">Could not save &lt;monitor&gt;</div>
+</div>
+<p>Body &amp; &lt;text&gt;</p>
+</main>
+</body>
+</html>
