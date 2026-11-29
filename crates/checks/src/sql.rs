@@ -17,11 +17,25 @@ use valycheck_core::{DatabaseCheck, Outcome};
 use crate::{down, up};
 
 /// Connects to the check's Postgres server and runs its query.
+///
+/// The session's `statement_timeout` is the check's timeout, unless the URL's
+/// `options` set one: dropping the connection when the probe times out does
+/// not cancel the query on the server, so the server must stop it itself.
 pub(crate) async fn postgres(check: &DatabaseCheck) -> Outcome {
     match PgConnectOptions::from_str(&check.url) {
-        Ok(options) => probe(check, options).await,
+        Ok(options) => {
+            probe(check, with_statement_timeout(options, check.timeout.as_duration())).await
+        }
         Err(err) => down(format!("invalid Postgres URL: {err}")),
     }
+}
+
+/// `options` with a `statement_timeout` of `timeout`, unless they set one.
+fn with_statement_timeout(options: PgConnectOptions, timeout: Duration) -> PgConnectOptions {
+    if options.get_options().is_some_and(|set| set.contains("statement_timeout")) {
+        return options;
+    }
+    options.options([("statement_timeout", format!("{}ms", timeout.as_millis().max(1)))])
 }
 
 /// Connects to the check's MySQL server and runs its query.
@@ -118,6 +132,17 @@ mod tests {
         assert!(reason(&outcome).starts_with("invalid Postgres URL"), "{outcome:?}");
         let outcome = mysql(&quick("mysql://h:notaport/db")).await;
         assert!(reason(&outcome).starts_with("invalid MySQL URL"), "{outcome:?}");
+    }
+
+    #[test]
+    fn postgres_sessions_get_the_check_timeout_as_statement_timeout() {
+        let options = PgConnectOptions::from_str("postgres://db/app").unwrap();
+        let options = with_statement_timeout(options, Duration::from_secs(2));
+        assert_eq!(options.get_options(), Some("-c statement_timeout=2000ms"));
+        let own =
+            PgConnectOptions::from_str("postgres://db/app?options=-c%20statement_timeout%3D5s");
+        let own = with_statement_timeout(own.unwrap(), Duration::from_secs(2));
+        assert_eq!(own.get_options(), Some("-c statement_timeout=5s"));
     }
 
     fn timeout() -> Interval {

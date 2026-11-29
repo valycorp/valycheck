@@ -323,9 +323,12 @@ impl fmt::Debug for RedisCheck {
 ///
 /// A `password` query parameter, which PostgreSQL URLs accept, is replaced too:
 /// `postgres://db/app?password=s3cret` becomes `postgres://db/app?password=***`.
+///
+/// Text without `://` is not read as a URL, so all of it is shown as `***`:
+/// it may still hold a password, as `postgres:/app:s3cret@db` does.
 #[must_use]
 pub fn redact_url(url: &str) -> Cow<'_, str> {
-    let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed(url) };
+    let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed("***") };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let tail = rest.get(authority.len()..).unwrap_or_default();
     let userinfo = authority
@@ -468,7 +471,8 @@ mod tests {
         assert_eq!(redact_url("redis://:p@ss@cache/0"), "redis://:***@cache/0");
         assert_eq!(redact_url("redis://cache/0"), "redis://cache/0");
         assert_eq!(redact_url("mysql://root@db"), "mysql://root@db");
-        assert_eq!(redact_url("not a url"), "not a url");
+        assert_eq!(redact_url("not a url"), "***");
+        assert_eq!(redact_url("postgres:/app:s3cret@db/app"), "***");
         assert_eq!(
             redact_url("postgres://db/app?sslmode=require&password=s3cret#f"),
             "postgres://db/app?sslmode=require&password=***#f"
