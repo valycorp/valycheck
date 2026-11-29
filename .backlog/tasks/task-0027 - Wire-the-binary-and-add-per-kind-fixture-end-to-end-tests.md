@@ -4,6 +4,7 @@ title: 'Wire the binary and add per-kind fixture end-to-end tests'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:05'
 labels:
   - phase-1
   - integration
@@ -35,3 +36,9 @@ main.rs wiring: config → store → scheduler → web, rollup job, SIGHUP reloa
 - [ ] #2 `valycheck --config example.toml` runs and serves /metrics/monitors
 - [ ] #3 Committed example `valycheck.toml`
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0028 (feat/web-auth): build the web state with valycheck_web::AppState::new(store, AuthConfig { secure_cookie }) and add a flag such as VALYCHECK_SECURE_COOKIE (default true) for plain-HTTP deployments. Add the `valycheck admin set-password` subcommand here (hash with argon2id like web's auth::hash_password, which can be made pub; it needs a Store method to replace the admin and should delete all rows from tower_sessions so old sessions die). Pass base_url to web if the CSRF Origin check should accept a proxied host.
+<!-- SECTION:NOTES:END -->

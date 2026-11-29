@@ -4,6 +4,7 @@ title: '/metrics and /metrics/monitors Prometheus endpoints'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 11:05'
 labels:
   - phase-1
   - metrics
@@ -29,3 +30,9 @@ Pick one crate (prometheus-client recommended: typed, no global registry). `/met
 - [ ] #1 insta snapshot of both endpoints with fixed fake data
 - [ ] #2 User labels are sanitized/validated
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-0028: the auth guard treats /metrics and /metrics/* as public, and CSRF only checks mutating methods. Protection for a public bind: an optional bearer token (e.g. VALYCHECK_METRICS_TOKEN) checked in the metrics handlers, not the session guard.
+<!-- SECTION:NOTES:END -->

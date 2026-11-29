@@ -1,0 +1,312 @@
+use argon2::password_hash::PasswordHasher;
+use argon2::{Algorithm, Argon2, Params, Version};
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use axum::response::Response;
+use tempfile::TempDir;
+use tower::ServiceExt;
+use valycheck_store::{Admin, Store};
+
+use super::limiter::MAX_FAILURES;
+use super::{
+    AuthConfig, NewAdmin, SetupForm, hash_password, is_public, is_same_origin, verify_password,
+};
+use crate::test_support::state;
+use crate::{AppState, router};
+
+const HOST: &str = "valycheck.test";
+const ORIGIN: &str = "http://valycheck.test";
+const USERNAME: &str = "admin";
+const PASSWORD: &str = "correct horse battery";
+
+struct App {
+    router: Router,
+    store: Store,
+    _dir: TempDir,
+}
+
+impl App {
+    async fn new(config: AuthConfig) -> Self {
+        let (state, dir) = state().await;
+        let store = state.store;
+        Self { router: router(AppState::new(store.clone(), config)), store, _dir: dir }
+    }
+
+    /// An app whose admin's hash uses the cheapest argon2id parameters, so
+    /// tests that log in stay fast in debug builds.
+    async fn with_admin(config: AuthConfig) -> Self {
+        let app = Self::new(config).await;
+        let params = Params::new(Params::MIN_M_COST, 1, 1, None).unwrap();
+        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+        let password_hash = argon2.hash_password(PASSWORD.as_bytes()).unwrap().to_string();
+        let admin = Admin { username: USERNAME.to_owned(), password_hash };
+        assert!(app.store.create_admin(&admin).await.unwrap());
+        app
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn get(&self, uri: &str, cookie: Option<&str>) -> Response {
+        self.send(with_cookie(Request::get(uri), cookie).body(Body::empty()).unwrap()).await
+    }
+
+    /// A form post from one of valycheck's own pages: `Origin` matches `Host`.
+    async fn post(&self, uri: &str, form: &str, cookie: Option<&str>) -> Response {
+        let request = with_cookie(Request::post(uri), cookie)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form.to_owned()))
+            .unwrap();
+        self.send(request).await
+    }
+
+    async fn login(&self, password: &str) -> Response {
+        self.post("/login", &format!("username={USERNAME}&password={password}"), None).await
+    }
+
+    /// Logs in and returns the session cookie, as a `Cookie` header value.
+    async fn session(&self) -> String {
+        let response = self.login(PASSWORD).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        session_cookie(response.headers())
+    }
+}
+
+fn with_cookie(
+    builder: axum::http::request::Builder,
+    cookie: Option<&str>,
+) -> axum::http::request::Builder {
+    match cookie {
+        Some(cookie) => builder.header(header::COOKIE, cookie),
+        None => builder,
+    }
+}
+
+fn session_cookie(headers: &HeaderMap) -> String {
+    let set = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    set.split(';').next().unwrap().to_owned()
+}
+
+fn location(response: &Response) -> &str {
+    response.headers().get(header::LOCATION).unwrap().to_str().unwrap()
+}
+
+async fn body(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn unauthenticated_requests_go_to_the_login_page() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    for uri in ["/", "/monitors/1", "/metricsx"] {
+        let response = app.get(uri, None).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+        assert_eq!(location(&response), "/login", "{uri}");
+    }
+
+    let htmx = Request::get("/").header("hx-request", "true").body(Body::empty()).unwrap();
+    let response = app.send(htmx).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers().get("hx-redirect").unwrap(), "/login");
+}
+
+#[tokio::test]
+async fn public_paths_need_no_login() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    for (uri, status) in [
+        ("/healthz", StatusCode::OK),
+        ("/assets/app.css", StatusCode::OK),
+        ("/login", StatusCode::OK),
+        // Not routed yet: the fallback answers, not the guard.
+        ("/push/token", StatusCode::NOT_FOUND),
+        ("/metrics", StatusCode::NOT_FOUND),
+        ("/metrics/monitors", StatusCode::NOT_FOUND),
+        // The admin exists, so the setup page is gone.
+        ("/setup", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(app.get(uri, None).await.status(), status, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn login_ok_sets_a_strict_secure_cookie_that_lets_requests_through() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    let response = app.login(PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+    let set = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(set.starts_with("valycheck_session="), "{set}");
+    for attribute in ["HttpOnly", "SameSite=Strict", "Secure", "Path=/"] {
+        assert!(set.contains(attribute), "{set} lacks {attribute}");
+    }
+
+    let cookie = session_cookie(response.headers());
+    // Past the guard: the fallback's 404, not a redirect.
+    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::NOT_FOUND);
+    let again = app.get("/login", Some(&cookie)).await;
+    assert_eq!(again.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&again), "/");
+}
+
+#[tokio::test]
+async fn insecure_cookie_can_be_configured() {
+    let app = App::with_admin(AuthConfig { secure_cookie: false }).await;
+    let response = app.login(PASSWORD).await;
+    let set = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(set.contains("SameSite=Strict") && !set.contains("Secure"), "{set}");
+}
+
+#[tokio::test]
+async fn login_fails_on_a_wrong_password_or_username() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    for form in ["username=admin&password=wrong", "username=root&password=correct+horse+battery"] {
+        let response = app.post("/login", form, None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{form}");
+        assert!(response.headers().get(header::SET_COOKIE).is_none(), "{form}");
+        assert!(body(response).await.contains("Wrong username or password."), "{form}");
+    }
+}
+
+#[tokio::test]
+async fn repeated_failures_lock_the_login_even_with_the_right_password() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    for _ in 0..MAX_FAILURES {
+        assert_eq!(app.login("wrong").await.status(), StatusCode::UNAUTHORIZED);
+    }
+    let response = app.login("correct+horse+battery").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    let cookie = app.session().await;
+    let logout = Request::post("/logout")
+        .header("hx-request", "true")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.send(logout).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/login");
+
+    let after = app.get("/", Some(&cookie)).await;
+    assert_eq!(after.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&after), "/login");
+}
+
+#[tokio::test]
+async fn mutating_request_without_htmx_or_same_origin_is_rejected() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    let cookie = app.session().await;
+    for origin in [None, Some("https://evil.example"), Some("null")] {
+        let mut request =
+            Request::post("/logout").header(header::HOST, HOST).header(header::COOKIE, &cookie);
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let response = app.send(request.body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin:?}");
+    }
+    // The session survived every refused logout.
+    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::NOT_FOUND);
+
+    let login = Request::post("/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("username={USERNAME}&password=x")))
+        .unwrap();
+    assert_eq!(app.send(login).await.status(), StatusCode::FORBIDDEN);
+
+    // Push clients are scripts: no CSRF check (the fallback answers).
+    let push = Request::post("/push/token").body(Body::empty()).unwrap();
+    assert_eq!(app.send(push).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn setup_creates_the_admin_once_and_logs_it_in() {
+    let app = App::new(AuthConfig::default()).await;
+    let response = app.get("/login", None).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/setup");
+    assert!(body(app.get("/setup", None).await).await.contains("Create admin"));
+
+    let mismatch = "username=admin&password=correct+horse+battery&confirm=other";
+    let response = app.post("/setup", mismatch, None).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body(response).await.contains("The passwords do not match."));
+    assert_eq!(app.store.admin().await.unwrap(), None);
+
+    let form = "username=+admin+&password=correct+horse+battery&confirm=correct+horse+battery";
+    let response = app.post("/setup", form, None).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+    let cookie = session_cookie(response.headers());
+    assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::NOT_FOUND);
+
+    let admin = app.store.admin().await.unwrap().unwrap();
+    assert_eq!(admin.username, USERNAME);
+    assert!(admin.password_hash.starts_with("$argon2id$"), "{admin:?}");
+    assert!(verify_password(PASSWORD.to_owned(), admin.password_hash).await.unwrap());
+
+    assert_eq!(app.get("/setup", None).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.post("/setup", form, None).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn public_paths() {
+    for path in ["/healthz", "/assets/app.css", "/push/abc", "/metrics", "/metrics/monitors"] {
+        assert!(is_public(path), "{path}");
+    }
+    for path in ["/", "/logout", "/metricsx", "/assets", "/push", "/healthz/x"] {
+        assert!(!is_public(path), "{path}");
+    }
+}
+
+#[test]
+fn same_origin_compares_origin_with_host() {
+    let headers = |origin: &'static str, host: &'static str| {
+        let mut map = HeaderMap::new();
+        map.insert(header::ORIGIN, HeaderValue::from_static(origin));
+        map.insert(header::HOST, HeaderValue::from_static(host));
+        map
+    };
+    assert!(is_same_origin(&headers("http://localhost:3001", "localhost:3001")));
+    assert!(is_same_origin(&headers("https://Status.Example", "status.example")));
+    assert!(!is_same_origin(&headers("http://localhost:3002", "localhost:3001")));
+    assert!(!is_same_origin(&headers("https://evil.example", "status.example")));
+    assert!(!is_same_origin(&headers("null", "status.example")));
+    assert!(!is_same_origin(&HeaderMap::new()));
+}
+
+#[test]
+fn setup_form_is_validated() {
+    let parse = |username: &str, password: &str, confirm: &str| {
+        let form = SetupForm {
+            username: username.to_owned(),
+            password: password.to_owned(),
+            confirm: confirm.to_owned(),
+        };
+        NewAdmin::parse(form).map(|new| new.username)
+    };
+    assert_eq!(parse(" admin ", PASSWORD, PASSWORD), Ok("admin".to_owned()));
+    assert!(parse("  ", PASSWORD, PASSWORD).is_err());
+    assert!(parse(&"a".repeat(65), PASSWORD, PASSWORD).is_err());
+    assert!(parse("admin", "short", "short").is_err());
+    assert!(parse("admin", PASSWORD, "other").is_err());
+    let long = "p".repeat(1025);
+    assert!(parse("admin", &long, &long).is_err());
+}
+
+#[test]
+fn hashes_are_argon2id_with_a_random_salt() {
+    let one = hash_password(PASSWORD).unwrap();
+    assert!(one.starts_with("$argon2id$v=19$"), "{one}");
+    assert_ne!(one, hash_password(PASSWORD).unwrap());
+}

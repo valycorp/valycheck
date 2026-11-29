@@ -2,13 +2,15 @@
 //!
 //! [`Store::open`] creates or opens the database file, turns on WAL and
 //! foreign keys, and runs the embedded migrations. The repositories are
-//! methods on [`Store`]: monitors, beats and each monitor's current health.
+//! methods on [`Store`]: monitors, beats, each monitor's current health, and
+//! the admin account; [`Store::sessions`] is the login session store.
 //!
 //! Queries are checked at runtime (`sqlx::query`), not at compile time, so a
 //! build needs neither a database nor offline query data; the repository
 //! tests run every query against a migrated database instead.
 #![forbid(unsafe_code)]
 
+mod admin;
 mod beats;
 mod codec;
 mod error;
@@ -21,7 +23,9 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
+pub use admin::Admin;
 pub use error::Error;
+pub use tower_sessions_sqlx_store::SqliteStore;
 
 /// The result of a store operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -98,12 +102,14 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "admin",
                 "beats",
                 "monitor_state",
                 "monitors",
                 "rollup_daily",
                 "rollup_hourly",
-                "rollup_minutely"
+                "rollup_minutely",
+                "tower_sessions"
             ]
         );
     }

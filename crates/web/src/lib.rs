@@ -1,39 +1,65 @@
 //! HTTP server: routes, server-rendered views, SSE, auth and metrics.
 //!
 //! [`router`] builds the axum [`Router`] over an [`AppState`]; [`serve`] runs it on
-//! a bound listener until a [`CancellationToken`] is cancelled.
+//! a bound listener until a [`CancellationToken`] is cancelled. Every route but
+//! a few public ones needs the admin's session.
 #![forbid(unsafe_code)]
 
 mod assets;
+mod auth;
 pub mod views;
 
 use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::routing::get;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
+use valycheck_store::Store;
+
+pub use crate::auth::AuthConfig;
 
 /// What every handler can reach.
 ///
-/// Empty for now: the store pool, the scheduler's command sender and the beat
-/// broadcast join it as those parts land. It is cloned per request, so each
-/// field is a cheap handle (a pool, a sender, an `Arc`).
-#[derive(Clone, Debug, Default)]
+/// The scheduler's command sender and the beat broadcast join it as those
+/// parts land. It is cloned per request, so each field is a cheap handle (a
+/// pool, a sender, an `Arc`).
+#[derive(Clone, Debug)]
 #[non_exhaustive]
-pub struct AppState {}
+pub struct AppState {
+    store: Store,
+    auth: AuthConfig,
+    limiter: Arc<auth::Limiter>,
+}
 
-/// Builds the application router: every route, with request tracing.
+impl AppState {
+    /// The state over `store`, with sessions set up by `auth`.
+    #[must_use]
+    pub fn new(store: Store, auth: AuthConfig) -> Self {
+        Self { store, auth, limiter: Arc::default() }
+    }
+}
+
+/// Builds the application router: every route, behind the CSRF check and the
+/// admin guard, with sessions and request tracing.
 ///
 /// Embedded assets are under `/assets/`; any unknown path gets the HTML
-/// `404` page.
+/// `404` page (after login, so the guard gives nothing away).
 pub fn router(state: AppState) -> Router {
+    let sessions = auth::session_layer(&state.store, state.auth);
     Router::new()
         .route("/healthz", get(healthz))
         .route("/assets/{*path}", get(assets::serve))
+        .merge(auth::routes())
         .fallback(views::not_found)
+        .layer(middleware::from_fn(auth::require_admin))
+        .layer(middleware::from_fn(auth::csrf))
+        .layer(sessions)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -41,7 +67,8 @@ pub fn router(state: AppState) -> Router {
 /// Serves [`router`] on `listener` until `shutdown` is cancelled.
 ///
 /// On cancellation the server stops accepting connections and returns once the
-/// in-flight requests have finished.
+/// in-flight requests have finished. Each request carries its peer address,
+/// which login rate limiting keys on.
 ///
 /// # Errors
 ///
@@ -51,12 +78,29 @@ pub async fn serve(
     state: AppState,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
-    axum::serve(listener, router(state)).with_graceful_shutdown(shutdown.cancelled_owned()).await
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app).with_graceful_shutdown(shutdown.cancelled_owned()).await
 }
 
 /// Liveness probe: the process is up and serving HTTP.
 async fn healthz() -> (StatusCode, &'static str) {
     (StatusCode::OK, "ok")
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use tempfile::TempDir;
+    use valycheck_store::Store;
+
+    use super::{AppState, AuthConfig};
+
+    /// State over a fresh database in a temporary directory, removed when the
+    /// returned guard drops.
+    pub async fn state() -> (AppState, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        (AppState::new(store, AuthConfig::default()), dir)
+    }
 }
 
 #[cfg(test)]
@@ -71,11 +115,13 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt;
 
-    use super::{AppState, router, serve};
+    use super::test_support::state;
+    use super::{router, serve};
 
     async fn get(uri: &str) -> (StatusCode, String) {
+        let (state, _dir) = state().await;
         let request = Request::get(uri).body(Body::empty()).unwrap();
-        let response = router(AppState::default()).oneshot(request).await.unwrap();
+        let response = router(state).oneshot(request).await.unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
@@ -87,8 +133,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_route_is_not_found() {
-        assert_eq!(get("/nope").await.0, StatusCode::NOT_FOUND);
+    async fn unknown_route_needs_login() {
+        assert_eq!(get("/nope").await.0, StatusCode::SEE_OTHER);
     }
 
     async fn http_get(addr: SocketAddr, path: &str) -> String {
@@ -105,7 +151,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let token = CancellationToken::new();
-        let server = tokio::spawn(serve(listener, AppState::default(), token.clone()));
+        let (state, _dir) = state().await;
+        let server = tokio::spawn(serve(listener, state, token.clone()));
 
         let response = http_get(addr, "/healthz").await;
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
