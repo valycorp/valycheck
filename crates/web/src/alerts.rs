@@ -19,7 +19,7 @@ use axum::extract::{Form, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::routing::{get, post};
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt as _, stream};
 use jiff::Timestamp;
 use maud::Markup;
 use serde::Deserialize;
@@ -39,10 +39,9 @@ const RESOLVED_SHOWN: u32 = 20;
 const HISTORY_SHOWN: u32 = 100;
 /// How many sends each receiver's history shows.
 const SENDS_SHOWN: u32 = 10;
-/// The group key a test send is logged under. A real group key is
-/// `<route path>:{...}`, so it never reads `test`, and a log row with
-/// nothing firing never counts as a group's last send.
-pub const TEST_GROUP_KEY: &str = "test";
+/// The group key a test send is logged under, the one the test
+/// notification is sent under.
+pub use valycheck_notify::TEST_GROUP_KEY;
 
 /// Some stored alert changed: one fired or one resolved. The alerts page
 /// re-reads the store on each, so the change is stored before it is sent.
@@ -144,7 +143,8 @@ async fn events(
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let feed =
         Feed { store: state.store, changes: state.alerts.subscribe(), pending: VecDeque::new() };
-    Sse::new(stream::unfold(feed, Feed::next)).keep_alive(KeepAlive::default())
+    let feed = stream::unfold(feed, Feed::next).take_until(state.shutdown.cancelled_owned());
+    Sse::new(feed).keep_alive(KeepAlive::default())
 }
 
 /// One subscriber's position in the alert broadcast.

@@ -9,6 +9,11 @@
 //! or in maintenance. [`Alerts::reload`] swaps in a reloaded config's
 //! receivers and routes; the dispatcher regroups its alerts by the new
 //! routes.
+//!
+//! The web follows alerting through two handles: the dispatcher stores
+//! alerts through [`Announced`], which sends an [`AlertChanged`] after each
+//! stored change, and [`Receivers`] is the receivers page's
+//! [`TestSender`].
 
 use std::{
     collections::BTreeMap,
@@ -23,13 +28,18 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use valycheck_core::{Event, Health, MonitorId};
 use valycheck_notify::{
-    Alerting, AlertmanagerNotifier, Clock, DispatchHandle, Dispatcher, EmailNotifier, Mailer,
-    Notification, Notifier, Receiver, Smtp, WebhookNotifier,
+    Alert, AlertStore, Alerting, AlertmanagerNotifier, Clock, DispatchHandle, Dispatcher,
+    EmailNotifier, Fingerprint, Mailer, Notification, Notifier, Receiver, SendLog, Smtp,
+    WebhookNotifier,
 };
 use valycheck_store::Store;
-use valycheck_web::Metrics;
+use valycheck_web::{AlertChanged, AppState, Metrics, TestFuture, TestSender};
 
 use crate::config::FileConfig;
+
+/// How many alert changes may wait for a slow alerts page; one that falls
+/// further behind re-reads the store anyway.
+const CHANGES_CAPACITY: usize = 64;
 
 /// One receiver's notifier.
 #[derive(Debug, Clone)]
@@ -124,6 +134,52 @@ impl Notifier for Receivers {
     }
 }
 
+/// A test send goes through the receiver's own notifier and counts in
+/// `valycheck_notifications_total` like any send. The web logs it in the
+/// receiver's send history and warns when it fails, so nothing is logged
+/// here.
+impl TestSender for Receivers {
+    fn send_test<'a>(&'a self, receiver: &'a str) -> TestFuture<'a> {
+        Box::pin(async move { self.notify(&Notification::test(receiver, Timestamp::now())).await })
+    }
+}
+
+/// The dispatcher's [`AlertStore`]: the store, sending an [`AlertChanged`]
+/// to `changes` after each alert it stores, so the alerts page follows.
+#[derive(Debug, Clone)]
+struct Announced {
+    store: Store,
+    changes: broadcast::Sender<AlertChanged>,
+}
+
+impl AlertStore for Announced {
+    async fn save_alert(&self, monitor: &MonitorId, alert: &Alert) -> valycheck_store::Result<()> {
+        AlertStore::save_alert(&self.store, monitor, alert).await?;
+        // No page open, nobody to tell.
+        let _ = self.changes.send(AlertChanged { monitor: monitor.clone() });
+        Ok(())
+    }
+
+    async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+        AlertStore::open_alerts(&self.store).await
+    }
+
+    async fn latest_alerts(
+        &self,
+        fingerprints: &[Fingerprint],
+    ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+        AlertStore::latest_alerts(&self.store, fingerprints).await
+    }
+
+    async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
+        AlertStore::record_send(&self.store, send).await
+    }
+
+    async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
+        AlertStore::last_sends(&self.store).await
+    }
+}
+
 /// What the running receivers were built from.
 struct Applied {
     alerting: Alerting,
@@ -136,6 +192,8 @@ struct Applied {
 pub struct Alerts {
     dispatch: DispatchHandle,
     receivers: Receivers,
+    /// Sent after each stored alert change.
+    changes: broadcast::Sender<AlertChanged>,
     applied: Applied,
     base_url: String,
 }
@@ -160,16 +218,29 @@ impl Alerts {
         let receivers =
             Receivers::new(senders(&file.alerting, mailer.as_ref(), base_url)?, metrics);
         let routes = file.alerting.routes().clone();
+        let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
+        let store = Announced { store, changes: changes.clone() };
         let (dispatcher, dispatch) =
             Dispatcher::new(routes, store, receivers.clone(), Clock::system(), shutdown);
         let task = tokio::spawn(dispatcher.run());
         let applied = Applied { alerting: file.alerting.clone(), smtp: file.smtp.clone(), mailer };
-        Ok((Self { dispatch, receivers, applied, base_url: base_url.to_owned() }, task))
+        let base_url = base_url.to_owned();
+        Ok((Self { dispatch, receivers, changes, applied, base_url }, task))
     }
 
     /// The dispatcher's handle.
     pub fn handle(&self) -> DispatchHandle {
         self.dispatch.clone()
+    }
+
+    /// `state` with the web's view of alerting: the stored alert changes
+    /// for the alerts page, and the receivers, listed as they were at
+    /// start, with test sends through the running ones.
+    pub fn wire_web(&self, state: AppState) -> AppState {
+        state
+            .with_alert_events(self.changes.clone())
+            .with_receivers(self.applied.alerting.receivers())
+            .with_test_sender(Arc::new(self.receivers.clone()))
     }
 
     /// Resolves the open alerts of `monitors`, which left the config.
@@ -253,5 +324,47 @@ pub async fn forward(
         if handed.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use valycheck_core::{Check, Labels, Monitor, Source, TcpCheck};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn each_stored_alert_change_is_announced_after_it_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let monitor = Monitor {
+            id: MonitorId::new("api"),
+            name: "api".to_owned(),
+            interval: "1h".parse().unwrap(),
+            retries: 0,
+            labels: Labels::new(),
+            source: Source::File,
+            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
+        };
+        store.insert_monitor(&monitor).await.unwrap();
+        let (changes, mut announced) = broadcast::channel(4);
+        let store = Announced { store, changes };
+
+        let mut alert = Alert::firing(&monitor, Timestamp::now());
+        store.save_alert(&monitor.id, &alert).await.unwrap();
+        let changed = announced.try_recv().unwrap();
+        assert_eq!(changed, AlertChanged { monitor: monitor.id.clone() });
+        // Already stored when announced.
+        assert_eq!(AlertStore::open_alerts(&store).await.unwrap().len(), 1);
+
+        alert.resolve(Timestamp::now());
+        store.save_alert(&monitor.id, &alert).await.unwrap();
+        assert_eq!(announced.try_recv().unwrap(), changed);
+        assert_eq!(AlertStore::open_alerts(&store).await.unwrap().len(), 0);
+
+        // Nobody listening is no error.
+        drop(announced);
+        store.save_alert(&monitor.id, &alert).await.unwrap();
+        store.store.close().await;
     }
 }

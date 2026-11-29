@@ -75,6 +75,9 @@ pub struct AppState {
     /// Sends the receivers page's test notifications; without one the
     /// button says tests are not available.
     test_sender: Option<Arc<dyn TestSender>>,
+    /// Cancelled when [`serve`] stops: the live streams end with it, as the
+    /// server waits for every open response before it returns.
+    shutdown: CancellationToken,
 }
 
 impl AppState {
@@ -96,6 +99,7 @@ impl AppState {
             alerts: broadcast::channel(1).0,
             receivers: Arc::new([]),
             test_sender: None,
+            shutdown: CancellationToken::new(),
         }
     }
 
@@ -209,9 +213,9 @@ pub fn router(state: AppState) -> Router {
 
 /// Serves [`router`] on `listener` until `shutdown` is cancelled.
 ///
-/// On cancellation the server stops accepting connections and returns once the
-/// in-flight requests have finished. Each request carries its peer address,
-/// which login rate limiting keys on.
+/// On cancellation the server stops accepting connections, ends the live
+/// event streams and returns once the in-flight requests have finished. Each
+/// request carries its peer address, which login rate limiting keys on.
 ///
 /// # Errors
 ///
@@ -221,6 +225,7 @@ pub async fn serve(
     state: AppState,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
+    let state = AppState { shutdown: shutdown.clone(), ..state };
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app).with_graceful_shutdown(shutdown.cancelled_owned()).await
 }
