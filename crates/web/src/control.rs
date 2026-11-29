@@ -1,0 +1,40 @@
+//! How the web reaches the scheduler: [`MonitorControl`], which the binary
+//! implements over its command channel. `crates/web` cannot name the
+//! scheduler, so this trait is the whole contract.
+
+use std::fmt;
+use std::pin::Pin;
+
+use valycheck_core::{Monitor, MonitorId};
+
+/// What a [`MonitorControl`] call returns: boxed, so the trait can be used
+/// as `dyn MonitorControl`.
+pub type ControlFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), SchedulerStopped>> + Send + 'a>>;
+
+/// Starts, restarts and stops monitor tasks after the web changed the store.
+///
+/// Each call only queues the change; the monitor's definition and health are
+/// what the store holds when the scheduler applies it.
+pub trait MonitorControl: fmt::Debug + Send + Sync + 'static {
+    /// Starts `monitor`, which is already stored, or restarts it if it runs.
+    fn add(&self, monitor: Monitor) -> ControlFuture<'_>;
+    /// Restarts the monitor from its stored definition and health (a paused
+    /// monitor then runs no checks), or stops it when it is no longer stored.
+    fn restart(&self, id: MonitorId) -> ControlFuture<'_>;
+    /// Stops the monitor.
+    fn remove(&self, id: MonitorId) -> ControlFuture<'_>;
+}
+
+/// The scheduler has stopped and takes no more changes. The store already
+/// holds the change, so it applies when valycheck next starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchedulerStopped;
+
+impl fmt::Display for SchedulerStopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the scheduler has stopped")
+    }
+}
+
+impl std::error::Error for SchedulerStopped {}

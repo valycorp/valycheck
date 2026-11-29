@@ -254,6 +254,17 @@ own random token.
   from the store, so one that returns unchanged is revived too; until the UI can pause file monitors, Paused on a file
   monitor means "not in the config". Deleting such orphans is a UI action (TASK-0033). Logging is `tracing` with `tracing-subscriber` (fmt,
   env-filter) driven by `VALYCHECK_LOG`.
+- 2026-11-29: monitor management in the UI. Forms post as plain same-origin HTML forms (`/monitors/new`,
+  `/monitors/{id}/edit`, `/monitors/{id}/{pause,resume,delete}`); htmx only adds assertion rows and confirms a
+  delete. A form parses through the core types plus `Monitor::check_rules` (minimum interval 1s, reserved labels),
+  which `valycheck.toml` now applies too; `RESERVED_LABELS` moved to core (notify keeps an equal copy, held equal by a
+  test). A UI monitor's id is `ui-` plus 16 random hex digits; a push token is 256 random bits as hex, made on create
+  and kept on edit (getrandom, already in the tree via argon2). The web reaches the scheduler through
+  `valycheck_web::MonitorControl` (add / restart / remove), implemented by the binary's `Handle`. Only UI monitors
+  can be paused: Paused on a file monitor keeps meaning "left the config", so no second marker is needed. Every
+  change to a file monitor is refused with 403, except deleting one that has left the config (Paused).
+  Pausing is `set_state(Paused)` then a restart; a beat already in flight when the pause lands can overwrite the
+  state, the same race the config sync's pause of removed file monitors has.
 
 ## Handoff: next session
 

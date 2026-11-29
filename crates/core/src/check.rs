@@ -46,8 +46,13 @@ pub struct HttpCheck {
     pub assertions: Vec<Assertion>,
 }
 
+impl HttpCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+}
+
 const fn default_http_timeout() -> Interval {
-    Interval::from_secs(10)
+    HttpCheck::DEFAULT_TIMEOUT
 }
 
 /// An HTTP request method, written in capitals (`"GET"`).

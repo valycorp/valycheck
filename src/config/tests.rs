@@ -242,3 +242,8 @@ fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
     assert_eq!(current, before);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn core_reserves_the_labels_alerts_set() {
+    assert_eq!(valycheck_core::RESERVED_LABELS, valycheck_notify::RESERVED_LABELS);
+}

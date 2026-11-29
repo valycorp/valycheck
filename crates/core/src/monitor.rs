@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::Deserialize;
 
@@ -64,6 +64,34 @@ pub struct Monitor {
     pub source: Source,
     /// What to check.
     pub check: Check,
+}
+
+/// The shortest interval a monitor may run at.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The labels alerts set themselves (`alertname`, `monitor`, `kind`), so a
+/// monitor may not set them.
+pub const RESERVED_LABELS: [&str; 3] = ["alertname", "monitor", "kind"];
+
+impl Monitor {
+    /// Checks the rules a monitor's types cannot carry on their own: the
+    /// interval is at least [`MIN_INTERVAL`] and no label is reserved
+    /// ([`RESERVED_LABELS`]). `valycheck.toml` and the web forms both apply
+    /// them, so a monitor breaks them nowhere.
+    ///
+    /// # Errors
+    ///
+    /// A sentence naming the rule broken, such as
+    /// `interval 500ms is below the minimum of 1s`.
+    pub fn check_rules(&self) -> Result<(), String> {
+        if self.interval.as_duration() < MIN_INTERVAL {
+            return Err(format!("interval {} is below the minimum of 1s", self.interval));
+        }
+        if let Some(label) = RESERVED_LABELS.iter().find(|l| self.labels.contains_key(**l)) {
+            return Err(format!("label `{label}` is reserved; alerts set it themselves"));
+        }
+        Ok(())
+    }
 }
 
 /// A `[[monitor]]` table as written in `valycheck.toml`.
@@ -233,6 +261,26 @@ check = { push = { token = "s3cret", grace = "5m" } }
         assert_eq!(dns.resolver, Some("1.1.1.1:53".parse().unwrap()));
         assert_eq!(ping.count.get(), 3);
         assert_eq!(push.grace, Some("5m".parse().unwrap()));
+    }
+
+    #[test]
+    fn check_rules_reject_short_intervals_and_reserved_labels() {
+        let mut monitor = parse_one(PLAN_EXAMPLE);
+        assert_eq!(monitor.check_rules(), Ok(()));
+        monitor.interval = "1s".parse().unwrap();
+        assert_eq!(monitor.check_rules(), Ok(()));
+        monitor.interval = "500ms".parse().unwrap();
+        assert_eq!(
+            monitor.check_rules(),
+            Err("interval 500ms is below the minimum of 1s".to_owned())
+        );
+        monitor.interval = "30s".parse().unwrap();
+        for label in RESERVED_LABELS {
+            let mut labelled = monitor.clone();
+            labelled.labels.insert(label.to_owned(), "x".to_owned());
+            let err = labelled.check_rules().unwrap_err();
+            assert!(err.contains(&format!("label `{label}` is reserved")), "{err}");
+        }
     }
 
     #[test]

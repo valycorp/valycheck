@@ -4,7 +4,7 @@ title: 'web: monitor list with live status over SSE'
 status: To Do
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 11:05'
+updated_date: '2026-11-29 12:23'
 labels:
   - phase-2
   - web
@@ -38,4 +38,7 @@ List page grouped by labels, status pill, last latency, uptime 24h. axum `Sse` e
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-0028: "/" is behind the admin guard but not routed yet (login redirects to "/"). Logout is POST /logout (hx-post or a plain form; both pass CSRF); add a logout button to the nav, which views::layout does not have yet.
+
+From TASK-0033: link each monitor row to /monitors/{id}/edit and add a 'New monitor' link to /monitors/new; views::monitor_form::monitor_path(id) percent-encodes the id (file monitor ids are names). Delete redirects to /.
+
 <!-- SECTION:NOTES:END -->

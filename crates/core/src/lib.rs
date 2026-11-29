@@ -24,7 +24,7 @@ pub use check::{
 };
 pub use health::{Beat, Health, Outcome, Verdict};
 pub use interval::Interval;
-pub use monitor::{Labels, Monitor, MonitorId, Source};
+pub use monitor::{Labels, MIN_INTERVAL, Monitor, MonitorId, RESERVED_LABELS, Source};
 pub use parse::ParseError;
 pub use rollup::{LatencyHistogram, Rollup};
 pub use step::{Transition, step};

@@ -7,6 +7,8 @@
 
 mod assets;
 mod auth;
+mod control;
+mod manage;
 pub mod views;
 
 use std::io;
@@ -23,6 +25,7 @@ use tower_http::trace::TraceLayer;
 use valycheck_store::Store;
 
 pub use crate::auth::AuthConfig;
+pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
 
 /// What every handler can reach.
 ///
@@ -35,13 +38,34 @@ pub struct AppState {
     store: Store,
     auth: AuthConfig,
     limiter: Arc<auth::Limiter>,
+    /// Told about every monitor the web adds, changes or deletes; without
+    /// one, changes reach the scheduler when it next starts.
+    control: Option<Arc<dyn MonitorControl>>,
+    /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
+    /// without a trailing slash, for push URLs.
+    base_url: Option<Arc<str>>,
 }
 
 impl AppState {
     /// The state over `store`, with sessions set up by `auth`.
     #[must_use]
     pub fn new(store: Store, auth: AuthConfig) -> Self {
-        Self { store, auth, limiter: Arc::default() }
+        Self { store, auth, limiter: Arc::default(), control: None, base_url: None }
+    }
+
+    /// Tells `control` about monitor changes made in the web UI.
+    #[must_use]
+    pub fn with_monitor_control(mut self, control: Arc<dyn MonitorControl>) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// The public URL valycheck is reached at, such as
+    /// `https://status.example.com`; push URLs are shown under it.
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = Some(base_url.trim_end_matches('/').into());
+        self
     }
 }
 
@@ -56,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/assets/{*path}", get(assets::serve))
         .merge(auth::routes())
+        .merge(manage::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn(auth::csrf))

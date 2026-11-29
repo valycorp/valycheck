@@ -3167,6 +3167,7 @@ dependencies = [
  "valycheck-core",
  "valycheck-notify",
  "valycheck-store",
+ "valycheck-web",
 ]
 
 [[package]]
@@ -3227,15 +3228,18 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "getrandom 0.4.3",
  "insta",
  "jiff",
  "maud",
  "roxmltree",
  "rust-embed",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml",
  "tower",
  "tower-http 0.7.1",
  "tower-sessions",
