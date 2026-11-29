@@ -4,6 +4,9 @@
 //! a bound listener until a [`CancellationToken`] is cancelled.
 #![forbid(unsafe_code)]
 
+mod assets;
+pub mod views;
+
 use std::io;
 
 use axum::Router;
@@ -23,9 +26,14 @@ use tower_http::trace::TraceLayer;
 pub struct AppState {}
 
 /// Builds the application router: every route, with request tracing.
+///
+/// Embedded assets are under `/assets/`; any unknown path gets the HTML
+/// `404` page.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/assets/{*path}", get(assets::serve))
+        .fallback(views::not_found)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

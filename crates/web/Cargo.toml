@@ -10,11 +10,14 @@ publish = false
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
+maud = { workspace = true, features = ["axum"] }
+rust-embed.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 tower-http = { workspace = true, features = ["trace"] }
 
 [dev-dependencies]
+insta.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
 tower = { workspace = true, features = ["util"] }
 
