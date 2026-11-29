@@ -32,10 +32,22 @@ pub(crate) async fn postgres(check: &DatabaseCheck) -> Outcome {
 
 /// `options` with a `statement_timeout` of `timeout`, unless they set one.
 fn with_statement_timeout(options: PgConnectOptions, timeout: Duration) -> PgConnectOptions {
-    if options.get_options().is_some_and(|set| set.contains("statement_timeout")) {
+    if options.get_options().is_some_and(sets_statement_timeout) {
         return options;
     }
     options.options([("statement_timeout", format!("{}ms", timeout.as_millis().max(1)))])
+}
+
+/// Whether the command-line `options` of a Postgres session assign
+/// `statement_timeout`, as `-c statement_timeout=5s`, `-cstatement_timeout=5s`
+/// or `--statement-timeout=5s` do; a value that merely mentions it does not.
+fn sets_statement_timeout(options: &str) -> bool {
+    options.split_whitespace().any(|word| {
+        let setting = word.strip_prefix("--").or_else(|| word.strip_prefix("-c")).unwrap_or(word);
+        setting
+            .split_once('=')
+            .is_some_and(|(name, _)| name.replace('-', "_") == "statement_timeout")
+    })
 }
 
 /// Connects to the check's MySQL server and runs its query.
@@ -143,6 +155,15 @@ mod tests {
             PgConnectOptions::from_str("postgres://db/app?options=-c%20statement_timeout%3D5s");
         let own = with_statement_timeout(own.unwrap(), Duration::from_secs(2));
         assert_eq!(own.get_options(), Some("-c statement_timeout=5s"));
+    }
+
+    #[test]
+    fn only_an_assignment_sets_statement_timeout() {
+        assert!(sets_statement_timeout("-c statement_timeout=5s"));
+        assert!(sets_statement_timeout("-c search_path=x -cstatement_timeout=5s"));
+        assert!(sets_statement_timeout("--statement-timeout=5s"));
+        assert!(!sets_statement_timeout("-c application_name=statement_timeout"));
+        assert!(!sets_statement_timeout("-c statement_timeouts=5s"));
     }
 
     fn timeout() -> Interval {

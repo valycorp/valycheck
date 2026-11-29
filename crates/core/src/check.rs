@@ -348,7 +348,11 @@ fn redact_query_password(tail: &str) -> Cow<'_, str> {
     let Some((path, after)) = tail.split_once('?') else { return Cow::Borrowed(tail) };
     let (query, fragment) = after.find('#').map_or((after, ""), |at| after.split_at(at));
     let is_password = |pair: &str| {
-        pair.split_once('=').is_some_and(|(key, _)| percent_decoded(key) == b"password")
+        pair.split_once('=').is_some_and(|(key, _)| {
+            // URL parsers drop ASCII tabs and newlines before they read the key.
+            let key: String = key.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+            percent_decoded(&key) == b"password"
+        })
     };
     if !query.split('&').any(is_password) {
         return Cow::Borrowed(tail);
@@ -490,6 +494,7 @@ mod tests {
             redact_url("postgres://db/app?pass%2Bword=x"),
             "postgres://db/app?pass%2Bword=x"
         );
+        assert_eq!(redact_url("postgres://db/app?pass\tword=x"), "postgres://db/app?password=***");
     }
 
     #[test]
