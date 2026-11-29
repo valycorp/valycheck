@@ -8,6 +8,7 @@
 mod assets;
 mod auth;
 mod control;
+mod detail;
 mod list;
 mod manage;
 mod metrics;
@@ -142,6 +143,7 @@ pub fn router(state: AppState) -> Router {
         .merge(list::routes())
         .merge(push::routes())
         .merge(manage::routes())
+        .merge(detail::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))

@@ -248,3 +248,59 @@ main {
 .danger {
     color: var(--down);
 }
+
+/* Monitor detail. */
+
+.monitor-detail h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1rem;
+}
+
+.detail-header h1 {
+    margin-bottom: 0.25rem;
+}
+
+.detail-header .meta {
+    margin: 0;
+    color: var(--muted);
+}
+
+.stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.5rem;
+    margin: 1rem 0;
+}
+
+.stats dt {
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+
+.stats dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.range-tabs,
+.pager {
+    display: flex;
+    gap: 1rem;
+    margin: 1rem 0 0;
+}
+
+.range-tabs [aria-current="page"] {
+    font-weight: 700;
+    color: var(--fg);
+}
+
+.chart {
+    max-width: 100%;
+    margin-bottom: 0.5rem;
+    overflow-x: auto;
+}
+
+.monitor-table .time {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
