@@ -67,9 +67,11 @@ valycheck-web = { path = "crates/web", version = "0.1.0", default-features = fal
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }
 axum = { version = "0.8.9", default-features = false }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+data-encoding = "2.11.1"
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
 hickory-resolver = { version = "0.26.4", default-features = false }
+hmac = "0.13.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
@@ -81,6 +83,7 @@ minijinja = { version = "3.1.0", default-features = false }
 percent-encoding = "2.3.2"
 prometheus-client = { version = "0.26.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+qrcode = { version = "0.15.0", default-features = false }
 rcgen = { version = "0.14.10", default-features = false }
 reqwest = { version = "0.13.5", default-features = false }
 roxmltree = "0.21.2"
@@ -89,6 +92,8 @@ rustls = { version = "0.23.46", default-features = false }
 rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false }
 surge-ping = "0.9.1"
 tempfile = "3.27.0"
