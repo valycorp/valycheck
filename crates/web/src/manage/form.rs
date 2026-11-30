@@ -446,7 +446,11 @@ impl MonitorForm {
             port: optional(&self.port).map_or(Ok(SnmpCheck::DEFAULT_PORT), |port| {
                 number("Port", port, "a number from 0 to 65535")
             })?,
-            community: required("Community", &self.community)?.to_owned(),
+            // Spaces are part of an SNMP community, so it is kept as typed.
+            community: {
+                required("Community", &self.community)?;
+                self.community.clone()
+            },
             oid: parsed::<Oid>("OID", required("OID", &self.oid)?)?,
             expect: optional(&self.snmp_value)
                 .map(|value| {
@@ -878,5 +882,11 @@ assert = [
         assert!(err.starts_with("Comparison: `around` is not one of the choices"), "{err}");
         snmp.community = " ".to_owned();
         assert_eq!(parse(&snmp).unwrap_err().0, "Community is required.");
+        snmp.snmp_op = "eq".to_owned();
+        snmp.community = " s3cret ".to_owned();
+        let monitor = parse(&snmp).unwrap();
+        let Check::Snmp(parsed) = &monitor.check else { panic!("not snmp") };
+        assert_eq!(parsed.community, " s3cret ");
+        assert_eq!(parse(&MonitorForm::from_monitor(&monitor)), Ok(monitor));
     }
 }
