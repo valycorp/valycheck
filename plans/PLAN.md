@@ -544,11 +544,16 @@ own random token.
 
 ## Handoff: next session
 
-State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker, Postgres, MySQL, Redis, WebSocket, MQTT, SNMP and SMTP checks, which completes it. `ops backlog` gives the overview of `.backlog/`.
+State on 2026-11-30: phases 0-6 are done. From phase 7, TOTP (TASK-0057), API tokens with the read-only JSON API
+(TASK-0058) and the optional Postgres store (TASK-0056) are done, as are TLS for MQTT and Redis and WebSocket headers
+(TASK-0059..0061). `ops backlog` gives the overview of `.backlog/`.
 
-Open work, all ready to start:
+Open work:
 
-- **Phase 7** (by demand): chat receivers (TASK-0054), TOTP and API tokens (TASK-0055) and an optional Postgres
-  store (TASK-0056).
+- **Parked**: chat receivers (TASK-0054), until asked for.
+- **Small follow-ups**: the HTTP check's Debug shows header values; unknown `/api/` paths answer the HTML 404, not
+  JSON; TOTP recovery codes can only be renewed by turning TOTP off and on.
+- **CodeRabbit**: PRs #49 (TOTP), #50 (API tokens) and #51 (Postgres) merged without a final review round (rate
+  limit), so a review of those areas is still owed.
 
 Not decided yet: publishing the Docker image to GHCR.
