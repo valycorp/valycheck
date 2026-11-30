@@ -413,3 +413,7 @@ a.label:hover {
 .receiver form {
     margin-bottom: 0.75rem;
 }
+
+/* API tokens: a token just made, shown once. */
+.new-token { margin: 1rem 0; }
+.new-token input { width: 100%; font-family: ui-monospace, monospace; }

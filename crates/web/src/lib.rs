@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod alerts;
+mod api;
 mod assets;
 mod auth;
 mod badge;
@@ -18,6 +19,7 @@ mod metrics;
 mod push;
 mod sse;
 mod status;
+mod tokens;
 pub mod views;
 
 use std::collections::BTreeMap;
@@ -68,7 +70,8 @@ pub struct AppState {
     base_url: Option<Arc<str>>,
     /// The public status pages, from `valycheck.toml`.
     status_pages: Arc<[StatusPage]>,
-    /// The bearer token the metrics endpoints require; open without one.
+    /// The bearer token the metrics endpoints require, besides API tokens
+    /// with the `metrics` scope; open without either.
     metrics_token: Option<Arc<str>>,
     /// Sent after each change to the stored alerts, which the alerts page
     /// follows.
@@ -159,7 +162,8 @@ impl AppState {
     }
 
     /// `/metrics` and `/metrics/monitors` answer only requests carrying
-    /// `Authorization: Bearer <token>`.
+    /// `Authorization: Bearer <token>`, with this token or an API token
+    /// holding the `metrics` scope.
     #[must_use]
     pub fn with_metrics_token(mut self, token: &str) -> Self {
         self.metrics_token = Some(token.into());
@@ -219,6 +223,8 @@ pub fn router(state: AppState) -> Router {
         .merge(detail::routes())
         .merge(alerts::routes())
         .merge(maintenance::routes())
+        .merge(tokens::routes())
+        .merge(api::routes())
         .fallback(views::not_found)
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))

@@ -28,6 +28,9 @@ expression: "render(\"Monitors\", Some(&flash))"
 <li>
 <a href="/maintenance">Maintenance</a>
 </li>
+<li>
+<a href="/tokens">API tokens</a>
+</li>
 </ul>
 <form class="logout" method="post" action="/logout">
 <button type="submit">Log out</button>
