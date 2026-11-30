@@ -4,7 +4,9 @@
 //! TLS (`wss://`) is set up here with tokio-rustls on the ring provider,
 //! verifying with the platform verifier as the HTTP check's reqwest does, so
 //! the server certificate's expiry is seen as the HTTP check sees it.
-//! tungstenite only speaks the WebSocket protocol over the stream. Messages
+//! tungstenite only speaks the WebSocket protocol over the stream. The
+//! check's headers are parsed as the HTTP check parses its own and added to
+//! the upgrade request; their values never reach a down reason. Messages
 //! are capped at [`MAX_BODY`]; the check's timeout covers everything from
 //! the TCP connect to the reply.
 
@@ -38,7 +40,11 @@ use tokio_tungstenite::{
 use url::Url;
 use valycheck_core::{Outcome, TlsPolicy, Verdict, WebSocketCheck};
 
-use crate::{down, http::MAX_BODY, not_after};
+use crate::{
+    down,
+    http::{MAX_BODY, header_map},
+    not_after,
+};
 
 /// The most characters of a reply a down reason quotes.
 const MAX_SHOWN: usize = 100;
@@ -129,8 +135,11 @@ async fn exchange<S>(check: &WebSocketCheck, url: &Url, stream: S) -> Result<(),
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let request =
+    let mut request =
         url.as_str().into_client_request().map_err(|e| format!("invalid upgrade request: {e}"))?;
+    // Replaces a header the request already has (`Host`); `check_rules`
+    // keeps the handshake's own out.
+    request.headers_mut().extend(header_map(&check.headers)?);
     let config =
         WebSocketConfig::default().max_message_size(Some(MAX_BODY)).max_frame_size(Some(MAX_BODY));
     let (mut ws, _response) =
@@ -259,6 +268,7 @@ impl ServerCertVerifier for AcceptAnyCert {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeMap,
         net::SocketAddr,
         sync::atomic::{AtomicBool, Ordering},
         time::Duration,
@@ -267,7 +277,8 @@ mod tests {
     use axum::{
         Router,
         extract::ws::{self, WebSocket, WebSocketUpgrade},
-        http::StatusCode,
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
         routing::get,
     };
     use tokio::net::TcpListener;
@@ -283,15 +294,30 @@ mod tests {
     static CLOSED_CLEANLY: AtomicBool = AtomicBool::new(false);
 
     /// `/echo` echoes data messages, `/hello` greets first, `/close` closes
-    /// at once with a reason, `/silent` never says anything and `/plain` is
-    /// an ordinary page that does not upgrade.
+    /// at once with a reason, `/silent` never says anything, `/plain` is
+    /// an ordinary page that does not upgrade and `/auth` upgrades only a
+    /// request with `Authorization: Bearer t0ken`, then sends the
+    /// `X-Probe` and `Host` it saw.
     fn app() -> Router {
         Router::new()
+            .route("/auth", get(auth))
             .route("/echo", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(echo) }))
             .route("/hello", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(hello) }))
             .route("/close", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(close) }))
             .route("/silent", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(silent) }))
             .route("/plain", get(|| async { (StatusCode::OK, "not a socket") }))
+    }
+
+    async fn auth(headers: HeaderMap, ws: WebSocketUpgrade) -> axum::response::Response {
+        let seen = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        if seen("authorization").as_deref() != Some("Bearer t0ken") {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let saw = format!("probe={:?} host={:?}", seen("x-probe"), seen("host"));
+        ws.on_upgrade(move |mut socket| async move {
+            let _ = socket.send(ws::Message::Text(saw.into())).await;
+            while socket.recv().await.is_some() {}
+        })
     }
 
     async fn echo(mut socket: WebSocket) {
@@ -333,6 +359,7 @@ mod tests {
     fn check(url: String, send: Option<&str>, expect: Option<&str>) -> WebSocketCheck {
         WebSocketCheck {
             url,
+            headers: BTreeMap::new(),
             send: send.map(str::to_owned),
             expect: expect.map(str::to_owned),
             timeout: "2s".parse().unwrap(),
@@ -372,6 +399,40 @@ mod tests {
         assert!(closed.await.is_ok(), "the check sent no close frame");
         let any = run(&check(format!("ws://{addr}/hello"), None, Some(""))).await;
         assert_eq!(any.verdict, Verdict::Up, "{any:?}");
+    }
+
+    #[tokio::test]
+    async fn headers_go_with_the_upgrade_request() {
+        let addr = serve().await;
+        let url = format!("ws://{addr}/auth");
+        let without = run(&check(url.clone(), None, None)).await;
+        assert_eq!(
+            reason(&without),
+            "the server answered 401 Unauthorized instead of switching protocols"
+        );
+
+        let mut with = check(url, None, Some(""));
+        with.headers.insert("Authorization".into(), "Bearer t0ken".into());
+        with.headers.insert("X-Probe".into(), "hello".into());
+        with.headers.insert("Host".into(), "virtual.example".into());
+        with.expect = Some(r#"probe=Some("hello") host=Some("virtual.example")"#.into());
+        let outcome = run(&with).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_header_is_down_without_its_value() {
+        let addr = serve().await;
+        let mut bad_name = check(format!("ws://{addr}/silent"), None, None);
+        bad_name.headers.insert("bad header".into(), "x".into());
+        assert!(reason(&run(&bad_name).await).starts_with("invalid header name \"bad header\""));
+
+        let mut bad_value = check(format!("ws://{addr}/silent"), None, None);
+        bad_value.headers.insert("Authorization".into(), "s3cret\nmore".into());
+        let outcome = run(&bad_value).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("invalid value for header \"Authorization\""), "{reason}");
+        assert!(!reason.contains("s3cret"), "{reason}");
     }
 
     #[tokio::test]
