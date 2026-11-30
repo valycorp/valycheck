@@ -251,6 +251,8 @@ async fn disable(
         return refused(&state, &session, message).await;
     }
     state.limiter.succeed(client);
-    state.store.disable_totp().await.map_err(internal)?;
+    // Only the key the code was checked against: another session may have
+    // replaced it since.
+    state.store.disable_totp_key(&totp.secret).await.map_err(internal)?;
     Ok(Redirect::to("/account").into_response())
 }

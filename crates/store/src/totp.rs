@@ -121,19 +121,43 @@ impl Store {
         Ok(u64::try_from(count).unwrap_or_default())
     }
 
-    /// Turns the second factor off, deleting the key and every recovery
-    /// code; false when it was off already.
+    /// Turns the second factor off, whatever its key, deleting the key and
+    /// every recovery code; false when it was off already.
     ///
     /// # Errors
     ///
     /// When a query fails; then nothing changes.
     pub async fn disable_totp(&self) -> Result<bool> {
+        self.delete_totp(None).await
+    }
+
+    /// Turns the second factor off if its key is still `secret`, the key a
+    /// code was just checked against; false when it is off or another key
+    /// has been enrolled since, which is then left alone.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails; then nothing changes.
+    pub async fn disable_totp_key(&self, secret: &[u8]) -> Result<bool> {
+        self.delete_totp(Some(secret)).await
+    }
+
+    /// Deletes the key, only if it is `secret` when given, and then the
+    /// recovery codes, only if a key was deleted: codes stored by an
+    /// enrolment that won a race belong to its key.
+    async fn delete_totp(&self, secret: Option<&[u8]>) -> Result<bool> {
         let done = with_pool!(self, pool => {
             let mut tx = pool.begin().await?;
-            let done = sqlx::query("DELETE FROM admin_totp").execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
+            let key = match secret {
+                Some(secret) => sqlx::query("DELETE FROM admin_totp WHERE secret = $1").bind(secret),
+                None => sqlx::query("DELETE FROM admin_totp"),
+            };
+            let done = key.execute(&mut *tx).await?.rows_affected();
+            if done == 1 {
+                sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
+            }
             tx.commit().await?;
-            done.rows_affected()
+            done
         });
         Ok(done == 1)
     }
@@ -200,9 +224,26 @@ pub(crate) mod tests {
             // A code checked against another key is not accepted.
             assert!(!store.accept_totp_step(b"another key, 20 byte", 12).await.unwrap());
 
-            assert!(store.disable_totp().await.unwrap());
+            assert!(!store.disable_totp_key(b"another key, 20 byte").await.unwrap(), "not its key");
+            assert!(store.totp().await.unwrap().is_some());
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
+            assert!(store.disable_totp_key(SECRET).await.unwrap());
             assert!(!store.disable_totp().await.unwrap());
             assert_eq!(store.totp().await.unwrap(), None);
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
+
+            // Off already: codes stored meanwhile are not touched.
+            with_pool!(store, pool => {
+                sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
+                    .bind(hash('d'))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+            assert!(!store.disable_totp().await.unwrap());
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
+            assert!(store.enable_totp(SECRET, 1, &[]).await.unwrap());
+            assert!(store.disable_totp().await.unwrap());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
             assert!(!store.accept_totp_step(SECRET, 100).await.unwrap(), "off: nothing to accept");
         }
