@@ -79,7 +79,7 @@ impl Check {
         match self {
             Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
             Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
-            Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
+            Self::Redis(redis) => url_scheme(&redis.url, &["redis", "rediss"]),
             Self::Smtp(smtp) => smtp.check_rules(),
             Self::Mqtt(mqtt) => {
                 url_scheme(&mqtt.url, &["mqtt"])?;
@@ -321,8 +321,9 @@ impl fmt::Debug for DatabaseCheck {
 /// A connection to a Redis server that answers `PING`, after `AUTH` and
 /// `SELECT` when the URL asks for them.
 ///
-/// `url` is `redis://[[username]:password@]host[:port][/db]`, so it may hold a
-/// password: [`fmt::Debug`] shows it as [`redact_url`] does.
+/// `url` is `redis://[[username]:password@]host[:port][/db]`, or `rediss://`
+/// for TLS, so it may hold a password: [`fmt::Debug`] shows it as
+/// [`redact_url`] does.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedisCheck {
@@ -332,14 +333,19 @@ pub struct RedisCheck {
     /// when left out.
     #[serde(default = "default_database_timeout")]
     pub timeout: Interval,
+    /// Whether to verify a `rediss://` server's certificate; verified when
+    /// left out.
+    #[serde(default)]
+    pub tls: TlsPolicy,
 }
 
 impl fmt::Debug for RedisCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { url, timeout } = self;
+        let Self { url, timeout, tls } = self;
         f.debug_struct("RedisCheck")
             .field("url", &redact_url(url))
             .field("timeout", timeout)
+            .field("tls", tls)
             .finish()
     }
 }
@@ -972,7 +978,7 @@ mod tests {
         let Check::Redis(redis) = check(r#"redis = { url = "redis://cache" }"#) else {
             panic!("not redis");
         };
-        assert_eq!(redis.timeout, Interval::from_secs(10));
+        assert_eq!((redis.timeout, redis.tls), (Interval::from_secs(10), TlsPolicy::Verify));
         assert!(toml::from_str::<Check>(r#"redis = { url = "redis://c", query = "x" }"#).is_err());
     }
 
@@ -982,6 +988,7 @@ mod tests {
             (r#"postgres = { url = "postgres://db/app", query = "SELECT 2" }"#, "postgres"),
             (r#"mysql = { url = "mysql://db/app" }"#, "mysql"),
             (r#"redis = { url = "redis://cache/1" }"#, "redis"),
+            (r#"redis = { url = "rediss://cache/1", tls = "insecure" }"#, "redis"),
         ] {
             let parsed = check(text);
             assert_eq!(parsed.kind(), kind);
@@ -996,6 +1003,7 @@ mod tests {
             r#"postgres = { url = "postgresql://db/app" }"#,
             r#"mysql = { url = "mysql://db/app" }"#,
             r#"redis = { url = "redis://cache" }"#,
+            r#"redis = { url = "rediss://cache" }"#,
             r#"tcp = { host = "h", port = 1 }"#,
         ] {
             assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
@@ -1005,8 +1013,8 @@ mod tests {
             err,
             "URL `mysql://u:***@db/app` must start with `postgres://` or `postgresql://`"
         );
-        let err = check(r#"redis = { url = "rediss://cache" }"#).check_rules().unwrap_err();
-        assert!(err.ends_with("must start with `redis://`"), "{err}");
+        let err = check(r#"redis = { url = "http://cache" }"#).check_rules().unwrap_err();
+        assert!(err.ends_with("must start with `redis://` or `rediss://`"), "{err}");
         assert!(check(r#"mysql = { url = "db" }"#).check_rules().is_err());
     }
 

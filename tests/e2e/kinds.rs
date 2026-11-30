@@ -177,21 +177,29 @@ fn redis(addr: impl std::fmt::Display, timeout: &str) -> String {
     format!("{{ redis = {{ url = \"redis://{addr}\", timeout = \"{timeout}\" }} }}")
 }
 
+fn rediss(addr: impl std::fmt::Display, tls: &str) -> String {
+    format!("{{ redis = {{ url = \"rediss://{addr}\", tls = \"{tls}\", timeout = \"5s\" }} }}")
+}
+
 fn sql(kind: &str, port: u16) -> String {
     format!("{{ {kind} = {{ url = \"{kind}://valycheck:pw@127.0.0.1:{port}/app\" }} }}")
 }
 
-/// Redis against a fixture speaking just enough RESP. Postgres and MySQL
-/// need a real server to be up, so here they only go down against a closed
-/// port; their containers are tested in the checks crate.
+/// Redis against a fixture speaking just enough RESP, in plain text and over
+/// TLS with a self-signed certificate. Postgres and MySQL need a real server
+/// to be up, so here they only go down against a closed port; their
+/// containers are tested in the checks crate.
 #[tokio::test(flavor = "multi_thread")]
 async fn database_monitors() {
     let up = fixtures::redis_server(fixtures::Redis::Up).await;
     let flapping = fixtures::redis_server(fixtures::Redis::Flapping).await;
     let slow = fixtures::redis_server(fixtures::Redis::Slow).await;
+    let tls = fixtures::redis_tls_server().await;
     let closed = fixtures::closed_port().await;
     let config = [
         monitor("redis-up", 0, &redis(up, "5s")),
+        monitor("rediss-up", 0, &rediss(tls, "insecure")),
+        monitor("rediss-verified", 0, &rediss(tls, "verify")),
         monitor("redis-down", 0, &redis(format!("127.0.0.1:{closed}"), "5s")),
         monitor("redis-flapping", 0, &redis(flapping, "5s")),
         monitor("redis-slow", 0, &redis(slow, "100ms")),
@@ -204,6 +212,11 @@ async fn database_monitors() {
     let store = app.store().await;
 
     app.expect(&store, "redis-up", UP, &[]).await;
+    let expiry: jiff::Timestamp = fixtures::SMTP_CERT_EXPIRY.parse().unwrap();
+    let up = app.expect(&store, "rediss-up", UP, &[]).await;
+    assert!(up.iter().all(|beat| beat.outcome.cert_expires_at == Some(expiry)), "{up:?}");
+    let rejected = app.expect(&store, "rediss-verified", DOWN, TO_DOWN).await;
+    assert!(reason(&rejected[0]).starts_with("TLS handshake failed"), "{rejected:?}");
     let down = app.expect(&store, "redis-down", DOWN, TO_DOWN).await;
     assert!(reason(&down[0]).contains("connecting to 127.0.0.1"), "{down:?}");
     let flaps = app.expect(&store, "redis-flapping", FLAPPING, FLAPS).await;
