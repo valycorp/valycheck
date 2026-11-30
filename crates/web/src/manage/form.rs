@@ -19,8 +19,11 @@ use serde::de::DeserializeOwned;
 use valycheck_core::{
     Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
     MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
+    WebSocketCheck,
 };
-use valycheck_core::{ContainerName, DockerCheck, DockerHost, Oid, SnmpCheck, SnmpExpect};
+use valycheck_core::{
+    ContainerName, DockerCheck, DockerHost, MqttCheck, Oid, SnmpCheck, SnmpExpect,
+};
 
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,11 +49,15 @@ pub(crate) enum Kind {
     Docker,
     /// [`Check::Snmp`].
     Snmp,
+    /// [`Check::Mqtt`].
+    Mqtt,
+    /// [`Check::WebSocket`].
+    WebSocket,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -61,6 +68,8 @@ impl Kind {
         Self::Redis,
         Self::Docker,
         Self::Snmp,
+        Self::Mqtt,
+        Self::WebSocket,
     ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
@@ -76,6 +85,8 @@ impl Kind {
             Self::Redis => "redis",
             Self::Docker => "docker",
             Self::Snmp => "snmp",
+            Self::Mqtt => "mqtt",
+            Self::WebSocket => "websocket",
         }
     }
 
@@ -92,6 +103,8 @@ impl Kind {
             Self::Redis => "Redis",
             Self::Docker => "Docker",
             Self::Snmp => "SNMP",
+            Self::Mqtt => "MQTT",
+            Self::WebSocket => "WebSocket",
         }
     }
 
@@ -113,6 +126,8 @@ impl Kind {
             Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
             Check::Snmp(_) => Self::Snmp,
+            Check::Mqtt(_) => Self::Mqtt,
+            Check::WebSocket(_) => Self::WebSocket,
         }
     }
 }
@@ -183,6 +198,14 @@ pub(crate) struct MonitorForm {
     pub snmp_op: String,
     /// The value an SNMP value is compared with; blank accepts any value.
     pub snmp_value: String,
+    /// An MQTT topic filter; blank to only connect.
+    pub topic: String,
+    /// Text an MQTT message must contain; blank for any.
+    pub contains: String,
+    /// The message a WebSocket check sends; blank for none.
+    pub send: String,
+    /// The text a WebSocket check's reply must contain; blank to await none.
+    pub expect: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -235,38 +258,14 @@ impl MonitorForm {
             let row = form.assertions.last_mut();
             match (key.as_str(), row) {
                 ("kind", _) => kind = Some(value),
-                ("name", _) => form.name = value,
-                ("interval", _) => form.interval = value,
-                ("retries", _) => form.retries = value,
-                ("labels", _) => form.labels = value,
                 ("badges", _) => form.badges = true,
-                ("url", _) => form.url = value,
-                ("method", _) => form.method = value,
-                ("headers", _) => form.headers = value,
-                ("timeout", _) => form.timeout = value,
-                ("tls", _) => form.tls = value,
-                ("host", _) => form.host = value,
-                ("port", _) => form.port = value,
-                ("count", _) => form.count = value,
-                ("dns_name", _) => form.dns_name = value,
-                ("record", _) => form.record = value,
-                ("resolver", _) => form.resolver = value,
-                ("expected", _) => form.expected = value,
-                ("grace", _) => form.grace = value,
-                ("query", _) => form.query = value,
-                ("container", _) => form.container = value,
-                ("docker_host", _) => form.docker_host = value,
-                ("community", _) => form.community = value,
-                ("oid", _) => form.oid = value,
-                ("snmp_op", _) => form.snmp_op = value,
-                ("snmp_value", _) => form.snmp_value = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
                 ("assert_pointer", Some(row)) => row.pointer = value,
                 ("assert_op", Some(row)) => row.op = value,
                 ("assert_value", Some(row)) => row.value = value,
-                _ => {}
+                (key, _) => form.set(key, value),
             }
         }
         form.kind = match kind.as_deref().map(Kind::parse) {
@@ -278,6 +277,42 @@ impl MonitorForm {
             None => return error("Kind: the form did not say which check it is."),
         };
         Ok(form)
+    }
+
+    /// Sets the text field named `key`; an unknown key is ignored.
+    fn set(&mut self, key: &str, value: String) {
+        let field = match key {
+            "name" => &mut self.name,
+            "interval" => &mut self.interval,
+            "retries" => &mut self.retries,
+            "labels" => &mut self.labels,
+            "url" => &mut self.url,
+            "method" => &mut self.method,
+            "headers" => &mut self.headers,
+            "timeout" => &mut self.timeout,
+            "tls" => &mut self.tls,
+            "host" => &mut self.host,
+            "port" => &mut self.port,
+            "count" => &mut self.count,
+            "dns_name" => &mut self.dns_name,
+            "record" => &mut self.record,
+            "resolver" => &mut self.resolver,
+            "expected" => &mut self.expected,
+            "grace" => &mut self.grace,
+            "query" => &mut self.query,
+            "container" => &mut self.container,
+            "docker_host" => &mut self.docker_host,
+            "community" => &mut self.community,
+            "oid" => &mut self.oid,
+            "snmp_op" => &mut self.snmp_op,
+            "snmp_value" => &mut self.snmp_value,
+            "topic" => &mut self.topic,
+            "contains" => &mut self.contains,
+            "send" => &mut self.send,
+            "expect" => &mut self.expect,
+            _ => return,
+        };
+        *field = value;
     }
 
     /// The form showing `monitor`.
@@ -295,17 +330,20 @@ impl MonitorForm {
         form
     }
 
+    /// Fills the fields of an HTTP check from it.
+    fn show_http(&mut self, http: &HttpCheck) {
+        self.url.clone_from(&http.url);
+        self.method = variant_name(&http.method);
+        self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
+        self.timeout = http.timeout.to_string();
+        self.tls = variant_name(&http.tls);
+        self.assertions = http.assertions.iter().map(row_of).collect();
+    }
+
     /// Fills the fields of `check`'s kind from it.
     fn show_check(&mut self, check: &Check) {
         match check {
-            Check::Http(http) => {
-                self.url.clone_from(&http.url);
-                self.method = variant_name(&http.method);
-                self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
-                self.timeout = http.timeout.to_string();
-                self.tls = variant_name(&http.tls);
-                self.assertions = http.assertions.iter().map(row_of).collect();
-            }
+            Check::Http(http) => self.show_http(http),
             Check::Tcp(tcp) => {
                 self.host.clone_from(&tcp.host);
                 self.port = tcp.port.to_string();
@@ -335,6 +373,19 @@ impl MonitorForm {
             Check::Docker(docker) => {
                 self.container = docker.container.to_string();
                 self.docker_host = docker.host.to_string();
+            }
+            Check::WebSocket(ws) => {
+                self.url.clone_from(&ws.url);
+                self.send = ws.send.clone().unwrap_or_default();
+                self.expect = ws.expect.clone().unwrap_or_default();
+                self.timeout = ws.timeout.to_string();
+                self.tls = variant_name(&ws.tls);
+            }
+            Check::Mqtt(mqtt) => {
+                self.url.clone_from(&mqtt.url);
+                self.topic = mqtt.topic.clone().unwrap_or_default();
+                self.contains = mqtt.contains.clone().unwrap_or_default();
+                self.timeout = mqtt.timeout.to_string();
             }
             Check::Snmp(snmp) => self.show_snmp(snmp),
         }
@@ -389,16 +440,9 @@ impl MonitorForm {
                 url: required("URL", &self.url)?.to_owned(),
                 timeout: self.database_timeout()?,
             }),
-            Kind::Docker => Check::Docker(DockerCheck {
-                container: parsed::<ContainerName>(
-                    "Container",
-                    required("Container", &self.container)?,
-                )?,
-                host: optional(&self.docker_host)
-                    .map(|h| parsed::<DockerHost>("Docker host", h))
-                    .transpose()?
-                    .unwrap_or_default(),
-            }),
+            Kind::Docker => Check::Docker(self.docker()?),
+            Kind::Mqtt => Check::Mqtt(self.mqtt()?),
+            Kind::WebSocket => Check::WebSocket(self.websocket()?),
             Kind::Snmp => Check::Snmp(self.snmp()?),
         };
         let badges = self.badges;
@@ -424,6 +468,43 @@ impl MonitorForm {
                 .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
             tls: variant("TLS", &self.tls)?,
             assertions,
+        })
+    }
+
+    fn docker(&self) -> Parsed<DockerCheck> {
+        Ok(DockerCheck {
+            container: parsed::<ContainerName>(
+                "Container",
+                required("Container", &self.container)?,
+            )?,
+            host: optional(&self.docker_host)
+                .map(|h| parsed::<DockerHost>("Docker host", h))
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
+    fn mqtt(&self) -> Parsed<MqttCheck> {
+        Ok(MqttCheck {
+            url: required("URL", &self.url)?.to_owned(),
+            // Spaces are significant in topics and payloads: kept as typed.
+            topic: verbatim(&self.topic),
+            contains: verbatim(&self.contains),
+            timeout: optional(&self.timeout)
+                .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+        })
+    }
+
+    fn websocket(&self) -> Parsed<WebSocketCheck> {
+        // Blank is absent; anything else is kept as typed, spaces included.
+        let text = |value: &str| optional(value).map(|_| value.to_owned());
+        Ok(WebSocketCheck {
+            url: required("URL", &self.url)?.to_owned(),
+            send: text(&self.send),
+            expect: text(&self.expect),
+            timeout: optional(&self.timeout)
+                .map_or(Ok(WebSocketCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+            tls: variant("TLS", &self.tls)?,
         })
     }
 
@@ -544,6 +625,11 @@ fn required<'a>(label: &str, value: &'a str) -> Parsed<&'a str> {
 /// `value` trimmed, or `None` when blank.
 fn optional(value: &str) -> Option<&str> {
     Some(value.trim()).filter(|v| !v.is_empty())
+}
+
+/// `value` as typed, spaces included, unless it is blank.
+fn verbatim(value: &str) -> Option<String> {
+    Some(value).filter(|v| !v.trim().is_empty()).map(str::to_owned)
 }
 
 fn duration(label: &str, value: &str) -> Parsed<Interval> {
@@ -679,6 +765,13 @@ assert = [
                 r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.5.0", expect = { value = "core-sw1" } }"#,
             ),
             check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#),
+            check(
+                r#"mqtt = { url = "mqtt://u:p@broker", topic = "a/+", contains = "on", timeout = "2s" }"#,
+            ),
+            check(r#"mqtt = { url = "mqtt://broker" }"#),
+            check(
+                r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
+            ),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -804,6 +897,24 @@ assert = [
     }
 
     #[test]
+    fn websocket_fields_need_a_ws_url_and_keep_text_as_typed() {
+        let mut ws = MonitorForm::new(Kind::WebSocket);
+        ws.name = "socket".to_owned();
+        ws.url = "https://h/ws".to_owned();
+        let err = parse(&ws).unwrap_err().0;
+        assert!(err.ends_with("must start with `ws://` or `wss://`."), "{err}");
+        ws.url = "ws://h/ws".to_owned();
+        ws.send = "  ".to_owned();
+        assert_eq!(parse(&ws).unwrap().check, check(r#"websocket = { url = "ws://h/ws" }"#));
+        ws.send = " ping ".to_owned();
+        ws.expect = " pong ".to_owned();
+        assert_eq!(
+            parse(&ws).unwrap().check,
+            check(r#"websocket = { url = "ws://h/ws", send = " ping ", expect = " pong " }"#)
+        );
+    }
+
+    #[test]
     fn invalid_fields_of_other_kinds_name_the_field() {
         let mut tcp = MonitorForm::new(Kind::Tcp);
         tcp.name = "db".to_owned();
@@ -888,5 +999,28 @@ assert = [
         let Check::Snmp(parsed) = &monitor.check else { panic!("not snmp") };
         assert_eq!(parsed.community, " s3cret ");
         assert_eq!(parse(&MonitorForm::from_monitor(&monitor)), Ok(monitor));
+    }
+
+    #[test]
+    fn mqtt_fields_follow_the_topic_rules() {
+        let mut mqtt = MonitorForm::new(Kind::Mqtt);
+        mqtt.name = "broker".to_owned();
+        mqtt.url = "mqtt://broker".to_owned();
+        mqtt.contains = "online".to_owned();
+        let err = parse(&mqtt).unwrap_err().0;
+        assert_eq!(err, "`contains` needs a `topic` to read messages from.");
+        mqtt.topic = "a/#/b".to_owned();
+        let err = parse(&mqtt).unwrap_err().0;
+        assert!(err.starts_with("Topic `a/#/b` may hold `#` only"), "{err}");
+        mqtt.topic = " home/door ".to_owned();
+        mqtt.contains = " on ".to_owned();
+        let Check::Mqtt(parsed) = parse(&mqtt).unwrap().check else { panic!("not mqtt") };
+        assert_eq!(
+            (parsed.topic.as_deref(), parsed.contains.as_deref()),
+            (Some(" home/door "), Some(" on "))
+        );
+        mqtt.topic = " ".to_owned();
+        mqtt.contains = String::new();
+        assert_eq!(parse(&mqtt).unwrap().check, check(r#"mqtt = { url = "mqtt://broker" }"#));
     }
 }

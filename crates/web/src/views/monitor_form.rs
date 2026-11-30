@@ -223,13 +223,13 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                 Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
                 Kind::Docker => (docker_fields(form)),
                 Kind::Snmp => (snmp_fields(form)),
+                Kind::Mqtt => (mqtt_fields(form)),
+                Kind::WebSocket => (websocket_fields(form)),
             }
         }
     }
 }
 
-/// A database check's fields: the connection URL, the query (not for
-/// Redis, which sends `PING`) and the timeout.
 /// The fields of a Docker check.
 fn docker_fields(form: &MonitorForm) -> Markup {
     html! {
@@ -258,6 +258,44 @@ fn snmp_fields(form: &MonitorForm) -> Markup {
     }
 }
 
+/// The fields of an MQTT check: the broker URL, the optional topic and
+/// payload text, and the timeout.
+fn mqtt_fields(form: &MonitorForm) -> Markup {
+    html! {
+        (text("Broker URL", "url", &form.url,
+            Some("Such as mqtt://user:password@host:1883. No TLS (mqtts://) yet.")))
+        (text("Topic", "topic", &form.topic,
+            Some("Wait for a message on this topic filter (a retained one counts); blank to only connect.")))
+        (text("Message contains", "contains", &form.contains,
+            Some("Text the message must contain; blank for any message. Needs a topic.")))
+        (text("Timeout", "timeout", &form.timeout,
+            Some("For connecting and waiting for the message together.")))
+    }
+}
+
+/// The fields of a WebSocket check.
+fn websocket_fields(form: &MonitorForm) -> Markup {
+    html! {
+        (text("URL", "url", &form.url, Some("Such as wss://example.com/socket.")))
+        (text("Send", "send", &form.send, Some("A text message sent once connected; blank for none.")))
+        (text("Expect", "expect", &form.expect,
+            Some("Text the first message back must contain; blank to await no reply.")))
+        (text("Timeout", "timeout", &form.timeout,
+            Some("For connecting, the handshake and the exchange together.")))
+        (select("TLS", "tls", &form.tls, &tls_choices()))
+    }
+}
+
+/// The choices of the TLS select, by policy.
+fn tls_choices() -> [(String, String); 2] {
+    [
+        (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
+        (variant_name(&TlsPolicy::Insecure), "Accept any certificate".to_owned()),
+    ]
+}
+
+/// A database check's fields: the connection URL, the query (not for
+/// Redis, which sends `PING`) and the timeout.
 fn database_fields(form: &MonitorForm) -> Markup {
     let (example, timeout) = match form.kind {
         Kind::Postgres => (
@@ -319,17 +357,13 @@ fn http_fields(form: &MonitorForm) -> Markup {
         let name = variant_name(&m);
         (name.clone(), name)
     });
-    let tls = [
-        (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
-        (variant_name(&TlsPolicy::Insecure), "Accept any certificate".to_owned()),
-    ];
     html! {
         label for="url" { "URL" }
         input #url type="url" name="url" value=(form.url) required;
         (select("Method", "method", &form.method, &methods))
         (textarea("Headers", "headers", &form.headers, "One Name: value per line."))
         (text("Timeout", "timeout", &form.timeout, None))
-        (select("TLS", "tls", &form.tls, &tls))
+        (select("TLS", "tls", &form.tls, &tls_choices()))
         fieldset.assertions {
             legend { "Assertions" }
             p.hint { "All must hold. With none, the status must be 2xx. Clear a row's kind to remove it." }

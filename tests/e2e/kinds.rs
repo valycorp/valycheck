@@ -284,3 +284,80 @@ async fn snmp_monitors() {
     assert!(reason(&retries[0]).ends_with("failed: no such object"), "{retries:?}");
     app.stop().await;
 }
+
+fn mqtt(addr: impl std::fmt::Display, extra: &str) -> String {
+    format!("{{ mqtt = {{ url = \"mqtt://{addr}\"{extra} }} }}")
+}
+
+/// MQTT monitors against a fixture broker speaking just enough MQTT 3.1.1.
+/// The up monitor subscribes and waits for its message; the others connect
+/// only.
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_monitors() {
+    let up = fixtures::mqtt_server(fixtures::Mqtt::Up).await;
+    let flapping = fixtures::mqtt_server(fixtures::Mqtt::Flapping).await;
+    let slow = fixtures::mqtt_server(fixtures::Mqtt::Slow).await;
+    let closed = format!("127.0.0.1:{}", fixtures::closed_port().await);
+    let topic = ", topic = \"home/+/state\", contains = \"online\", timeout = \"5s\"";
+    let silent = ", topic = \"home/door\", contains = \"offline\", timeout = \"200ms\"";
+    let config = [
+        monitor("mqtt-up", 0, &mqtt(up, topic)),
+        monitor("mqtt-down", 0, &mqtt(&closed, "")),
+        monitor("mqtt-no-message", 0, &mqtt(up, silent)),
+        monitor("mqtt-flapping", 0, &mqtt(flapping, "")),
+        monitor("mqtt-slow", 0, &mqtt(slow, ", timeout = \"100ms\"")),
+        monitor("mqtt-retries", 2, &mqtt(&closed, "")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    let up = app.expect(&store, "mqtt-up", UP, &[]).await;
+    assert!(up[0].outcome.latency.is_some(), "{up:?}");
+    let down = app.expect(&store, "mqtt-down", DOWN, TO_DOWN).await;
+    assert!(reason(&down[0]).starts_with("connecting to 127.0.0.1"), "{down:?}");
+    let silent = app.expect(&store, "mqtt-no-message", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&silent[0]), "no message on `home/door` containing `offline` within 200ms");
+    let flaps = app.expect(&store, "mqtt-flapping", FLAPPING, FLAPS).await;
+    assert_eq!(reason(&flaps[1]), "the broker refused the connection: server unavailable");
+    let slow = app.expect(&store, "mqtt-slow", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&slow[0]), "timed out after 100ms");
+    app.expect(&store, "mqtt-retries", RETRIES, RETRIED).await;
+    app.stop().await;
+}
+
+fn websocket(server: std::net::SocketAddr, path: &str) -> String {
+    format!(
+        "{{ websocket = {{ url = \"ws://{server}{path}\", send = \"ping\", expect = \"ping\" }} }}"
+    )
+}
+
+/// WebSocket monitors against an axum fixture that echoes. A slow upgrade
+/// within the check's timeout is up, and its latency shows the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_monitors() {
+    let server = fixtures::websocket_server().await;
+    let config = [
+        monitor("ws-up", 0, &websocket(server, "/up")),
+        monitor("ws-down", 0, &websocket(server, "/down")),
+        monitor("ws-flapping", 0, &websocket(server, "/flap")),
+        monitor("ws-slow", 0, &websocket(server, "/slow")),
+        monitor("ws-retries", 2, &websocket(server, "/down")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    app.expect(&store, "ws-up", UP, &[]).await;
+    let down = app.expect(&store, "ws-down", DOWN, TO_DOWN).await;
+    assert_eq!(
+        reason(&down[0]),
+        "the server answered 404 Not Found instead of switching protocols"
+    );
+    let flaps = app.expect(&store, "ws-flapping", FLAPPING, FLAPS).await;
+    assert!(reason(&flaps[1]).contains("503"), "{flaps:?}");
+    let slow = app.expect(&store, "ws-slow", UP, &[]).await;
+    assert!(slow.iter().all(|beat| beat.outcome.latency >= Some(SLOW)), "{slow:?}");
+    app.expect(&store, "ws-retries", RETRIES, RETRIED).await;
+    app.stop().await;
+}
