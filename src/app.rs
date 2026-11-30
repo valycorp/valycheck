@@ -19,7 +19,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
-use valycheck_store::Store;
+use valycheck_store::{Database, Store};
 use valycheck_web::{AppState, AuthConfig, Metrics};
 
 use self::alerting::Alerts;
@@ -42,8 +42,9 @@ pub const DB_FILE: &str = "valycheck.db";
 /// signal handler or the listener cannot be set up, or the web server fails.
 #[tokio::main]
 pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
-    std::fs::create_dir_all(&settings.data_dir)?;
-    let store = Store::open(&settings.data_dir.join(DB_FILE)).await?;
+    crate::backup::check(&settings)?;
+    let store = open_store(&settings).await?;
+    tracing::info!("store: {}", settings.database());
     scheduler::sync_at_startup(&store, &file).await?;
 
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -94,6 +95,20 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     store.close().await;
     served?.map_err(|e| format!("web server failed: {e}"))?;
     Ok(())
+}
+
+/// Opens the store `settings` name, creating the data directory for a
+/// SQLite file first.
+///
+/// # Errors
+///
+/// When the directory cannot be created or the store cannot be opened.
+pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
+    let database = settings.database();
+    if let Database::Sqlite(_) = &database {
+        std::fs::create_dir_all(&settings.data_dir)?;
+    }
+    Ok(Store::connect(&database).await?)
 }
 
 /// What [`run`] builds before it starts the tasks around them.

@@ -14,7 +14,6 @@ use std::{error::Error, path::Path, process::ExitCode};
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
-use valycheck_store::Store;
 
 use crate::config::{AdminCommand, Command, Settings};
 
@@ -56,9 +55,9 @@ fn fail(err: &dyn std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Runs `valycheck backup <path>` against the store in the data directory.
+/// Runs `valycheck backup <path>` against the SQLite store.
 fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
-    match backup::once(&settings.data_dir, path) {
+    match backup::once(&settings.database(), path) {
         Ok(()) => {
             println!("backed up to {}", path.display());
             ExitCode::SUCCESS
@@ -67,7 +66,7 @@ fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
     }
 }
 
-/// Runs `valycheck admin <action>` against the store in the data directory.
+/// Runs `valycheck admin <action>` against the store.
 fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
     let AdminCommand::SetPassword { username } = action;
     let result = admin::read_password()
@@ -88,8 +87,7 @@ async fn set_password(
     username: Option<&str>,
     password: String,
 ) -> Result<String, Box<dyn Error>> {
-    std::fs::create_dir_all(&settings.data_dir)?;
-    let store = Store::open(&settings.data_dir.join(app::DB_FILE)).await?;
+    let store = app::open_store(settings).await?;
     let result = admin::set_password(&store, username, password).await;
     store.close().await;
     result
