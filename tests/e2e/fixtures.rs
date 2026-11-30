@@ -21,10 +21,14 @@ use hickory_resolver::proto::{
     rr::{RData, Record, rdata::A},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream},
     task::JoinHandle,
     time::sleep,
+};
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{ServerConfig, crypto::ring, pki_types::PrivatePkcs8KeyDer},
 };
 use valycheck_core::Verdict;
 use valycheck_store::Store;
@@ -422,6 +426,88 @@ async fn answer_smtp(stream: TcpStream, mode: Smtp, calls: Arc<AtomicUsize>) {
         }
         line.clear();
     }
+}
+
+/// When the [`smtp_tls_server`]'s self-signed certificate expires.
+pub const SMTP_CERT_EXPIRY: &str = "2100-01-02T00:00:00Z";
+
+/// An SMTP server behind TLS, with a self-signed certificate for 127.0.0.1
+/// that expires at [`SMTP_CERT_EXPIRY`]: TLS starts at once when `implicit`
+/// (SMTPS), otherwise after `STARTTLS`.
+pub async fn smtp_tls_server(implicit: bool) -> SocketAddr {
+    let acceptor = tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                if implicit {
+                    if let Ok(tls) = acceptor.accept(stream).await {
+                        smtp_session(tls, true, false).await;
+                    }
+                } else if let Some(stream) = smtp_session(stream, true, true).await
+                    && let Ok(tls) = acceptor.accept(stream).await
+                {
+                    smtp_session(tls, false, false).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// A TLS acceptor with a self-signed certificate for 127.0.0.1 that expires
+/// at [`SMTP_CERT_EXPIRY`].
+fn tls_acceptor() -> TlsAcceptor {
+    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+    params.not_after = rcgen::date_time_ymd(2100, 1, 2);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&key).unwrap();
+    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+    TlsAcceptor::from(Arc::new(config))
+}
+
+/// Talks SMTP on `stream`, greeting first when `greet`. With
+/// `offer_starttls`, `EHLO` offers it and `STARTTLS` yields the stream for
+/// the handshake.
+async fn smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    greet: bool,
+    offer_starttls: bool,
+) -> Option<S> {
+    let mut conn = BufReader::new(stream);
+    if greet {
+        conn.get_mut().write_all(b"220 fixture.test ESMTP\r\n").await.ok()?;
+    }
+    let mut line = String::new();
+    while conn.read_line(&mut line).await.ok()? > 0 {
+        let reply: &[u8] = match line.split_whitespace().next().unwrap_or_default() {
+            "EHLO" if offer_starttls => b"250-fixture.test\r\n250 STARTTLS\r\n",
+            "EHLO" => b"250-fixture.test\r\n250 8BITMIME\r\n",
+            "STARTTLS" if offer_starttls => {
+                conn.get_mut().write_all(b"220 go ahead\r\n").await.ok()?;
+                return Some(conn.into_inner());
+            }
+            "QUIT" => b"221 bye\r\n",
+            _ => b"502 unknown command\r\n",
+        };
+        conn.get_mut().write_all(reply).await.ok()?;
+        if reply.starts_with(b"221") {
+            return None;
+        }
+        line.clear();
+    }
+    None
 }
 
 /// The OID prefix the [`snmp_agent`] serves, followed by one arc that

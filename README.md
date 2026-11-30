@@ -7,20 +7,26 @@ file.
 
 ## Status
 
-Early. The workspace is being scaffolded and nothing is usable yet. The plan is in
-[plans/PLAN.md](plans/PLAN.md) and the work is tracked in `.backlog/`.
+Usable, not yet released. Phases 0 to 6 of the [plan](plans/PLAN.md) are done;
+what is left (chat receivers, TOTP and API tokens, a Postgres store) is built
+as it is asked for. No Docker image is published yet. The work is tracked in
+`.backlog/`.
 
-## Planned features
+## Features
 
 - Checks: HTTP (status, body, JSON pointer, response-time and TLS-expiry assertions),
-  TCP, DNS, ping and push; more kinds later.
+  TCP, DNS, ping, push, Docker containers, PostgreSQL, MySQL, Redis, MQTT,
+  WebSocket, SMTP (with STARTTLS and certificate expiry) and SNMP v2c.
 - Monitors as code in `valycheck.toml`, alongside monitors created in the UI.
-- A dashboard with live status, beats, uptime bars and response-time sparklines.
+- A dashboard with live status, beats, uptime bars and response-time sparklines;
+  monitors filtered and grouped by label.
 - Alerting on Alertmanager's model: label-matching routes pick receivers (email,
   webhook, an external Alertmanager), with grouping, repeat intervals and templates.
+- Maintenance windows that mute the alerts they cover.
+- Public status pages and SVG badges.
 - Prometheus endpoints: `/metrics` for valycheck itself and `/metrics/monitors`
   for what it monitors.
-- Later: public status pages and badges, maintenance windows, backups, a Docker image.
+- Backups with SQLite's `VACUUM INTO`, on demand or scheduled, and a Docker image.
 
 ## Configuration
 

@@ -347,7 +347,7 @@ pub(crate) mod tests {
     }
 
     /// When the fixture's self-signed certificate expires.
-    pub(crate) const NOT_AFTER: (i32, u8, u8) = (2031, 1, 2);
+    pub(crate) const NOT_AFTER: (i32, u8, u8) = (2100, 1, 2);
 
     /// Serves [`app`] over HTTPS with a self-signed certificate for 127.0.0.1
     /// that expires on [`NOT_AFTER`].
@@ -391,19 +391,19 @@ pub(crate) mod tests {
             tls_check(addr, TlsPolicy::Insecure, vec![Assertion::CertExpiresAfter { days: 1 }]);
         let outcome = run(&check).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
-        let expected: Timestamp = "2031-01-02T00:00:00Z".parse().unwrap();
+        let expected: Timestamp = "2100-01-02T00:00:00Z".parse().unwrap();
         assert_eq!(outcome.cert_expires_at, Some(expected));
     }
 
     #[tokio::test]
     async fn expiry_assertion_sees_the_certificate() {
         let addr = serve_tls().await;
-        let days = 10_000;
+        let days = 40_000;
         let outcome =
             run(&tls_check(addr, TlsPolicy::Insecure, vec![Assertion::CertExpiresAfter { days }]))
                 .await;
         let reason = reason(&outcome);
-        assert!(reason.contains("less than 10000 days away"), "{reason}");
+        assert!(reason.contains("less than 40000 days away"), "{reason}");
         assert!(outcome.cert_expires_at.is_some(), "a failed assertion keeps the expiry");
     }
 

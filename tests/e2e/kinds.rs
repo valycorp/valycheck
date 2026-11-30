@@ -258,9 +258,8 @@ fn smtp(addr: &str, timeout: &str) -> String {
     )
 }
 
-/// SMTP monitors against a plain-text fixture server; STARTTLS, implicit
-/// TLS and certificate expiry are tested against the TLS fixture in the
-/// checks crate. A greeting slower than the timeout is down.
+/// SMTP monitors against a plain-text fixture server; [`smtp_tls_monitors`]
+/// covers TLS. A greeting slower than the timeout is down.
 #[tokio::test(flavor = "multi_thread")]
 async fn smtp_monitors() {
     let up = fixtures::smtp_server(fixtures::Smtp::Up).await.to_string();
@@ -288,6 +287,43 @@ async fn smtp_monitors() {
     assert_eq!(reason(&slow[0]), "timed out after 100ms");
     let retries = app.expect(&store, "smtp-retries", RETRIES, RETRIED).await;
     assert!(reason(&retries[0]).starts_with(&format!("connecting to {closed}")), "{retries:?}");
+    app.stop().await;
+}
+
+fn smtp_tls(server: std::net::SocketAddr, tls: &str, min_cert_days: u16) -> String {
+    let (host, port) = (server.ip(), server.port());
+    format!(
+        "{{ smtp = {{ host = \"{host}\", port = {port}, tls = \"{tls}\", certificate = \"insecure\", min_cert_days = {min_cert_days}, timeout = \"5s\" }} }}"
+    )
+}
+
+/// SMTP over STARTTLS and over implicit TLS against a fixture with a
+/// self-signed certificate: every beat records the certificate's expiry,
+/// and a `min_cert_days` beyond it is down.
+#[tokio::test(flavor = "multi_thread")]
+async fn smtp_tls_monitors() {
+    let starttls = fixtures::smtp_tls_server(false).await;
+    let implicit = fixtures::smtp_tls_server(true).await;
+    let config = [
+        monitor("smtp-starttls", 0, &smtp_tls(starttls, "starttls", 14)),
+        monitor("smtp-implicit", 0, &smtp_tls(implicit, "tls", 14)),
+        monitor("smtp-expiring", 0, &smtp_tls(starttls, "starttls", 40_000)),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    let expiry: jiff::Timestamp = fixtures::SMTP_CERT_EXPIRY.parse().unwrap();
+    for name in ["smtp-starttls", "smtp-implicit"] {
+        let up = app.expect(&store, name, UP, &[]).await;
+        assert!(up.iter().all(|beat| beat.outcome.cert_expires_at == Some(expiry)), "{up:?}");
+    }
+    let down = app.expect(&store, "smtp-expiring", DOWN, TO_DOWN).await;
+    assert_eq!(
+        reason(&down[0]),
+        "certificate expires at 2100-01-02T00:00:00Z, less than 40000 days away"
+    );
+    assert_eq!(down[0].outcome.cert_expires_at, Some(expiry));
     app.stop().await;
 }
 
