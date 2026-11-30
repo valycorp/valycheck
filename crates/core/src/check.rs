@@ -32,11 +32,16 @@ pub enum Check {
     Redis(RedisCheck),
     /// A Docker container's state, read from the Docker Engine API.
     Docker(DockerCheck),
+    /// A WebSocket upgrade, then optionally a message sent and a reply
+    /// expected.
+    #[serde(rename = "websocket")]
+    WebSocket(WebSocketCheck),
 }
 
 impl Check {
     /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
-    /// `"ping"`, `"push"` or `"docker"`.
+    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"` or
+    /// `"websocket"`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -49,11 +54,12 @@ impl Check {
             Self::Mysql(_) => "mysql",
             Self::Redis(_) => "redis",
             Self::Docker(_) => "docker",
+            Self::WebSocket(_) => "websocket",
         }
     }
 
     /// The rules a check's fields must meet beyond their types: a database
-    /// check's URL names its kind's scheme.
+    /// or WebSocket check's URL names its kind's scheme.
     ///
     /// # Errors
     ///
@@ -63,6 +69,7 @@ impl Check {
             Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
             Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
             Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
+            Self::WebSocket(ws) => url_scheme(&ws.url, &["ws", "wss"]),
             _ => Ok(()),
         }
     }
@@ -317,6 +324,56 @@ impl fmt::Debug for RedisCheck {
         f.debug_struct("RedisCheck")
             .field("url", &redact_url(url))
             .field("timeout", timeout)
+            .finish()
+    }
+}
+
+/// A WebSocket connection to `url`: the upgrade handshake must succeed and,
+/// when set, `send` is sent and the first data message that comes back
+/// must contain `expect`.
+///
+/// `url` may carry a token (in its userinfo or a `password` query
+/// parameter): [`fmt::Debug`] shows it as [`redact_url`] does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSocketCheck {
+    /// The URL to connect to, `ws://` or `wss://`.
+    pub url: String,
+    /// A text message to send once connected; nothing when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<String>,
+    /// Text the first data message from the server must contain; no message
+    /// is awaited when left out, and `""` accepts any message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<String>,
+    /// How long connecting, the handshake and the exchange may take
+    /// together; 10 seconds when left out.
+    #[serde(default = "default_websocket_timeout")]
+    pub timeout: Interval,
+    /// Whether to verify a `wss://` server's certificate; verified when left
+    /// out.
+    #[serde(default)]
+    pub tls: TlsPolicy,
+}
+
+impl WebSocketCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+}
+
+const fn default_websocket_timeout() -> Interval {
+    WebSocketCheck::DEFAULT_TIMEOUT
+}
+
+impl fmt::Debug for WebSocketCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, send, expect, timeout, tls } = self;
+        f.debug_struct("WebSocketCheck")
+            .field("url", &redact_url(url))
+            .field("send", send)
+            .field("expect", expect)
+            .field("timeout", timeout)
+            .field("tls", tls)
             .finish()
     }
 }
@@ -709,6 +766,28 @@ mod tests {
             assert!(!shown.contains("s3cret"), "{shown}");
             assert!(shown.contains(":***@"), "{shown}");
         }
+    }
+
+    #[test]
+    fn websocket_checks_deserialize_round_trip_and_redact() {
+        let Check::WebSocket(ws) = check(r#"websocket = { url = "wss://u:s3cret@h/ws" }"#) else {
+            panic!("not websocket");
+        };
+        assert_eq!((ws.send.as_deref(), ws.expect.as_deref()), (None, None));
+        assert_eq!((ws.timeout, ws.tls), (Interval::from_secs(10), TlsPolicy::Verify));
+        let shown = format!("{ws:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("u:***@h"), "{shown}");
+
+        let full = check(
+            r#"websocket = { url = "ws://h/ws", send = "ping", expect = "pong", timeout = "2s", tls = "insecure" }"#,
+        );
+        assert_eq!(full.kind(), "websocket");
+        assert_eq!(check(&toml::to_string(&full).unwrap()), full);
+        assert!(toml::from_str::<Check>(r#"websocket = { url = "ws://h", query = "x" }"#).is_err());
+
+        assert_eq!(full.check_rules(), Ok(()));
+        let err = check(r#"websocket = { url = "https://h/ws" }"#).check_rules().unwrap_err();
+        assert!(err.ends_with("must start with `ws://` or `wss://`"), "{err}");
     }
 
     #[test]

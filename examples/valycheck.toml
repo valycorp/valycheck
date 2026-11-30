@@ -109,6 +109,16 @@ interval = "1m"
 labels = { team = "infra", env = "prod" }
 check = { docker = { container = "app" } }
 
+# A WebSocket endpoint: up once the upgrade handshake succeeds. `send` is a
+# text message sent once connected; with `expect` the first message back
+# must contain it (`expect = ""` accepts any). `timeout` (default 10s) covers
+# it all; `tls` is verify (default) or insecure, as for HTTP.
+[[monitor]]
+name = "live-feed"
+interval = "1m"
+labels = { team = "web", env = "prod" }
+check = { websocket = { url = "wss://example.com/live", send = "ping", expect = "pong" } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.
