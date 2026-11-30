@@ -32,6 +32,8 @@ pub enum Check {
     Redis(RedisCheck),
     /// A Docker container's state, read from the Docker Engine API.
     Docker(DockerCheck),
+    /// An SMTP server's greeting and `EHLO`, over TLS when asked.
+    Smtp(SmtpCheck),
     /// An SNMP v2c GET of one OID, with an optional value expectation.
     Snmp(SnmpCheck),
     /// An MQTT broker connection, and optionally a message on a topic.
@@ -44,8 +46,8 @@ pub enum Check {
 
 impl Check {
     /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
-    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"`, `"snmp"`,
-    /// `"mqtt"` or `"websocket"`.
+    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"`, `"smtp"`,
+    /// `"snmp"`, `"mqtt"` or `"websocket"`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -58,6 +60,7 @@ impl Check {
             Self::Mysql(_) => "mysql",
             Self::Redis(_) => "redis",
             Self::Docker(_) => "docker",
+            Self::Smtp(_) => "smtp",
             Self::Snmp(_) => "snmp",
             Self::Mqtt(_) => "mqtt",
             Self::WebSocket(_) => "websocket",
@@ -65,8 +68,9 @@ impl Check {
     }
 
     /// The rules a check's fields must meet beyond their types: a database
-    /// or WebSocket check's URL names its kind's scheme, and an MQTT check's
-    /// topic is a valid topic filter.
+    /// or WebSocket check's URL names its kind's scheme, an MQTT check's topic
+    /// is a valid topic filter, and an SMTP check that asks for a
+    /// certificate's expiry uses TLS.
     ///
     /// # Errors
     ///
@@ -76,6 +80,7 @@ impl Check {
             Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
             Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
             Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
+            Self::Smtp(smtp) => smtp.check_rules(),
             Self::Mqtt(mqtt) => {
                 url_scheme(&mqtt.url, &["mqtt"])?;
                 mqtt.topic_rules()
@@ -549,6 +554,84 @@ fn percent_decoded(text: &str) -> Vec<u8> {
     out
 }
 
+/// An SMTP server that greets with `220` and accepts `EHLO`, then `QUIT`.
+///
+/// With `tls = "starttls"` (the default) the server must offer `STARTTLS`,
+/// and the check upgrades the connection and says `EHLO` again; with
+/// `tls = "tls"` the connection is TLS from the start (SMTPS). Over TLS the
+/// certificate is verified unless `certificate = "insecure"`, its expiry is
+/// recorded, and `min_cert_days` fails the check when fewer days are left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmtpCheck {
+    /// The server's host name or IP address, also the name its certificate
+    /// is checked against.
+    pub host: String,
+    /// The port; by default 587 with STARTTLS, 465 with TLS and 25 without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// How the connection is secured; STARTTLS when left out.
+    #[serde(default)]
+    pub tls: SmtpTls,
+    /// Whether to verify the server's certificate; verified when left out.
+    #[serde(default)]
+    pub certificate: TlsPolicy,
+    /// The fewest days the certificate must still be valid for; not checked
+    /// when left out. Needs TLS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cert_days: Option<u16>,
+    /// How long the whole conversation may take; 10 seconds when left out.
+    #[serde(default = "default_smtp_timeout")]
+    pub timeout: Interval,
+}
+
+impl SmtpCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+
+    /// The port to connect to: `port`, or the default of `tls`.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or_else(|| self.tls.default_port())
+    }
+
+    fn check_rules(&self) -> Result<(), String> {
+        if self.min_cert_days.is_some() && self.tls == SmtpTls::None {
+            return Err("a certificate expiry check (min_cert_days) needs TLS".to_owned());
+        }
+        Ok(())
+    }
+}
+
+const fn default_smtp_timeout() -> Interval {
+    SmtpCheck::DEFAULT_TIMEOUT
+}
+
+/// How an SMTP check secures its connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpTls {
+    /// Plain text upgraded with `STARTTLS`, which the server must offer.
+    #[default]
+    Starttls,
+    /// TLS from the start (SMTPS).
+    Tls,
+    /// Plain text throughout.
+    None,
+}
+
+impl SmtpTls {
+    /// The port of a check that does not set one: 587, 465 or 25.
+    #[must_use]
+    pub const fn default_port(self) -> u16 {
+        match self {
+            Self::Starttls => 587,
+            Self::Tls => 465,
+            Self::None => 25,
+        }
+    }
+}
+
 /// A Docker container that must be running, and healthy when it has a
 /// health check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -991,6 +1074,41 @@ mod tests {
             assert!(!shown.contains("s3cret"), "{shown}");
             assert!(shown.contains(":***@"), "{shown}");
         }
+    }
+
+    #[test]
+    fn smtp_checks_deserialize_with_their_defaults_and_round_trip() {
+        let parsed = check(r#"smtp = { host = "mail.example.com" }"#);
+        let Check::Smtp(smtp) = &parsed else { panic!("not smtp") };
+        assert_eq!(smtp.tls, SmtpTls::Starttls);
+        assert_eq!(smtp.certificate, TlsPolicy::Verify);
+        assert_eq!((smtp.port(), smtp.min_cert_days), (587, None));
+        assert_eq!(smtp.timeout, Interval::from_secs(10));
+        assert_eq!(parsed.kind(), "smtp");
+        for (tls, port) in [("tls", 465), ("none", 25)] {
+            let Check::Smtp(smtp) = check(&format!(r#"smtp = {{ host = "h", tls = "{tls}" }}"#))
+            else {
+                panic!("not smtp");
+            };
+            assert_eq!(smtp.port(), port, "{tls}");
+        }
+        let full = check(
+            r#"smtp = { host = "h", port = 25, tls = "tls", certificate = "insecure", min_cert_days = 14, timeout = "3s" }"#,
+        );
+        assert_eq!(check(&toml::to_string(&full).unwrap()), full);
+        let Check::Smtp(smtp) = &full else { panic!("not smtp") };
+        assert_eq!(smtp.port(), 25);
+        assert!(toml::from_str::<Check>(r#"smtp = { host = "h", tls = "ssl" }"#).is_err());
+    }
+
+    #[test]
+    fn smtp_certificate_expiry_needs_tls() {
+        assert_eq!(check(r#"smtp = { host = "h", min_cert_days = 7 }"#).check_rules(), Ok(()));
+        let err = check(r#"smtp = { host = "h", tls = "none", min_cert_days = 7 }"#)
+            .check_rules()
+            .unwrap_err();
+        assert_eq!(err, "a certificate expiry check (min_cert_days) needs TLS");
+        assert_eq!(check(r#"smtp = { host = "h", tls = "none" }"#).check_rules(), Ok(()));
     }
 
     #[test]

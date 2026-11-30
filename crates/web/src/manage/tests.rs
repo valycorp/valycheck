@@ -226,6 +226,7 @@ async fn the_new_page_has_a_form_per_kind() {
         ("mysql", "name=\"query\""),
         ("redis", "name=\"url\""),
         ("docker", "name=\"container\""),
+        ("smtp", "name=\"smtp_tls\""),
         ("snmp", "name=\"oid\""),
         ("mqtt", "name=\"topic\""),
         ("websocket", "name=\"expect\""),

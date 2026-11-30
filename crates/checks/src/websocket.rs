@@ -38,10 +38,7 @@ use tokio_tungstenite::{
 use url::Url;
 use valycheck_core::{Outcome, TlsPolicy, Verdict, WebSocketCheck};
 
-use crate::{
-    down,
-    http::{MAX_BODY, not_after},
-};
+use crate::{down, http::MAX_BODY, not_after};
 
 /// The most characters of a reply a down reason quotes.
 const MAX_SHOWN: usize = 100;

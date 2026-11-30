@@ -109,6 +109,17 @@ interval = "1m"
 labels = { team = "infra", env = "prod" }
 check = { docker = { container = "app" } }
 
+# An SMTP server: up when it greets with 220 and accepts EHLO. `tls` is
+# starttls (default, port 587), tls (465) or none (25), as for [smtp] below.
+# Over TLS the certificate is verified (certificate = "insecure" accepts any)
+# and its expiry recorded; `min_cert_days` makes the monitor down when fewer
+# days are left.
+[[monitor]]
+name = "mail"
+interval = "5m"
+labels = { team = "infra", env = "prod" }
+check = { smtp = { host = "mail.example.com", port = 25, min_cert_days = 14 } }
+
 # SNMP v2c: GET one OID from the agent (UDP, port 161 and community "public"
 # when left out). Without `expect` any value is up; with it the value must
 # compare to `value` with `op` (eq, ne, lt, le, gt, ge; eq when left out).

@@ -19,12 +19,12 @@ mod parse;
 mod rollup;
 mod step;
 
-pub use assert::{AssertionFailure, HttpResponse, first_failure};
+pub use assert::{AssertionFailure, HttpResponse, cert_expires_after, first_failure};
 pub use assertion::{Assertion, Cmp, StatusRange};
 pub use check::{
     Check, ContainerName, DatabaseCheck, DnsCheck, DockerCheck, DockerHost, HttpCheck, Method,
-    MqttCheck, Oid, PingCheck, PushCheck, RecordType, RedisCheck, SnmpCheck, SnmpExpect, TcpCheck,
-    TlsPolicy, WebSocketCheck, redact_url,
+    MqttCheck, Oid, PingCheck, PushCheck, RecordType, RedisCheck, SmtpCheck, SmtpTls, SnmpCheck,
+    SnmpExpect, TcpCheck, TlsPolicy, WebSocketCheck, redact_url,
 };
 pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};

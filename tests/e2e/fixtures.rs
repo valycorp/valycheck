@@ -21,7 +21,7 @@ use hickory_resolver::proto::{
     rr::{RData, Record, rdata::A},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream},
     task::JoinHandle,
     time::sleep,
@@ -364,6 +364,64 @@ async fn answer_docker(mut stream: UnixStream, calls: Arc<AtomicUsize>) {
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
+}
+
+/// How an [`smtp_server`] greets.
+#[derive(Clone, Copy)]
+pub enum Smtp {
+    /// `220`.
+    Up,
+    /// `554`.
+    Down,
+    /// `220` and `554` in turn.
+    Flapping,
+    /// `220` after [`SLOW`].
+    Slow,
+}
+
+/// A plain-text SMTP server that greets each connection as `mode` says,
+/// answers `EHLO` with `250` and `QUIT` with `221`.
+pub async fn smtp_server(mode: Smtp) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(answer_smtp(stream, mode, Arc::clone(&calls)));
+        }
+    });
+    addr
+}
+
+async fn answer_smtp(stream: TcpStream, mode: Smtp, calls: Arc<AtomicUsize>) {
+    let up = "220 fixture.test ESMTP\r\n";
+    let down = "554 5.3.2 fixture.test no service\r\n";
+    let greeting = match mode {
+        Smtp::Up => up,
+        Smtp::Flapping if flip(&calls) => up,
+        Smtp::Down | Smtp::Flapping => down,
+        Smtp::Slow => {
+            sleep(SLOW).await;
+            up
+        }
+    };
+    let mut conn = BufReader::new(stream);
+    if conn.get_mut().write_all(greeting.as_bytes()).await.is_err() {
+        return;
+    }
+    let mut line = String::new();
+    while let Ok(1..) = conn.read_line(&mut line).await {
+        let reply: &[u8] = match line.split_whitespace().next().unwrap_or_default() {
+            "EHLO" => b"250-fixture.test\r\n250 8BITMIME\r\n",
+            "QUIT" => b"221 bye\r\n",
+            _ => b"502 unknown command\r\n",
+        };
+        if conn.get_mut().write_all(reply).await.is_err() || reply.starts_with(b"221") {
+            return;
+        }
+        line.clear();
+    }
 }
 
 /// The OID prefix the [`snmp_agent`] serves, followed by one arc that

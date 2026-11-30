@@ -251,6 +251,46 @@ async fn docker_monitors() {
     app.stop().await;
 }
 
+fn smtp(addr: &str, timeout: &str) -> String {
+    let (host, port) = addr.rsplit_once(':').unwrap();
+    format!(
+        "{{ smtp = {{ host = \"{host}\", port = {port}, tls = \"none\", timeout = \"{timeout}\" }} }}"
+    )
+}
+
+/// SMTP monitors against a plain-text fixture server; STARTTLS, implicit
+/// TLS and certificate expiry are tested against the TLS fixture in the
+/// checks crate. A greeting slower than the timeout is down.
+#[tokio::test(flavor = "multi_thread")]
+async fn smtp_monitors() {
+    let up = fixtures::smtp_server(fixtures::Smtp::Up).await.to_string();
+    let down = fixtures::smtp_server(fixtures::Smtp::Down).await.to_string();
+    let flapping = fixtures::smtp_server(fixtures::Smtp::Flapping).await.to_string();
+    let slow = fixtures::smtp_server(fixtures::Smtp::Slow).await.to_string();
+    let closed = format!("127.0.0.1:{}", fixtures::closed_port().await);
+    let config = [
+        monitor("smtp-up", 0, &smtp(&up, "5s")),
+        monitor("smtp-down", 0, &smtp(&down, "5s")),
+        monitor("smtp-flapping", 0, &smtp(&flapping, "5s")),
+        monitor("smtp-slow", 0, &smtp(&slow, "100ms")),
+        monitor("smtp-retries", 2, &smtp(&closed, "5s")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    let up = app.expect(&store, "smtp-up", UP, &[]).await;
+    assert!(up[0].outcome.latency.is_some(), "{up:?}");
+    let down = app.expect(&store, "smtp-down", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&down[0]), "unexpected greeting `554 5.3.2 fixture.test no service`");
+    app.expect(&store, "smtp-flapping", FLAPPING, FLAPS).await;
+    let slow = app.expect(&store, "smtp-slow", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&slow[0]), "timed out after 100ms");
+    let retries = app.expect(&store, "smtp-retries", RETRIES, RETRIED).await;
+    assert!(reason(&retries[0]).starts_with(&format!("connecting to {closed}")), "{retries:?}");
+    app.stop().await;
+}
+
 fn snmp(agent: std::net::SocketAddr, arc: u8) -> String {
     let (host, port) = (agent.ip(), agent.port());
     format!(

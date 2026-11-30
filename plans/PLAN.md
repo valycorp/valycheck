@@ -440,34 +440,29 @@ own random token.
   means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
   (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
   10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
-- 2026-11-30: SNMP check landed (`check = { snmp = { host = "sw", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { value = 1 } } }`),
-  v2c `GET` of one OID only (no v1, no v3, no walk). No SNMP crate. Evaluated: `snmp2` (maintained, MIT/Apache, ~1.5M
-  downloads) parses through `asn1-rs` 0.6, a second copy beside the 0.7 already locked, with nom, `rusticata-macros`,
-  `thiserror` 1 and proc-macro crates even without its v3 crypto; `csnmp` (CC0) has had no release since January 2024
-  and needs `derivative`, `from-to-repr` and `simple_asn1`; `rasn-snmp` is message types for the large `rasn` codec
-  with no transport. One request shape and the RFC 3416 value types are ~400 lines (with docs) of BER in `crates/checks/src/snmp.rs`,
-  so the check encodes and decodes them itself (lengths in short or long form up to four bytes; the indefinite form is
-  refused), over a tokio `UdpSocket` connected to the agent, so an ICMP port unreachable fails it at once. One datagram is
-  sent per run and not repeated: the monitor's `retries` cover a lost one; the call shares the 10 s `DEFAULT_TIMEOUT`.
-  An answer to another request-id is ignored; an error-status, a varbind for another OID or `noSuchObject` /
-  `noSuchInstance` / `endOfMibView` is down. `port` defaults to 161 and `community` to `public`; the community is
-  shown as `***` in `Debug`, but the form shows it as it shows database URLs. The OID is a core `Oid` (dotted, at least
-  two arcs, BER-encodable). The optional `expect = { op, value }` reuses `Cmp` and the JSON pointer comparison (same
-  messages): integers, counters, gauges and time ticks become JSON numbers, an octet string text (`0x` and hex when it
-  is not UTF-8), an OID or IP address its dotted form; with no `expect` any value is up. A wrong community is a
-  timeout (agents drop such requests), which the down reason says. Tests use a UDP responder (unit and e2e), not an
-  `snmpd` container.
+- 2026-11-30: SMTP check landed (`check = { smtp = { host = "mail.example.com", port = 25, min_cert_days = 14 } }`).
+  `tls` is `starttls` (default), `tls` (SMTPS) or `none`, with the `[smtp]` table's port defaults (587, 465, 25);
+  `certificate = "verify" | "insecure"` is the HTTP check's `TlsPolicy` under another key, since `tls` already says
+  how the connection is secured. Up means a `220` greeting and a `250` to `EHLO localhost`; with STARTTLS the server
+  must offer it, answer `220`, and send nothing more before the handshake (CVE-2011-0411), and `EHLO` is said again
+  over TLS. `QUIT` is sent but its reply is not awaited, so a server slow to answer it cannot time a passed check out. One `timeout` (default 10s) covers the whole
+  conversation, and latency is all of it. Over TLS the leaf certificate's expiry is always recorded
+  (`cert_expires_at`, so `valycheck_monitor_cert_expiry_timestamp_seconds`); `min_cert_days` turns it into a
+  verdict through the same rule as the HTTP `cert_expires_after` assertion, now `core::cert_expires_after`, and is
+  rejected by `check_rules` without TLS. Certificate expiry is a field rather than an assertion list, since none of
+  the other HTTP assertions applies. The check speaks SMTP itself (no lettre on the check side: it hides the reply
+  text and the certificate) over `tokio-rustls` on ring, verifying with `rustls-platform-verifier` as reqwest and
+  lettre do; both were already in the lock file, so no new crate is compiled. `insecure` accepts any certificate
+  but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
+  server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
+  plain-text fixture.
 
 ## Handoff: next session
 
-State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker, Postgres, MySQL, Redis, WebSocket, MQTT and SNMP checks. `ops backlog` gives the overview of `.backlog/`.
+State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker, Postgres, MySQL, Redis, WebSocket, MQTT, SNMP and SMTP checks, which completes it. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: SMTP server (TASK-0046).
-  Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
-  monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
-  tests; the most recent checks are the examples to follow.
 - **Phase 7** (by demand): chat receivers (TASK-0054), TOTP and API tokens (TASK-0055) and an optional Postgres
   store (TASK-0056).
 
