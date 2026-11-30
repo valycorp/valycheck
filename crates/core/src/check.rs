@@ -82,7 +82,7 @@ impl Check {
             Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
             Self::Smtp(smtp) => smtp.check_rules(),
             Self::Mqtt(mqtt) => {
-                url_scheme(&mqtt.url, &["mqtt"])?;
+                url_scheme(&mqtt.url, &["mqtt", "mqtts"])?;
                 mqtt.topic_rules()
             }
             Self::WebSocket(ws) => url_scheme(&ws.url, &["ws", "wss"]),
@@ -348,8 +348,9 @@ impl fmt::Debug for RedisCheck {
 /// delivers a message on that topic (a retained one counts) within the
 /// timeout, whose payload holds `contains` when that is set too.
 ///
-/// `url` is `mqtt://[username[:password]@]host[:port]`, so it may hold a
-/// password: [`fmt::Debug`] shows it as [`redact_url`] does.
+/// `url` is `mqtt://[username[:password]@]host[:port]`, or `mqtts://` for
+/// TLS, so it may hold a password: [`fmt::Debug`] shows it as [`redact_url`]
+/// does.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MqttCheck {
@@ -367,6 +368,10 @@ pub struct MqttCheck {
     /// seconds when left out.
     #[serde(default = "default_mqtt_timeout")]
     pub timeout: Interval,
+    /// Whether to verify an `mqtts://` broker's certificate; verified when
+    /// left out.
+    #[serde(default)]
+    pub tls: TlsPolicy,
 }
 
 impl MqttCheck {
@@ -410,12 +415,13 @@ const fn default_mqtt_timeout() -> Interval {
 
 impl fmt::Debug for MqttCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { url, topic, contains, timeout } = self;
+        let Self { url, topic, contains, timeout, tls } = self;
         f.debug_struct("MqttCheck")
             .field("url", &redact_url(url))
             .field("topic", topic)
             .field("contains", contains)
             .field("timeout", timeout)
+            .field("tls", tls)
             .finish()
     }
 }
@@ -1117,10 +1123,12 @@ mod tests {
             panic!("not mqtt");
         };
         assert_eq!((plain.topic, plain.contains), (None, None));
-        assert_eq!(plain.timeout, MqttCheck::DEFAULT_TIMEOUT);
+        assert_eq!((plain.timeout, plain.tls), (MqttCheck::DEFAULT_TIMEOUT, TlsPolicy::Verify));
         let full = check(
-            r#"mqtt = { url = "mqtt://u:pw@broker:1884", topic = "a/+/status", contains = "online", timeout = "3s" }"#,
+            r#"mqtt = { url = "mqtts://u:pw@broker:8884", topic = "a/+/status", contains = "online", timeout = "3s", tls = "insecure" }"#,
         );
+        let Check::Mqtt(secure) = &full else { panic!("not mqtt") };
+        assert_eq!(secure.tls, TlsPolicy::Insecure);
         assert_eq!(full.kind(), "mqtt");
         assert_eq!(check(&toml::to_string(&full).unwrap()), full);
         assert!(toml::from_str::<Check>(r#"mqtt = { url = "mqtt://b", query = "x" }"#).is_err());
@@ -1135,13 +1143,14 @@ mod tests {
             r##"mqtt = { url = "mqtt://broker", topic = "#" }"##,
             r#"mqtt = { url = "mqtt://broker", topic = "a/#" }"#,
             r#"mqtt = { url = "mqtt://broker", topic = "/" }"#,
+            r#"mqtt = { url = "mqtts://broker", topic = "a/b", tls = "insecure" }"#,
         ] {
             assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
         }
         for (bad, error) in [
             (
-                r#"mqtt = { url = "mqtts://u:pw@broker" }"#,
-                "URL `mqtts://u:***@broker` must start with `mqtt://`",
+                r#"mqtt = { url = "ws://u:pw@broker" }"#,
+                "URL `ws://u:***@broker` must start with `mqtt://` or `mqtts://`",
             ),
             (
                 r#"mqtt = { url = "mqtt://b", contains = "on" }"#,

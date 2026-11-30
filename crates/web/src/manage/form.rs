@@ -399,6 +399,7 @@ impl MonitorForm {
                 self.topic = mqtt.topic.clone().unwrap_or_default();
                 self.contains = mqtt.contains.clone().unwrap_or_default();
                 self.timeout = mqtt.timeout.to_string();
+                self.tls = variant_name(&mqtt.tls);
             }
             Check::Snmp(snmp) => self.show_snmp(snmp),
             Check::Smtp(smtp) => self.show_smtp(smtp),
@@ -538,6 +539,7 @@ impl MonitorForm {
             contains: verbatim(&self.contains),
             timeout: optional(&self.timeout)
                 .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+            tls: variant("TLS", &self.tls)?,
         })
     }
 
@@ -823,6 +825,7 @@ assert = [
                 r#"mqtt = { url = "mqtt://u:p@broker", topic = "a/+", contains = "on", timeout = "2s" }"#,
             ),
             check(r#"mqtt = { url = "mqtt://broker" }"#),
+            check(r#"mqtt = { url = "mqtts://broker", tls = "insecure" }"#),
             check(
                 r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
             ),

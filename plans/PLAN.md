@@ -456,6 +456,17 @@ own random token.
   but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
   server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
   plain-text fixture.
+- 2026-11-30: MQTT over TLS landed: an MQTT check's URL may be `mqtts://` (port 8883 by default), with `tls =
+  "verify" | "insecure"` (the HTTP check's `TlsPolicy`, default verify) on `MqttCheck`; `check_rules` accepts
+  `mqtt://` and `mqtts://`, and `tls` is ignored for plain `mqtt://` as it is for `ws://`. The leaf certificate's
+  expiry is recorded on every beat that got through the handshake, down ones included (a refused `CONNECT`, a
+  timeout waiting for the message), as the WebSocket check does; there is no `min_cert_days` (the expiry metric and
+  alert rules cover it). The TLS plumbing the SMTP check had (one cached rustls config per policy on ring, the
+  platform verifier, the any-certificate verifier for `insecure`, the expiry read) moved to `checks::tls` and is
+  shared by SMTP and MQTT; the WebSocket check keeps its own copy for now, since it also sets ALPN `http/1.1`, and
+  can move onto it later. No ALPN is sent for MQTT. No new crate. Tests run a fixture TLS broker with an rcgen
+  certificate (verify refused, insecure up, expiry recorded, kept on a refusal), and the e2e kinds test has an
+  `mqtts://` pair; the Mosquitto container test stays plain.
 
 ## Handoff: next session
 

@@ -402,6 +402,30 @@ async fn mqtt_monitors() {
     app.stop().await;
 }
 
+/// MQTT over TLS against the fixture broker with a self-signed certificate:
+/// accepted with `tls = "insecure"`, every beat recording the certificate's
+/// expiry, and refused with the default `verify`.
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtts_monitors() {
+    let broker = fixtures::mqtts_server().await;
+    let mqtts = |extra: &str| format!("{{ mqtt = {{ url = \"mqtts://{broker}\"{extra} }} }}");
+    let topic = ", topic = \"home/+/state\", contains = \"online\", timeout = \"5s\"";
+    let config = [
+        monitor("mqtts-insecure", 0, &mqtts(&format!("{topic}, tls = \"insecure\""))),
+        monitor("mqtts-verify", 0, &mqtts(topic)),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    let expiry: jiff::Timestamp = fixtures::SMTP_CERT_EXPIRY.parse().unwrap();
+    let up = app.expect(&store, "mqtts-insecure", UP, &[]).await;
+    assert!(up.iter().all(|beat| beat.outcome.cert_expires_at == Some(expiry)), "{up:?}");
+    let down = app.expect(&store, "mqtts-verify", DOWN, TO_DOWN).await;
+    assert!(reason(&down[0]).starts_with("TLS handshake failed"), "{down:?}");
+    app.stop().await;
+}
+
 fn websocket(server: std::net::SocketAddr, path: &str) -> String {
     format!(
         "{{ websocket = {{ url = \"ws://{server}{path}\", send = \"ping\", expect = \"ping\" }} }}"

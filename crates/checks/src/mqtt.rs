@@ -3,26 +3,32 @@
 //! retained one counts) whose payload holds the check's `contains` text.
 //!
 //! It speaks just enough MQTT for that (`CONNECT`, `SUBSCRIBE`, reading
-//! `PUBLISH`, `DISCONNECT`), so it needs no client library.
+//! `PUBLISH`, `DISCONNECT`), so it needs no client library. `mqtts://`
+//! speaks it over TLS, set up as the SMTP check does (see [`crate::tls`]),
+//! and records the broker certificate's expiry.
 
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
     time,
 };
 use url::Url;
-use valycheck_core::{MqttCheck, Outcome};
+use valycheck_core::{MqttCheck, Outcome, Verdict};
 
-use crate::{down, up};
+use crate::{down, tls};
 
-/// The port of a URL that names none.
+/// The port of an `mqtt://` URL that names none.
 const DEFAULT_PORT: u16 = 1883;
+
+/// The port of an `mqtts://` URL that names none.
+const DEFAULT_TLS_PORT: u16 = 8883;
 
 /// The largest packet read; a broker sending a larger one is down.
 const MAX_PACKET: usize = 1 << 20;
@@ -39,6 +45,8 @@ const SUBACK: u8 = 9;
 struct Target {
     host: String,
     port: u16,
+    /// Whether to speak MQTT over TLS (`mqtts://`).
+    tls: bool,
     /// The username (possibly empty) and the password, when the URL has them.
     login: Option<(String, Option<String>)>,
 }
@@ -52,21 +60,42 @@ pub(crate) async fn run(check: &MqttCheck) -> Outcome {
     };
     let timeout = check.timeout.as_duration();
     let start = Instant::now();
-    let mut subscribed = false;
-    let result = time::timeout(timeout, session(&target, check, &mut subscribed)).await;
-    match (result, &check.topic) {
-        (Ok(Ok(())), _) => up(start.elapsed()),
-        (Ok(Err(reason)), _) => down(reason),
-        (Err(_elapsed), Some(topic)) if subscribed => down(match &check.contains {
-            Some(text) => format!("no message on `{topic}` containing `{text}` within {timeout:?}"),
-            None => format!("no message on `{topic}` within {timeout:?}"),
-        }),
-        (Err(_elapsed), _) => down(format!("timed out after {timeout:?}")),
-    }
+    let mut progress = Progress::default();
+    let result = time::timeout(timeout, session(&target, check, &mut progress)).await;
+    let verdict = match (result, &check.topic) {
+        (Ok(Ok(())), _) => Verdict::Up,
+        (Ok(Err(reason)), _) => Verdict::Down { reason },
+        (Err(_elapsed), Some(topic)) if progress.subscribed => Verdict::Down {
+            reason: match &check.contains {
+                Some(text) => {
+                    format!("no message on `{topic}` containing `{text}` within {timeout:?}")
+                }
+                None => format!("no message on `{topic}` within {timeout:?}"),
+            },
+        },
+        (Err(_elapsed), _) => Verdict::Down { reason: format!("timed out after {timeout:?}") },
+    };
+    let latency = (verdict == Verdict::Up).then(|| start.elapsed());
+    Outcome { verdict, latency, cert_expires_at: progress.cert_expires_at }
+}
+
+/// How far a session got, kept when it fails or times out.
+#[derive(Default)]
+struct Progress {
+    /// Set once TLS is up, so a check that fails after it still reports the
+    /// certificate's expiry, as the HTTP check does.
+    cert_expires_at: Option<Timestamp>,
+    /// Set once `SUBSCRIBE` is sent, so a timeout reads as no message.
+    subscribed: bool,
 }
 
 fn target(url: &str) -> Result<Target, String> {
     let url = Url::parse(url).map_err(|e| e.to_string())?;
+    let (tls, default_port) = match url.scheme() {
+        "mqtt" => (false, DEFAULT_PORT),
+        "mqtts" => (true, DEFAULT_TLS_PORT),
+        other => return Err(format!("the scheme must be mqtt or mqtts, not {other}")),
+    };
     let host = url.host_str().filter(|h| !h.is_empty()).ok_or("no host")?;
     if !matches!(url.path(), "" | "/") {
         return Err("it must not have a path".to_owned());
@@ -81,17 +110,38 @@ fn target(url: &str) -> Result<Target, String> {
     };
     Ok(Target {
         host: host.trim_start_matches('[').trim_end_matches(']').to_owned(),
-        port: url.port().unwrap_or(DEFAULT_PORT),
+        port: url.port().unwrap_or(default_port),
+        tls,
         login,
     })
 }
 
-async fn session(target: &Target, check: &MqttCheck, subscribed: &mut bool) -> Result<(), String> {
+/// Connects, over TLS for `mqtts://`, and runs the conversation.
+async fn session(
+    target: &Target,
+    check: &MqttCheck,
+    progress: &mut Progress,
+) -> Result<(), String> {
     let addr = format!("{}:{}", target.host, target.port);
-    let stream = TcpStream::connect((target.host.as_str(), target.port))
+    let tcp = TcpStream::connect((target.host.as_str(), target.port))
         .await
         .map_err(|e| format!("connecting to {addr} failed: {e}"))?;
-    let mut conn = BufReader::new(stream);
+    if !target.tls {
+        return conversation(BufReader::new(tcp), target, check, progress).await;
+    }
+    let stream = tls::handshake(tcp, &target.host, check.tls).await?;
+    progress.cert_expires_at = tls::expiry(&stream);
+    conversation(BufReader::new(stream), target, check, progress).await
+}
+
+/// `CONNECT` and, when the check names a topic, `SUBSCRIBE` and the wait for
+/// a message, on a connected `conn`.
+async fn conversation<S: AsyncRead + AsyncWrite + Unpin>(
+    mut conn: BufReader<S>,
+    target: &Target,
+    check: &MqttCheck,
+    progress: &mut Progress,
+) -> Result<(), String> {
     let keep_alive = check.timeout.as_duration().as_secs().saturating_add(1);
     send(&mut conn, "CONNECT", &connect(target, u16::try_from(keep_alive).unwrap_or(u16::MAX))?)
         .await?;
@@ -107,18 +157,18 @@ async fn session(target: &Target, check: &MqttCheck, subscribed: &mut bool) -> R
     }
     if let Some(topic) = &check.topic {
         send(&mut conn, "SUBSCRIBE", &subscribe(topic)?).await?;
-        *subscribed = true;
+        progress.subscribed = true;
         wait_for_message(&mut conn, topic, check.contains.as_deref()).await?;
     }
     // A broker that already answered is up whether or not it reads this.
-    let _ = conn.get_mut().write_all(&[0xE0, 0x00]).await;
+    let _ = send(&mut conn, "DISCONNECT", &[0xE0, 0x00]).await;
     Ok(())
 }
 
 /// Reads packets until a `PUBLISH` whose payload holds `contains` (any one
 /// when `None`), checking the `SUBACK` on the way.
-async fn wait_for_message(
-    conn: &mut BufReader<TcpStream>,
+async fn wait_for_message<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut BufReader<S>,
     topic: &str,
     contains: Option<&str>,
 ) -> Result<(), String> {
@@ -238,14 +288,24 @@ fn packet(first: u8, body: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-async fn send(conn: &mut BufReader<TcpStream>, what: &str, packet: &[u8]) -> Result<(), String> {
-    conn.get_mut().write_all(packet).await.map_err(|e| format!("sending {what} failed: {e}"))
+async fn send<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut BufReader<S>,
+    what: &str,
+    packet: &[u8],
+) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("sending {what} failed: {e}");
+    // Over TLS, a flush is what sends the last record.
+    conn.get_mut().write_all(packet).await.map_err(failed)?;
+    conn.get_mut().flush().await.map_err(failed)
 }
 
 /// Reads one packet: its first header byte (the type in the high nibble,
 /// flags in the low one) and its body. `after` names the packet it
 /// answers, for the reasons.
-async fn read(conn: &mut BufReader<TcpStream>, after: &str) -> Result<(u8, Vec<u8>), String> {
+async fn read<S: AsyncRead + Unpin>(
+    conn: &mut BufReader<S>,
+    after: &str,
+) -> Result<(u8, Vec<u8>), String> {
     let failed = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
             format!("the broker closed the connection after {after}")
@@ -278,11 +338,12 @@ async fn read(conn: &mut BufReader<TcpStream>, after: &str) -> Result<(u8, Vec<u
 #[cfg(test)]
 mod tests {
     use tokio::{net::TcpListener, task::JoinHandle};
-    use valycheck_core::Verdict;
+    use valycheck_core::TlsPolicy;
 
     use super::*;
     use crate::{
         container::{Container, until_up},
+        smtp::tests::{NOT_AFTER, acceptor},
         tests::reason,
     };
 
@@ -294,6 +355,7 @@ mod tests {
             topic: topic.map(str::to_owned),
             contains: contains.map(str::to_owned),
             timeout: "300ms".parse().unwrap(),
+            tls: TlsPolicy::Verify,
         }
     }
 
@@ -315,18 +377,89 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let handle = tokio::spawn(async move {
-            let mut conn = BufReader::new(listener.accept().await.unwrap().0);
-            let mut received = Vec::new();
-            let mut replies = replies.into_iter();
-            while let Ok(packet) = read(&mut conn, "test").await {
-                received.push(packet);
-                if let Some(reply) = replies.next() {
-                    conn.get_mut().write_all(&reply).await.unwrap();
-                }
-            }
-            received
+            let tcp = listener.accept().await.unwrap().0;
+            answer(BufReader::new(tcp), replies).await
         });
         (addr, handle)
+    }
+
+    /// A [`broker`] behind TLS, with a self-signed certificate for 127.0.0.1
+    /// that expires at [`NOT_AFTER`]; the handle yields nothing when the
+    /// handshake fails.
+    async fn tls_broker(replies: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<(u8, Vec<u8>)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = tokio::spawn(async move {
+            let tcp = listener.accept().await.unwrap().0;
+            match acceptor().accept(tcp).await {
+                Ok(tls) => answer(BufReader::new(tls), replies).await,
+                Err(_) => Vec::new(),
+            }
+        });
+        (addr, handle)
+    }
+
+    /// Answers each packet on `conn` with the next of `replies` until the
+    /// client closes; yields the packets received.
+    async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
+        mut conn: BufReader<S>,
+        replies: Vec<Vec<u8>>,
+    ) -> Vec<(u8, Vec<u8>)> {
+        let mut received = Vec::new();
+        let mut replies = replies.into_iter();
+        while let Ok(packet) = read(&mut conn, "test").await {
+            received.push(packet);
+            if let Some(reply) = replies.next() {
+                send(&mut conn, "test", &reply).await.unwrap();
+            }
+        }
+        received
+    }
+
+    fn fixture_expiry() -> Timestamp {
+        NOT_AFTER.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn mqtts_records_the_certificate_and_follows_the_tls_policy() {
+        let reply = [SUBACK_OK, &publish("home/door", "online")].concat();
+        let (addr, received) = tls_broker(vec![CONNACK_OK.to_vec(), reply]).await;
+        let insecure = MqttCheck {
+            tls: TlsPolicy::Insecure,
+            ..check(&format!("mqtts://{addr}"), Some("home/door"), Some("online"))
+        };
+        let outcome = run(&insecure).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+        assert!(outcome.latency.is_some());
+        assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
+        let received = received.await.unwrap();
+        assert_eq!(received.len(), 3, "{received:?}");
+        assert_eq!(received[2], (0xE0, vec![]));
+
+        let (addr, received) = tls_broker(vec![CONNACK_OK.to_vec()]).await;
+        let outcome = run(&check(&format!("mqtts://{addr}"), None, None)).await;
+        assert!(reason(&outcome).starts_with("TLS handshake failed: "), "{outcome:?}");
+        assert_eq!(outcome.cert_expires_at, None);
+        assert_eq!(received.await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn mqtts_keeps_the_certificate_expiry_when_the_broker_refuses() {
+        let (addr, _) = tls_broker(vec![vec![0x20, 0x02, 0x00, 0x05]]).await;
+        let refused =
+            MqttCheck { tls: TlsPolicy::Insecure, ..check(&format!("mqtts://{addr}"), None, None) };
+        let outcome = run(&refused).await;
+        assert_eq!(reason(&outcome), "the broker refused the connection: not authorized");
+        assert_eq!(outcome.latency, None);
+        assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
+    }
+
+    #[tokio::test]
+    async fn plain_mqtt_records_no_certificate() {
+        let (addr, _) = broker(vec![CONNACK_OK.to_vec()]).await;
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up);
+        assert_eq!(outcome.cert_expires_at, None);
     }
 
     #[tokio::test]
@@ -443,8 +576,11 @@ mod tests {
     #[test]
     fn urls_parse_into_targets() {
         let plain = target("mqtt://broker").unwrap();
-        assert_eq!((plain.host.as_str(), plain.port), ("broker", DEFAULT_PORT));
+        assert_eq!((plain.host.as_str(), plain.port, plain.tls), ("broker", DEFAULT_PORT, false));
         assert!(plain.login.is_none());
+        let secure = target("mqtts://broker").unwrap();
+        assert_eq!((secure.port, secure.tls), (DEFAULT_TLS_PORT, true));
+        assert_eq!(target("mqtts://broker:8884").unwrap().port, 8884);
         let full = target("mqtt://:p%3Aw@[::1]:1884/").unwrap();
         assert_eq!((full.host.as_str(), full.port), ("::1", 1884));
         assert_eq!(full.login, Some((String::new(), Some("p:w".to_owned()))));
@@ -452,6 +588,7 @@ mod tests {
             ("mqtt:///x", "no host"),
             ("mqtt://broker/x", "it must not have a path"),
             ("mqtt://broker:99999", "invalid port number"),
+            ("ws://broker", "the scheme must be mqtt or mqtts, not ws"),
         ] {
             assert_eq!(target(url).err().as_deref(), Some(error), "{url}");
         }
