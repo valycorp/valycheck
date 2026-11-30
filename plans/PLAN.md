@@ -394,6 +394,21 @@ own random token.
   style drawn by a maud view; text widths are estimated per character class of 11px Verdana and fitted with
   `textLength`, so no font metrics are embedded. Responses carry `Cache-Control: max-age=60`,
   `Content-Security-Policy: default-src 'none'` and `nosniff`.
+- 2026-11-29: maintenance windows landed (`valycheck_notify::Window`, store migration 0007). A window has a name,
+  label `matchers` (route syntax, matched against a monitor's alert labels, so `monitor = api` picks one monitor; none
+  covers every monitor) and a schedule: `once = { start, end }` (RFC 3339 with an offset) or `recurring = { at, duration,
+  timezone, weekdays }` (local time of day in an IANA zone, every day when `weekdays` is empty, at most a week long).
+  A recurring start follows DST: a start inside a spring-forward gap moves forward by the gap, one repeated by
+  fall-back is the first; the duration is elapsed time. jiff's `tzdb-bundle-always` embeds the time zone database
+  (one small crate, `jiff-tzdb`), so zones resolve the same in the slim image with no zoneinfo. The scheduler checks
+  the windows at each beat: a covered monitor moves to `Maintenance` (published as `Event::State`, which resolves its
+  open alert in `forward`), its beats emit no transition, and its first beat after the window starts again from Up;
+  so a window is entered or left at the monitor's next beat, not at its exact boundary. The dispatcher also mutes
+  (keeps open, groups nowhere) an alert that fires while a window covers it, which covers the race at a window's start.
+  `[[maintenance]]` tables live in `valycheck.toml` and reload on SIGHUP; the web UI (`/maintenance`) lists them
+  read-only and adds or deletes one-off windows only (local start and end in a chosen zone), stored and re-read
+  through `valycheck_web::MaintenanceControl`. Not done yet: recurring windows from the UI, editing a window, and
+  pruning ended UI windows.
 
 ## Handoff: next session
 

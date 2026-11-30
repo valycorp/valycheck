@@ -6,7 +6,8 @@ use crate::{Beat, Health, MonitorId, Transition};
 /// One thing that happened to a monitor, as the scheduler broadcasts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A monitor task started with this health (restored, or Up when new).
+    /// A monitor task started with this health (restored, or Up when new),
+    /// or the monitor entered or left a maintenance window.
     State {
         /// The monitor.
         monitor: MonitorId,

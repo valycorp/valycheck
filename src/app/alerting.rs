@@ -22,7 +22,10 @@ use std::{
 
 use jiff::Timestamp;
 use tokio::{
-    sync::broadcast::{self, error::RecvError},
+    sync::{
+        broadcast::{self, error::RecvError},
+        watch,
+    },
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -30,7 +33,7 @@ use valycheck_core::{Event, Health, MonitorId};
 use valycheck_notify::{
     Alert, AlertStore, Alerting, AlertmanagerNotifier, Clock, DispatchHandle, Dispatcher,
     EmailNotifier, Fingerprint, Mailer, Notification, Notifier, Receiver, SendLog, Smtp,
-    WebhookNotifier,
+    WebhookNotifier, Windows,
 };
 use valycheck_store::Store;
 use valycheck_web::{AlertChanged, AppState, Metrics, TestFuture, TestSender};
@@ -200,18 +203,24 @@ pub struct Alerts {
 
 impl Alerts {
     /// Builds the receivers of `file`, links in notifications starting with
-    /// `base_url`, and spawns the dispatcher over `store` until
-    /// `shutdown`. Returns the dispatcher's task too.
+    /// `base_url`, and spawns the dispatcher over `store`, muting the alerts
+    /// the windows in `maintenance` cover, until `shutdown`. Returns the
+    /// dispatcher's task too.
     ///
     /// # Errors
     ///
     /// When the mailer cannot be built: the SMTP password's environment
     /// variable is not set, or TLS cannot be set up.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a separate handle the dispatcher and receivers are built over"
+    )]
     pub fn start(
         file: &FileConfig,
         store: Store,
         metrics: Metrics,
         base_url: &str,
+        maintenance: watch::Receiver<Windows>,
         shutdown: CancellationToken,
     ) -> Result<(Self, JoinHandle<()>), String> {
         let mailer = file.smtp.as_ref().map(Mailer::new).transpose()?;
@@ -222,7 +231,7 @@ impl Alerts {
         let store = Announced { store, changes: changes.clone() };
         let (dispatcher, dispatch) =
             Dispatcher::new(routes, store, receivers.clone(), Clock::system(), shutdown);
-        let task = tokio::spawn(dispatcher.run());
+        let task = tokio::spawn(dispatcher.with_maintenance(maintenance).run());
         let applied = Applied { alerting: file.alerting.clone(), smtp: file.smtp.clone(), mailer };
         let base_url = base_url.to_owned();
         Ok((Self { dispatch, receivers, changes, applied, base_url }, task))

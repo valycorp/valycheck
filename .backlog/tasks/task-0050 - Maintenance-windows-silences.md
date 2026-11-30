@@ -1,10 +1,10 @@
 ---
 id: TASK-0050
 title: 'Maintenance windows (silences)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
-updated_date: '2026-11-29 15:10'
+updated_date: '2026-11-29 16:38'
 labels:
   - phase-6
   - scheduler
@@ -28,8 +28,9 @@ Windows (one-off and recurring, timezone-aware with jiff) matched by labels like
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Recurring window DST test
-- [ ] #2 Monitor in window produces no alert, resumes after
+- [x] #1 Recurring window DST test
+- [x] #2 Monitor in window produces no alert, resumes after
+
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -42,5 +43,7 @@ From TASK-0035: Alert::resolve(at) is the hook for resolving an open alert when 
 From TASK-0036: when a monitor enters a maintenance window call valycheck_notify::DispatchHandle::resolve(&monitor_id, at) to resolve its open alert (nothing else does).
 
 From TASK-0040: the binary already resolves open alerts on Event::State { health: Maintenance | Paused } (src/app/alerting.rs::forward), so a monitor task that starts in Maintenance gets its alert resolved with no extra wiring; muting alerts of matching labels in the dispatcher is still to do.
+
+Done on feat/maintenance. Windows: valycheck_notify::Window/Windows (once + recurring, jiff tz, DST-tested); scheduler moves covered monitors to Maintenance at each beat (State event resolves the open alert); dispatcher mutes alerts firing in a window; [[maintenance]] in valycheck.toml (SIGHUP reload); /maintenance page lists file windows and adds/deletes one-off windows (migration 0007). Deferred: recurring windows from the UI, editing windows, pruning ended UI windows, waking a monitor exactly at a window boundary (it switches at its next beat).
 
 <!-- SECTION:NOTES:END -->

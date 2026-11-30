@@ -8,7 +8,10 @@
 //! transition, so its caller calls [`DispatchHandle::resolve`] instead. Each
 //! alert is stored, put into its groups, and each group is flushed on its
 //! schedule to its receiver through the [`Notifier`]. Every send attempt is
-//! logged with its error, if any.
+//! logged with its error, if any. An alert that fires while a maintenance
+//! window covers it (see [`Dispatcher::with_maintenance`]) is muted: stored
+//! and open, but in no group, so it notifies nobody until no window covers
+//! it.
 //!
 //! On start the dispatcher restores the open alerts and the last successful
 //! send of every group from the store, plus the resolved alerts a receiver
@@ -27,18 +30,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use valycheck_core::{Monitor, MonitorId, Transition};
 use valycheck_store::{SendRecord, Store, StoredAlert};
 
 use crate::group::{Batch, Groups, later};
-use crate::{Alert, AlertState, Fingerprint, GroupKey, Notification, RouteTree, SendLog};
+use crate::{Alert, AlertState, Fingerprint, GroupKey, Notification, RouteTree, SendLog, Windows};
 use crate::{needs_update, on_transition};
 
 /// How many inputs may wait for the dispatcher.
 const INPUT_CAPACITY: usize = 256;
+
+/// How often muted alerts are checked against the windows, to group the
+/// ones no window covers any more.
+const MUTE_RECHECK: Duration = Duration::from_mins(1);
 
 /// Sends a notification to its receiver.
 pub trait Notifier: Send + Sync + 'static {
@@ -263,6 +270,8 @@ impl DispatchHandle {
 enum Wake {
     Input(Option<Input>),
     Due,
+    /// Time to check the muted alerts against the windows again.
+    Recheck,
     Stop,
 }
 
@@ -280,6 +289,12 @@ pub struct Dispatcher<S, N> {
     open: BTreeMap<MonitorId, Alert>,
     /// The last successful send of each receiver and group.
     last: BTreeMap<(String, GroupKey), SendLog>,
+    /// The maintenance windows in force.
+    maintenance: watch::Receiver<Windows>,
+    /// The open alerts muted by a window: in no group.
+    muted: BTreeSet<Fingerprint>,
+    /// When the muted alerts are checked against the windows next.
+    recheck: Instant,
 }
 
 impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
@@ -304,8 +319,65 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             groups: Groups::default(),
             open: BTreeMap::new(),
             last: BTreeMap::new(),
+            maintenance: watch::channel(Windows::default()).1,
+            muted: BTreeSet::new(),
+            recheck: Instant::now(),
         };
         (dispatcher, DispatchHandle { inputs: tx })
+    }
+
+    /// The same dispatcher muting the alerts that fire while one of the
+    /// windows `maintenance` holds covers them: such an alert is stored and
+    /// stays open, but joins no group, so no receiver hears it fire, and
+    /// its resolution joins none either unless a receiver was told it fired
+    /// (before a restart). Windows are read as each alert is grouped, so a
+    /// change applies to the alerts grouped after it; a muted alert still
+    /// firing is grouped, as any is, once no window covers it, checked
+    /// every minute.
+    #[must_use]
+    pub fn with_maintenance(mut self, maintenance: watch::Receiver<Windows>) -> Self {
+        self.maintenance = maintenance;
+        self
+    }
+
+    /// Puts `alert` into the groups of the routes that handle it, unless it
+    /// is muted: firing while a maintenance window covers it, or the
+    /// resolution of a muted alert no receiver was told fired.
+    fn group(&mut self, alert: &Alert, now: Timestamp) {
+        let fingerprint = alert.fingerprint();
+        match alert.state() {
+            AlertState::Firing => {
+                let window = self
+                    .maintenance
+                    .borrow()
+                    .covering(alert.labels(), now)
+                    .map(|window| window.name().to_owned());
+                if let Some(window) = window {
+                    tracing::info!(%fingerprint, window, "alert muted by a maintenance window");
+                    self.muted.insert(fingerprint);
+                    return;
+                }
+                self.muted.remove(&fingerprint);
+            }
+            AlertState::Resolved => {
+                let told = || self.last.values().any(|send| send.firing.contains(&fingerprint));
+                if self.muted.remove(&fingerprint) && !told() {
+                    return;
+                }
+            }
+        }
+        self.groups.insert(&self.routes, alert, now);
+    }
+
+    /// Groups the muted alerts that no window covers any more.
+    fn unmute(&mut self) {
+        let now = self.clock.now();
+        let open: Vec<Alert> =
+            self.open.values().filter(|a| self.muted.contains(&a.fingerprint())).cloned().collect();
+        for alert in &open {
+            self.group(alert, now);
+        }
+        self.recheck = self.clock.instant(later(now, MUTE_RECHECK));
     }
 
     /// Restores the stored state, then serves the handle and flushes groups
@@ -317,16 +389,19 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         let mut listening = true;
         loop {
             let due = self.groups.next_due().map(|at| self.clock.instant(at));
+            let recheck = (!self.muted.is_empty()).then_some(self.recheck);
             let wake = tokio::select! {
                 () = cancel.cancelled() => Wake::Stop,
                 input = self.inputs.recv(), if listening => Wake::Input(input),
                 () = sleep_until(due) => Wake::Due,
+                () = sleep_until(recheck) => Wake::Recheck,
             };
             match wake {
                 Wake::Stop => return,
                 Wake::Input(Some(input)) => self.handle(input).await,
                 Wake::Input(None) => listening = false,
                 Wake::Due => self.flush_due().await,
+                Wake::Recheck => self.unmute(),
             }
         }
     }
@@ -361,11 +436,11 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             Vec::new()
         });
         for (monitor, alert) in open {
-            self.groups.insert(&self.routes, &alert, now);
+            self.group(&alert, now);
             self.open.insert(monitor, alert);
         }
         for (_, alert) in resolved.into_iter().filter(|(_, a)| a.state() == AlertState::Resolved) {
-            self.groups.insert(&self.routes, &alert, now);
+            self.group(&alert, now);
         }
     }
 
@@ -400,7 +475,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         self.routes = routes;
         self.groups = Groups::default();
         for alert in alerts.values() {
-            self.groups.insert(&self.routes, alert, now);
+            self.group(alert, now);
         }
     }
 
@@ -410,7 +485,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         if let Err(e) = self.store.save_alert(&monitor, &alert).await {
             tracing::error!(monitor = %monitor, "cannot store alert: {e}");
         }
-        self.groups.insert(&self.routes, &alert, self.clock.now());
+        self.group(&alert, self.clock.now());
         match alert.state() {
             AlertState::Firing => self.open.insert(monitor, alert),
             AlertState::Resolved => self.open.remove(&monitor),

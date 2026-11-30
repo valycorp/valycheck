@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand, builder::BoolishValueParser};
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
-use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp};
+use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_web::StatusPage;
 
 use crate::backup::BackupSettings;
@@ -146,6 +146,7 @@ impl Settings {
         let names: Vec<&str> = file.monitors.iter().map(|m| m.name.as_str()).collect();
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
         let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
+        let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
         let mut out = String::new();
         for (key, value) in [
             ("data_dir", self.data_dir.display().to_string()),
@@ -169,6 +170,7 @@ impl Settings {
             ("smtp", file.smtp.as_ref().map_or_else(none, |s| format!("{}:{}", s.host, s.port))),
             ("routes", file.alerting.routes().routes().len().to_string()),
             ("status_pages", slugs.join(", ")),
+            ("maintenance", windows.join(", ")),
         ] {
             let _ = writeln!(out, "{key} = {value}");
         }
@@ -213,8 +215,8 @@ impl fmt::Display for Retention {
     }
 }
 
-/// `valycheck.toml`: the monitors, receivers, routes, SMTP server and
-/// status pages declared as code.
+/// `valycheck.toml`: the monitors, receivers, routes, SMTP server, status
+/// pages and maintenance windows declared as code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
     /// The `[[monitor]]` tables, in file order, all [`Source::File`].
@@ -226,6 +228,8 @@ pub struct FileConfig {
     pub smtp: Option<Smtp>,
     /// The `[[status_page]]` tables, in file order, with unique slugs.
     pub status_pages: Vec<StatusPage>,
+    /// The `[[maintenance]]` tables, in file order, with unique names.
+    pub maintenance: Windows,
 }
 
 /// The file as written.
@@ -241,6 +245,8 @@ struct FileDef {
     smtp: Option<Smtp>,
     #[serde(default)]
     status_page: Vec<StatusPage>,
+    #[serde(default)]
+    maintenance: Vec<Window>,
 }
 
 impl FileConfig {
@@ -255,8 +261,13 @@ impl FileConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
         let alerting = Alerting::new(def.receiver, def.route)?;
-        let config =
-            Self { monitors: def.monitor, alerting, smtp: def.smtp, status_pages: def.status_page };
+        let config = Self {
+            monitors: def.monitor,
+            alerting,
+            smtp: def.smtp,
+            status_pages: def.status_page,
+            maintenance: def.maintenance.into_iter().collect(),
+        };
         config.validate()?;
         Ok(config)
     }
@@ -276,6 +287,13 @@ impl FileConfig {
                 return Err(format!("status page slug `{}` is used more than once", page.slug));
             }
             page.check().map_err(|e| format!("status page `{}`: {e}", page.slug))?;
+        }
+        let mut windows = BTreeSet::new();
+        for window in &self.maintenance {
+            if !windows.insert(window.name()) {
+                let name = window.name();
+                return Err(format!("maintenance window name `{name}` is used more than once"));
+            }
         }
         if self.smtp.is_none() {
             let mut receivers = self.alerting.receivers().iter();

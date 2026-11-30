@@ -12,7 +12,9 @@ publish = false
 workspace = true
 
 [dependencies]
-jiff.workspace = true
+# Recurring maintenance windows resolve IANA time zones; the database is
+# embedded so they resolve the same in a slim container with no zoneinfo.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 # SMTP over tokio with rustls on ring (no native-tls), verified by the
 # platform verifier reqwest already brings in; `builder` for the message.
 lettre = { workspace = true, features = [

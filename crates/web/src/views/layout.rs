@@ -92,6 +92,7 @@ fn nav() -> Markup {
             ul {
                 li { a href="/" { "Monitors" } }
                 li { a href="/alerts" { "Alerts" } }
+                li { a href="/maintenance" { "Maintenance" } }
             }
             // A plain form: the browser sends a same-origin `Origin`, which
             // passes the CSRF check.
