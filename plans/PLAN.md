@@ -445,7 +445,7 @@ own random token.
   `certificate = "verify" | "insecure"` is the HTTP check's `TlsPolicy` under another key, since `tls` already says
   how the connection is secured. Up means a `220` greeting and a `250` to `EHLO localhost`; with STARTTLS the server
   must offer it, answer `220`, and send nothing more before the handshake (CVE-2011-0411), and `EHLO` is said again
-  over TLS. `QUIT` is sent and its reply read but not judged. One `timeout` (default 10s) covers the whole
+  over TLS. `QUIT` is sent but its reply is not awaited, so a server slow to answer it cannot time a passed check out. One `timeout` (default 10s) covers the whole
   conversation, and latency is all of it. Over TLS the leaf certificate's expiry is always recorded
   (`cert_expires_at`, so `valycheck_monitor_cert_expiry_timestamp_seconds`); `min_cert_days` turns it into a
   verdict through the same rule as the HTTP `cert_expires_after` assertion, now `core::cert_expires_after`, and is

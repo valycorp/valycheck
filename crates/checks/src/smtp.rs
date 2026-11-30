@@ -124,12 +124,11 @@ async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
     command(conn, HELLO, 250).await
 }
 
-/// Says `QUIT` and reads the reply, whatever it is: the server has
-/// already answered all the check asks of it.
+/// Says `QUIT` without waiting for the reply: the server has already
+/// answered all the check asks of it, so a server slow to answer `QUIT` must
+/// not turn a passed check into a timeout.
 async fn quit<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut BufReader<S>) {
-    if send(conn, "QUIT").await.is_ok() {
-        let _ = read_reply(conn, "QUIT reply").await;
-    }
+    let _ = send(conn, "QUIT").await;
 }
 
 /// Sends `line` and reads the reply, whose code must be `want`.
@@ -342,6 +341,8 @@ mod tests {
         starttls: &'static str,
         /// Whether the connection is TLS from the start.
         implicit_tls: bool,
+        /// Whether `QUIT` is answered; when not, the connection hangs.
+        answer_quit: bool,
     }
 
     const EHLO: &str = "250-fixture.test\r\n250 8BITMIME\r\n";
@@ -353,6 +354,7 @@ mod tests {
         offer_starttls: false,
         starttls: "502 no\r\n",
         implicit_tls: false,
+        answer_quit: true,
     };
     const STARTTLS: Fixture =
         Fixture { offer_starttls: true, starttls: "220 go ahead\r\n", ..PLAIN };
@@ -441,6 +443,7 @@ mod tests {
                     }
                     continue;
                 }
+                "QUIT" if !fixture.answer_quit => std::future::pending().await,
                 "QUIT" => {
                     conn.get_mut().write_all(b"221 bye\r\n").await.ok()?;
                     return None;
@@ -474,6 +477,15 @@ mod tests {
         assert!(outcome.latency.is_some());
         assert_eq!(outcome.cert_expires_at, None);
         assert_eq!(seen.await.unwrap(), ["EHLO localhost", "QUIT"]);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_quit_does_not_matter() {
+        let (port, _) = serve(Fixture { answer_quit: false, ..IMPLICIT }).await;
+        let quick = SmtpCheck { timeout: "1s".parse().unwrap(), ..check(port, SmtpTls::Tls) };
+        let outcome = run(&quick).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+        assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
     }
 
     #[tokio::test]
