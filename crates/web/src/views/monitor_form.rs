@@ -284,6 +284,8 @@ fn mqtt_fields(form: &MonitorForm) -> Markup {
 fn websocket_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("URL", "url", &form.url, Some("Such as wss://example.com/socket.")))
+        (textarea("Headers", "headers", &form.headers,
+            "One Name: value per line, sent with the upgrade request."))
         (text("Send", "send", &form.send, Some("A text message sent once connected; blank for none.")))
         (text("Expect", "expect", &form.expect,
             Some("Text the first message back must contain; blank to await no reply.")))

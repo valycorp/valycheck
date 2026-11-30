@@ -347,7 +347,7 @@ impl MonitorForm {
     fn show_http(&mut self, http: &HttpCheck) {
         self.url.clone_from(&http.url);
         self.method = variant_name(&http.method);
-        self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
+        self.headers = header_lines(&http.headers);
         self.timeout = http.timeout.to_string();
         self.tls = variant_name(&http.tls);
         self.assertions = http.assertions.iter().map(row_of).collect();
@@ -390,6 +390,7 @@ impl MonitorForm {
             }
             Check::WebSocket(ws) => {
                 self.url.clone_from(&ws.url);
+                self.headers = header_lines(&ws.headers);
                 self.send = ws.send.clone().unwrap_or_default();
                 self.expect = ws.expect.clone().unwrap_or_default();
                 self.timeout = ws.timeout.to_string();
@@ -548,6 +549,7 @@ impl MonitorForm {
         let text = |value: &str| optional(value).map(|_| value.to_owned());
         Ok(WebSocketCheck {
             url: required("URL", &self.url)?.to_owned(),
+            headers: pairs("Headers", &self.headers, ':')?,
             send: text(&self.send),
             expect: text(&self.expect),
             timeout: optional(&self.timeout)
@@ -717,6 +719,11 @@ fn lines(items: impl Iterator<Item = String>) -> String {
     items.collect::<Vec<_>>().join("\n")
 }
 
+/// `headers` as the form shows them: one `Name: value` per line.
+fn header_lines(headers: &BTreeMap<String, String>) -> String {
+    lines(headers.iter().map(|(k, v)| format!("{k}: {v}")))
+}
+
 /// One `key<separator>value` pair per line; a key may appear once.
 fn pairs(label: &str, text: &str, separator: char) -> Parsed<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
@@ -828,6 +835,9 @@ assert = [
             check(r#"mqtt = { url = "mqtt://broker" }"#),
             check(
                 r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
+            ),
+            check(
+                r#"websocket = { url = "ws://h/ws", headers = { Authorization = "Bearer t0k:en", "X-Probe" = "1" } }"#,
             ),
         ];
         checks.into_iter().map(monitor).collect()
@@ -969,6 +979,21 @@ assert = [
             parse(&ws).unwrap().check,
             check(r#"websocket = { url = "ws://h/ws", send = " ping ", expect = " pong " }"#)
         );
+
+        ws.send.clear();
+        ws.expect.clear();
+        ws.headers = "Authorization: Bearer a:b\nX-Probe: 1".to_owned();
+        assert_eq!(
+            parse(&ws).unwrap().check,
+            check(
+                r#"websocket = { url = "ws://h/ws", headers = { Authorization = "Bearer a:b", "X-Probe" = "1" } }"#
+            )
+        );
+        ws.headers = "Upgrade: h2c".to_owned();
+        let err = parse(&ws).unwrap_err().0;
+        assert!(err.ends_with("eader `Upgrade` is set by the WebSocket handshake."), "{err}");
+        ws.headers = "no separator".to_owned();
+        assert_eq!(parse(&ws).unwrap_err().0, "Headers: `no separator` needs the form key:value.");
     }
 
     #[test]

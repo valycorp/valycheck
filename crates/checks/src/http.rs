@@ -5,7 +5,7 @@
 //! certificate are seen every time) and reads at most [`MAX_BODY`] bytes of
 //! the body. The check's timeout covers the whole exchange, body included.
 
-use std::{error::Error, sync::LazyLock, time::Instant};
+use std::{collections::BTreeMap, error::Error, sync::LazyLock, time::Instant};
 
 use jiff::Timestamp;
 use reqwest::{
@@ -91,8 +91,10 @@ async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, Strin
             format!("{method} request failed: {}", describe(err))
         }
     };
-    let request =
-        client.request(method.clone(), &check.url).headers(headers(check)?).timeout(timeout);
+    let request = client
+        .request(method.clone(), &check.url)
+        .headers(header_map(&check.headers)?)
+        .timeout(timeout);
     let start = Instant::now();
     let mut response = request.send().await.map_err(failed)?;
     let status = response.status().as_u16();
@@ -117,9 +119,11 @@ fn method(method: Method) -> reqwest::Method {
     }
 }
 
-fn headers(check: &HttpCheck) -> Result<HeaderMap, String> {
-    check
-        .headers
+/// `headers` as a header map; the first invalid name or value is the
+/// error, which names the header but never quotes its value. The WebSocket
+/// check sends its headers through this too.
+pub(crate) fn header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap, String> {
+    headers
         .iter()
         .map(|(name, value)| {
             let header = HeaderName::try_from(name.as_str())

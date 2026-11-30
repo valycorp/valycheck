@@ -465,6 +465,14 @@ own random token.
   signatures, the expiry of the leaf) moved to `crates/checks/src/tls.rs` and both checks use it; WebSocket keeps
   its own because it sets ALPN. No new crate. Tests run a TLS RESP fixture with an rcgen certificate (the test
   acceptor moved to `tls::tests` too); the e2e kinds test adds a TLS fixture. No TLS client certificates.
+- 2026-11-30: the WebSocket check takes optional `headers` (`websocket = { url, headers = { Authorization = "Bearer ..." } }`),
+  the HTTP check's shape (a name to value table; one `Name: value` per line in the form) and parsing: the checks
+  crate's `header_map` builds both, so an invalid name or value is a down reason at run time that names the header
+  but never quotes its value. They are added to tungstenite's upgrade request and replace what it already has, so
+  `Host` and `Sec-WebSocket-Protocol` may be set; the headers the handshake owns (`Connection`, `Upgrade`,
+  `Sec-WebSocket-Key`, `Sec-WebSocket-Version`) are refused by `check_rules`, compared without case. The
+  check's `Debug` shows header names with `***` for every value; the form and the stored JSON hold the values, as
+  they hold URL passwords. No new crate.
 
 ## Handoff: next session
 
