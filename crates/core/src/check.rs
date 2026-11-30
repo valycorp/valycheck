@@ -1,6 +1,6 @@
 use std::{
-    collections::BTreeMap, fmt, hint::black_box, net::SocketAddr, num::NonZeroU8, path::PathBuf,
-    str::FromStr, time::Duration,
+    borrow::Cow, collections::BTreeMap, fmt, hint::black_box, net::SocketAddr, num::NonZeroU8,
+    path::PathBuf, str::FromStr, time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,12 @@ pub enum Check {
     Ping(PingCheck),
     /// A passive check: the monitored service calls valycheck's push URL.
     Push(PushCheck),
+    /// A PostgreSQL connection and query.
+    Postgres(DatabaseCheck),
+    /// A MySQL connection and query.
+    Mysql(DatabaseCheck),
+    /// A Redis connection and `PING`.
+    Redis(RedisCheck),
     /// A Docker container's state, read from the Docker Engine API.
     Docker(DockerCheck),
 }
@@ -39,9 +45,38 @@ impl Check {
             Self::Dns(_) => "dns",
             Self::Ping(_) => "ping",
             Self::Push(_) => "push",
+            Self::Postgres(_) => "postgres",
+            Self::Mysql(_) => "mysql",
+            Self::Redis(_) => "redis",
             Self::Docker(_) => "docker",
         }
     }
+
+    /// The rules a check's fields must meet beyond their types: a database
+    /// check's URL names its kind's scheme.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the check breaks, as a lower-case phrase.
+    pub fn check_rules(&self) -> Result<(), String> {
+        match self {
+            Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
+            Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
+            Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Whether `url` starts with one of `schemes` and `://`.
+fn url_scheme(url: &str, schemes: &[&str]) -> Result<(), String> {
+    let scheme = url.split_once("://").map(|(scheme, _)| scheme);
+    if scheme.is_some_and(|scheme| schemes.contains(&scheme)) {
+        return Ok(());
+    }
+    let expected = schemes.iter().map(|s| format!("`{s}://`")).collect::<Vec<_>>().join(" or ");
+    let shown = redact_url(url);
+    Err(format!("URL `{shown}` must start with {expected}"))
 }
 
 /// An HTTP(S) request whose response must meet every assertion.
@@ -213,6 +248,161 @@ impl PushCheck {
         let grace = self.grace.map_or(Duration::ZERO, Interval::as_duration);
         Interval::new(interval.as_duration().saturating_add(grace)).unwrap_or(interval)
     }
+}
+
+/// A connection to a PostgreSQL or MySQL server that runs `query`.
+///
+/// `url` is the driver's connection URL (`postgres://user:password@host/db`,
+/// `mysql://...`), so it may hold a password: [`fmt::Debug`] shows it as
+/// [`redact_url`] does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseCheck {
+    /// The connection URL, TLS options (`sslmode`, `ssl-mode`) included.
+    pub url: String,
+    /// The statement to run once connected; `SELECT 1` when left out.
+    #[serde(default = "default_query")]
+    pub query: String,
+    /// How long connecting and the query may take together; 10 seconds when
+    /// left out.
+    #[serde(default = "default_database_timeout")]
+    pub timeout: Interval,
+}
+
+impl DatabaseCheck {
+    /// The query of a check that does not set one.
+    pub const DEFAULT_QUERY: &str = "SELECT 1";
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+}
+
+fn default_query() -> String {
+    DatabaseCheck::DEFAULT_QUERY.to_owned()
+}
+
+const fn default_database_timeout() -> Interval {
+    DatabaseCheck::DEFAULT_TIMEOUT
+}
+
+impl fmt::Debug for DatabaseCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, query, timeout } = self;
+        f.debug_struct("DatabaseCheck")
+            .field("url", &redact_url(url))
+            .field("query", query)
+            .field("timeout", timeout)
+            .finish()
+    }
+}
+
+/// A connection to a Redis server that answers `PING`, after `AUTH` and
+/// `SELECT` when the URL asks for them.
+///
+/// `url` is `redis://[[username]:password@]host[:port][/db]`, so it may hold a
+/// password: [`fmt::Debug`] shows it as [`redact_url`] does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedisCheck {
+    /// The connection URL.
+    pub url: String,
+    /// How long connecting and the commands may take together; 10 seconds
+    /// when left out.
+    #[serde(default = "default_database_timeout")]
+    pub timeout: Interval,
+}
+
+impl fmt::Debug for RedisCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, timeout } = self;
+        f.debug_struct("RedisCheck")
+            .field("url", &redact_url(url))
+            .field("timeout", timeout)
+            .finish()
+    }
+}
+
+/// `url` with the password in its userinfo, if any, replaced by `***`:
+/// `postgres://app:s3cret@db/app` becomes `postgres://app:***@db/app`.
+///
+/// A `password` query parameter, which PostgreSQL URLs accept, is replaced too:
+/// `postgres://db/app?password=s3cret` becomes `postgres://db/app?password=***`.
+///
+/// Text without `://` after a valid scheme is not read as a URL, so all of it
+/// is shown as `***`: it may still hold a password, as `postgres:/app:s3cret@db`
+/// and `postgres:/app:s3cret@db?next=https://example.com` do. An `@`
+/// after the authority makes it ambiguous where the userinfo ends, as in
+/// `mysql://app:sec/ret@db`, so all of it after the scheme is shown as `***`.
+#[must_use]
+pub fn redact_url(url: &str) -> Cow<'_, str> {
+    let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed("***") };
+    if !is_scheme(scheme) {
+        return Cow::Borrowed("***");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let tail = rest.get(authority.len()..).unwrap_or_default();
+    if tail.contains('@') {
+        return Cow::Owned(format!("{scheme}://***"));
+    }
+    let userinfo = authority
+        .rsplit_once('@')
+        .and_then(|(userinfo, host)| Some((userinfo.split_once(':')?.0, host)));
+    let query = redact_query_password(tail);
+    match (userinfo, query) {
+        (None, Cow::Borrowed(_)) => Cow::Borrowed(url),
+        (None, Cow::Owned(tail)) => Cow::Owned(format!("{scheme}://{authority}{tail}")),
+        (Some((user, host)), tail) => Cow::Owned(format!("{scheme}://{user}:***@{host}{tail}")),
+    }
+}
+
+/// Whether `text` is a URL scheme: a letter, then letters, digits, `+`, `-`
+/// or `.`.
+fn is_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// The path, query and fragment of a URL with the value of every `password`
+/// query parameter replaced by `***`.
+fn redact_query_password(tail: &str) -> Cow<'_, str> {
+    let Some((path, after)) = tail.split_once('?') else { return Cow::Borrowed(tail) };
+    let (query, fragment) = after.find('#').map_or((after, ""), |at| after.split_at(at));
+    let is_password = |pair: &str| {
+        pair.split_once('=').is_some_and(|(key, _)| {
+            // URL parsers drop ASCII tabs and newlines before they read the key.
+            let key: String = key.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+            percent_decoded(&key) == b"password"
+        })
+    };
+    if !query.split('&').any(is_password) {
+        return Cow::Borrowed(tail);
+    }
+    let query: Vec<&str> = query
+        .split('&')
+        .map(|pair| if is_password(pair) { "password=***" } else { pair })
+        .collect();
+    Cow::Owned(format!("{path}?{}{fragment}", query.join("&")))
+}
+
+/// `text` with its `%XX` escapes decoded and `+` read as a space, as URL
+/// query parsers read a parameter name: `%70assword` is `password`.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = tail
+            .get(..2)
+            .filter(|hex| byte == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        if let Some(decoded) = escaped {
+            out.push(decoded);
+            rest = tail.get(2..).unwrap_or_default();
+        } else {
+            out.push(if byte == b'+' { b' ' } else { byte });
+            rest = tail;
+        }
+    }
+    out
 }
 
 /// A Docker container that must be running, and healthy when it has a
@@ -398,6 +588,127 @@ mod tests {
         let interval = Interval::from_secs(30);
         assert_eq!(push("t", None).window(interval), interval);
         assert_eq!(push("t", Some(10)).window(interval), Interval::from_secs(40));
+    }
+
+    fn check(toml: &str) -> Check {
+        toml::from_str(toml).unwrap()
+    }
+
+    #[test]
+    fn database_checks_deserialize_with_their_defaults() {
+        let Check::Postgres(pg) = check(r#"postgres = { url = "postgres://db/app" }"#) else {
+            panic!("not postgres");
+        };
+        assert_eq!(pg.query, "SELECT 1");
+        assert_eq!(pg.timeout, Interval::from_secs(10));
+        let mysql = check(r#"mysql = { url = "mysql://db/app", query = "DO 1", timeout = "2s" }"#);
+        let Check::Mysql(mysql) = mysql else { panic!("not mysql") };
+        assert_eq!((mysql.query.as_str(), mysql.timeout), ("DO 1", Interval::from_secs(2)));
+        let Check::Redis(redis) = check(r#"redis = { url = "redis://cache" }"#) else {
+            panic!("not redis");
+        };
+        assert_eq!(redis.timeout, Interval::from_secs(10));
+        assert!(toml::from_str::<Check>(r#"redis = { url = "redis://c", query = "x" }"#).is_err());
+    }
+
+    #[test]
+    fn database_checks_round_trip_and_name_their_kind() {
+        for (text, kind) in [
+            (r#"postgres = { url = "postgres://db/app", query = "SELECT 2" }"#, "postgres"),
+            (r#"mysql = { url = "mysql://db/app" }"#, "mysql"),
+            (r#"redis = { url = "redis://cache/1" }"#, "redis"),
+        ] {
+            let parsed = check(text);
+            assert_eq!(parsed.kind(), kind);
+            assert_eq!(check(&toml::to_string(&parsed).unwrap()), parsed);
+        }
+    }
+
+    #[test]
+    fn database_urls_must_name_their_kinds_scheme() {
+        for ok in [
+            r#"postgres = { url = "postgres://db/app" }"#,
+            r#"postgres = { url = "postgresql://db/app" }"#,
+            r#"mysql = { url = "mysql://db/app" }"#,
+            r#"redis = { url = "redis://cache" }"#,
+            r#"tcp = { host = "h", port = 1 }"#,
+        ] {
+            assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
+        }
+        let err = check(r#"postgres = { url = "mysql://u:pw@db/app" }"#).check_rules().unwrap_err();
+        assert_eq!(
+            err,
+            "URL `mysql://u:***@db/app` must start with `postgres://` or `postgresql://`"
+        );
+        let err = check(r#"redis = { url = "rediss://cache" }"#).check_rules().unwrap_err();
+        assert!(err.ends_with("must start with `redis://`"), "{err}");
+        assert!(check(r#"mysql = { url = "db" }"#).check_rules().is_err());
+    }
+
+    #[test]
+    fn urls_are_redacted_in_debug_output() {
+        assert_eq!(
+            redact_url("postgres://app:s3cret@db:5432/app?x=1"),
+            "postgres://app:***@db:5432/app?x=1"
+        );
+        assert_eq!(redact_url("redis://:p@ss@cache/0"), "redis://:***@cache/0");
+        assert_eq!(redact_url("redis://cache/0"), "redis://cache/0");
+        assert_eq!(redact_url("mysql://root@db"), "mysql://root@db");
+        assert_eq!(redact_url("not a url"), "***");
+        assert_eq!(redact_url("postgres:/app:s3cret@db/app"), "***");
+        assert_eq!(redact_url("mysql://app:sec/ret@db/app"), "mysql://***");
+        assert_eq!(redact_url("postgres:/app:s3cret@db/app?next=https://example.com"), "***");
+        assert_eq!(redact_url("postgres://app:s3?cret@db/app"), "postgres://***");
+        assert_eq!(redact_url("postgres://app:p@x/y@db/app"), "postgres://***");
+        assert_eq!(
+            redact_url("postgres://db/app?sslmode=require&password=s3cret#f"),
+            "postgres://db/app?sslmode=require&password=***#f"
+        );
+        assert_eq!(
+            redact_url("postgres://app:pw@db/app?password=s3cret"),
+            "postgres://app:***@db/app?password=***"
+        );
+        assert_eq!(redact_url("postgres://db/app?passwords=x"), "postgres://db/app?passwords=x");
+        assert_eq!(
+            redact_url("postgres://db/app?x=%41&%70assword=s3cret"),
+            "postgres://db/app?x=%41&password=***"
+        );
+        assert_eq!(
+            redact_url("postgres://db/app?pass%2Bword=x"),
+            "postgres://db/app?pass%2Bword=x"
+        );
+        assert_eq!(redact_url("postgres://db/app?pass\tword=x"), "postgres://db/app?password=***");
+    }
+
+    #[test]
+    fn password_query_parameters_are_redacted_in_diagnostics() {
+        let query = check(r#"postgres = { url = "postgres://db/app?password=s3cret" }"#);
+        let Check::Postgres(db) = &query else { panic!("not postgres") };
+        assert_eq!(db.url, "postgres://db/app?password=s3cret");
+        let shown = format!("{query:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("password=***"), "{shown}");
+        let err = check(r#"mysql = { url = "postgres://db/app?password=s3cret" }"#)
+            .check_rules()
+            .unwrap_err();
+        assert!(!err.contains("s3cret") && err.contains("password=***"), "{err}");
+
+        let encoded = check(r#"postgres = { url = "postgres://db/app?%70assword=s3cret" }"#);
+        let shown = format!("{encoded:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("password=***"), "{shown}");
+        let err = check(r#"mysql = { url = "postgres://db/app?%70assword=s3cret" }"#)
+            .check_rules()
+            .unwrap_err();
+        assert!(!err.contains("s3cret") && err.contains("password=***"), "{err}");
+    }
+
+    #[test]
+    fn userinfo_passwords_are_redacted_in_debug_output() {
+        let pg = check(r#"postgres = { url = "postgres://app:s3cret@db/app" }"#);
+        let redis = check(r#"redis = { url = "redis://:s3cret@cache" }"#);
+        for shown in [format!("{pg:?}"), format!("{redis:?}")] {
+            assert!(!shown.contains("s3cret"), "{shown}");
+            assert!(shown.contains(":***@"), "{shown}");
+        }
     }
 
     #[test]

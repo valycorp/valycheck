@@ -17,8 +17,8 @@ use std::str::FromStr;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use valycheck_core::{
-    Assertion, Check, Cmp, DnsCheck, HttpCheck, Interval, Labels, Monitor, MonitorId, PingCheck,
-    PushCheck, RecordType, Source, StatusRange, TcpCheck,
+    Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
+    MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
 };
 use valycheck_core::{ContainerName, DockerCheck, DockerHost};
 
@@ -36,14 +36,29 @@ pub(crate) enum Kind {
     Ping,
     /// [`Check::Push`].
     Push,
+    /// [`Check::Postgres`].
+    Postgres,
+    /// [`Check::Mysql`].
+    Mysql,
+    /// [`Check::Redis`].
+    Redis,
     /// [`Check::Docker`].
     Docker,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 6] =
-        [Self::Http, Self::Tcp, Self::Dns, Self::Ping, Self::Push, Self::Docker];
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Http,
+        Self::Tcp,
+        Self::Dns,
+        Self::Ping,
+        Self::Push,
+        Self::Postgres,
+        Self::Mysql,
+        Self::Redis,
+        Self::Docker,
+    ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
     pub(crate) const fn as_str(self) -> &'static str {
@@ -53,6 +68,9 @@ impl Kind {
             Self::Dns => "dns",
             Self::Ping => "ping",
             Self::Push => "push",
+            Self::Postgres => "postgres",
+            Self::Mysql => "mysql",
+            Self::Redis => "redis",
             Self::Docker => "docker",
         }
     }
@@ -65,6 +83,9 @@ impl Kind {
             Self::Dns => "DNS",
             Self::Ping => "Ping",
             Self::Push => "Push",
+            Self::Postgres => "PostgreSQL",
+            Self::Mysql => "MySQL",
+            Self::Redis => "Redis",
             Self::Docker => "Docker",
         }
     }
@@ -82,6 +103,9 @@ impl Kind {
             Check::Dns(_) => Self::Dns,
             Check::Ping(_) => Self::Ping,
             Check::Push(_) => Self::Push,
+            Check::Postgres(_) => Self::Postgres,
+            Check::Mysql(_) => Self::Mysql,
+            Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
         }
     }
@@ -139,6 +163,9 @@ pub(crate) struct MonitorForm {
     /// One expected record per line.
     pub expected: String,
     pub grace: String,
+    /// The SQL a database check runs.
+    pub query: String,
+    /// A Docker container name or id.
     pub container: String,
     /// A Docker host; blank for the default socket.
     pub docker_host: String,
@@ -173,6 +200,7 @@ impl MonitorForm {
             tls: "verify".to_owned(),
             count: NonZeroU8::MIN.to_string(),
             record: "A".to_owned(),
+            query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
             ..Self::default()
         }
     }
@@ -209,6 +237,7 @@ impl MonitorForm {
                 ("resolver", _) => form.resolver = value,
                 ("expected", _) => form.expected = value,
                 ("grace", _) => form.grace = value,
+                ("query", _) => form.query = value,
                 ("container", _) => form.container = value,
                 ("docker_host", _) => form.docker_host = value,
                 ("assert_kind", _) => {
@@ -223,7 +252,8 @@ impl MonitorForm {
         form.kind = match kind.as_deref().map(Kind::parse) {
             Some(Some(kind)) => kind,
             Some(None) => {
-                return error("Kind: choose one of HTTP, TCP, DNS, Ping, Push or Docker.");
+                let kinds = Kind::ALL.map(Kind::label).join(", ");
+                return error(format!("Kind: choose one of {kinds}."));
             }
             None => return error("Kind: the form did not say which check it is."),
         };
@@ -267,6 +297,15 @@ impl MonitorForm {
             Check::Push(push) => {
                 form.grace = push.grace.map_or_default(|g| g.to_string());
             }
+            Check::Postgres(db) | Check::Mysql(db) => {
+                form.url.clone_from(&db.url);
+                form.query.clone_from(&db.query);
+                form.timeout = db.timeout.to_string();
+            }
+            Check::Redis(redis) => {
+                form.url.clone_from(&redis.url);
+                form.timeout = redis.timeout.to_string();
+            }
             Check::Docker(docker) => {
                 form.container = docker.container.to_string();
                 form.docker_host = docker.host.to_string();
@@ -307,6 +346,12 @@ impl MonitorForm {
                 token: push_token,
                 grace: optional(&self.grace).map(|g| duration("Grace", g)).transpose()?,
             }),
+            Kind::Postgres => Check::Postgres(self.database()?),
+            Kind::Mysql => Check::Mysql(self.database()?),
+            Kind::Redis => Check::Redis(RedisCheck {
+                url: required("URL", &self.url)?.to_owned(),
+                timeout: self.database_timeout()?,
+            }),
             Kind::Docker => Check::Docker(DockerCheck {
                 container: parsed::<ContainerName>(
                     "Container",
@@ -342,6 +387,19 @@ impl MonitorForm {
             tls: variant("TLS", &self.tls)?,
             assertions,
         })
+    }
+
+    fn database(&self) -> Parsed<DatabaseCheck> {
+        Ok(DatabaseCheck {
+            url: required("URL", &self.url)?.to_owned(),
+            query: optional(&self.query).unwrap_or(DatabaseCheck::DEFAULT_QUERY).to_owned(),
+            timeout: self.database_timeout()?,
+        })
+    }
+
+    fn database_timeout(&self) -> Parsed<Interval> {
+        optional(&self.timeout)
+            .map_or(Ok(DatabaseCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))
     }
 
     fn dns(&self) -> Parsed<DnsCheck> {
@@ -541,6 +599,11 @@ assert = [
             ),
             check(r#"ping = { host = "10.0.0.1", count = 3 }"#),
             check(r#"push = { token = "t0k3n", grace = "5m" }"#),
+            check(
+                r#"postgres = { url = "postgres://u:p@db/app", query = "SELECT 2", timeout = "3s" }"#,
+            ),
+            check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
+            check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
             check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
         ];
         checks.into_iter().map(monitor).collect()
@@ -686,6 +749,17 @@ assert = [
         dns.resolver = "1.1.1.1".to_owned();
         let err = parse(&dns).unwrap_err().0;
         assert!(err.starts_with("Resolver: `1.1.1.1` is not"), "{err}");
+
+        let mut pg = MonitorForm::new(Kind::Postgres);
+        pg.name = "db".to_owned();
+        assert_eq!(parse(&pg).unwrap_err().0, "URL is required.");
+        pg.url = "mysql://u:pw@db/app".to_owned();
+        let err = parse(&pg).unwrap_err().0;
+        assert!(err.starts_with("URL `mysql://u:***@db/app` must start with"), "{err}");
+        pg.url = "postgres://db/app".to_owned();
+        pg.query = "  ".to_owned();
+        let Check::Postgres(db) = parse(&pg).unwrap().check else { panic!("not postgres") };
+        assert_eq!(db.query, "SELECT 1");
 
         let mut push = MonitorForm::new(Kind::Push);
         push.name = "cron".to_owned();

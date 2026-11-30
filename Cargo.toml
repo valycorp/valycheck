@@ -75,6 +75,7 @@ jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 lettre = { version = "0.11.24", default-features = false }
 maud = "0.27.0"
 minijinja = { version = "3.1.0", default-features = false }
+percent-encoding = "2.3.2"
 prometheus-client = { version = "0.26.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rcgen = { version = "0.14.10", default-features = false }
@@ -97,6 +98,7 @@ tower-sessions = { version = "0.15.0", default-features = false, features = ["ax
 tower-sessions-sqlx-store = { version = "0.16.0", default-features = false, features = ["sqlite"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false }
+url = "2.5.9"
 x509-cert = { version = "0.3.1", default-features = false }
 
 [profile.release]

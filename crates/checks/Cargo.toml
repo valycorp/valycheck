@@ -17,12 +17,15 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 jiff.workspace = true
+percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
+sqlx = { workspace = true, features = ["mysql", "postgres", "runtime-tokio", "tls-rustls-ring-native-roots"] }
 surge-ping.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
+url.workspace = true
 valycheck-core.workspace = true
 x509-cert.workspace = true
 

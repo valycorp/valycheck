@@ -5,10 +5,14 @@
 //! socket the process may not open) is a down outcome with the reason.
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod container;
 mod dns;
 mod docker;
 mod http;
 mod ping;
+mod redis;
+mod sql;
 mod tcp;
 
 use std::time::Duration;
@@ -16,7 +20,8 @@ use std::time::Duration;
 use valycheck_core::{Check, Outcome, Verdict};
 
 /// How long a TCP connect, a DNS lookup, one ICMP echo or a Docker API call
-/// may take before the check counts as down. HTTP checks carry their own timeout.
+/// may take before the check counts as down. HTTP and database checks carry
+/// their own timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs `check` once and reports what it found.
@@ -31,6 +36,9 @@ pub async fn run(check: &Check) -> Outcome {
         Check::Dns(dns) => dns::run(dns, DEFAULT_TIMEOUT).await,
         Check::Ping(ping) => ping::run(ping, DEFAULT_TIMEOUT).await,
         Check::Push(_) => down("push checks are passive: they wait for the push URL to be called"),
+        Check::Postgres(db) => sql::postgres(db).await,
+        Check::Mysql(db) => sql::mysql(db).await,
+        Check::Redis(redis) => redis::run(redis).await,
         Check::Docker(docker) => docker::run(docker, DEFAULT_TIMEOUT).await,
     }
 }

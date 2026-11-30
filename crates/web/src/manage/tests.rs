@@ -222,6 +222,9 @@ async fn the_new_page_has_a_form_per_kind() {
         ("dns", "name=\"dns_name\""),
         ("ping", "name=\"count\""),
         ("push", "name=\"grace\""),
+        ("postgres", "name=\"query\""),
+        ("mysql", "name=\"query\""),
+        ("redis", "name=\"url\""),
         ("docker", "name=\"container\""),
     ] {
         let response = app.get(&format!("/monitors/new?kind={kind}")).await;

@@ -220,13 +220,45 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                     (text("Grace", "grace", &form.grace,
                         Some("Extra time after the interval before a missing push counts; blank for none.")))
                 }
-                Kind::Docker => {
-                    (text("Container", "container", &form.container, Some("Its name or id.")))
-                    (text("Docker host", "docker_host", &form.docker_host,
-                        Some("unix:///path/to/docker.sock or tcp://host:port; blank for unix:///var/run/docker.sock.")))
-                }
+                Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
+                Kind::Docker => (docker_fields(form)),
             }
         }
+    }
+}
+
+/// A database check's fields: the connection URL, the query (not for
+/// Redis, which sends `PING`) and the timeout.
+/// The fields of a Docker check.
+fn docker_fields(form: &MonitorForm) -> Markup {
+    html! {
+        (text("Container", "container", &form.container, Some("Its name or id.")))
+        (text("Docker host", "docker_host", &form.docker_host,
+            Some("unix:///path/to/docker.sock or tcp://host:port; blank for unix:///var/run/docker.sock.")))
+    }
+}
+
+fn database_fields(form: &MonitorForm) -> Markup {
+    let (example, timeout) = match form.kind {
+        Kind::Postgres => (
+            "Such as postgres://user:password@host:5432/db?sslmode=require.",
+            "For connecting and the query together.",
+        ),
+        Kind::Mysql => (
+            "Such as mysql://user:password@host:3306/db?ssl-mode=required.",
+            "For connecting and the query together.",
+        ),
+        _ => (
+            "Such as redis://:password@host:6379/0. No TLS (rediss://) yet.",
+            "For connecting, AUTH, SELECT and PING together.",
+        ),
+    };
+    html! {
+        (text("Connection URL", "url", &form.url, Some(example)))
+        @if form.kind != Kind::Redis {
+            (textarea("Query", "query", &form.query, "Run once connected; blank for SELECT 1."))
+        }
+        (text("Timeout", "timeout", &form.timeout, Some(timeout)))
     }
 }
 
@@ -377,5 +409,19 @@ mod tests {
         assert!(!html.contains("Save"), "{html}");
         assert!(!html.contains("/delete"), "{html}");
         assert!(!html.contains("/pause"), "{html}");
+    }
+
+    #[test]
+    fn a_database_query_keeps_its_line_breaks() {
+        let mut form = MonitorForm::new(Kind::Postgres);
+        form.query = "SELECT\n1".to_owned();
+        let html = database_fields(&form).into_string();
+        assert!(
+            html.contains(
+                r#"<textarea id="query" name="query" rows="3">SELECT
+1</textarea>"#
+            ),
+            "{html}"
+        );
     }
 }

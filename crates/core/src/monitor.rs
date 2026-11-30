@@ -131,7 +131,8 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Monitor {
     /// Checks the rules a monitor's types cannot carry on their own: the
-    /// interval is at least [`MIN_INTERVAL`] and the labels pass
+    /// interval is at least [`MIN_INTERVAL`], the check passes
+    /// [`Check::check_rules`] and the labels pass
     /// [`check_labels`] (no reserved name, no `__` prefix, no two labels
     /// with the same Prometheus name). `valycheck.toml` and the web forms
     /// both apply them, so a monitor breaks them nowhere.
@@ -144,6 +145,7 @@ impl Monitor {
         if self.interval.as_duration() < MIN_INTERVAL {
             return Err(format!("interval {} is below the minimum of 1s", self.interval));
         }
+        self.check.check_rules()?;
         check_labels(&self.labels)
     }
 }
