@@ -8,7 +8,9 @@
 //! Each request needs `Authorization: Bearer <token>` with an API token
 //! holding the `read` scope (see the tokens module); the admin's session is
 //! not enough. Errors are `{"error": "<message>"}` with `401` (no or an
-//! unknown token), `403` (the token lacks the scope), `404` or `500`.
+//! unknown token), `403` (the token lacks the scope), `404`, `405` or `500`.
+//! An unknown path under `/api/` or a wrong method checks the token first,
+//! like every other endpoint, so without one it reveals nothing.
 //!
 //! A `<monitor>` has `id`, `name`, `kind`, `source` (`file` or `ui`),
 //! `interval` (such as `"30s"`), `labels`, `health` (`up`, `pending`,
@@ -27,7 +29,7 @@ use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use jiff::Timestamp;
 use serde::Serialize;
 use valycheck_core::{Beat, Health, Labels, Monitor, MonitorId, Rollup, Source, Verdict};
@@ -42,6 +44,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/v1/monitors", get(monitors))
         .route("/api/v1/monitors/{id}", get(monitor))
         .route("/api/v1/alerts", get(alerts))
+        // Without these an unknown path would get the HTML 404 page and a
+        // wrong method an empty 405, neither of which a script can read.
+        .method_not_allowed_fallback(wrong_method)
+        .route("/api/{*rest}", any(unknown))
 }
 
 /// Why an API request failed, answered as JSON.
@@ -49,6 +55,8 @@ pub(crate) fn routes() -> Router<AppState> {
 pub(crate) enum ApiError {
     Denied(Denied),
     NotFound,
+    NoEndpoint,
+    WrongMethod,
 }
 
 impl From<Denied> for ApiError {
@@ -82,6 +90,10 @@ impl IntoResponse for ApiError {
                 Some("Bearer realm=\"valycheck\", error=\"insufficient_scope\", scope=\"read\""),
             ),
             Self::NotFound => (StatusCode::NOT_FOUND, "no such monitor", None),
+            Self::NoEndpoint => (StatusCode::NOT_FOUND, "no such API endpoint", None),
+            Self::WrongMethod => {
+                (StatusCode::METHOD_NOT_ALLOWED, "the endpoint does not allow this method", None)
+            }
             Self::Denied(Denied::Store(e)) => {
                 tracing::error!("api: {e}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong on our side", None)
@@ -268,6 +280,16 @@ fn alert_body(alert: StoredAlert) -> AlertBody {
 async fn alerts(_: ReadAccess, State(state): State<AppState>) -> Result<Response, ApiError> {
     let alerts = state.store.open_alerts().await?.into_iter().map(alert_body).collect();
     Ok(Json(AlertList { alerts }).into_response())
+}
+
+/// Any path under `/api/` that no endpoint matches.
+async fn unknown(_: ReadAccess) -> ApiError {
+    ApiError::NoEndpoint
+}
+
+/// An endpoint asked with a method it does not answer; axum adds `Allow`.
+async fn wrong_method(_: ReadAccess) -> ApiError {
+    ApiError::WrongMethod
 }
 
 #[cfg(test)]

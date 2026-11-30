@@ -206,7 +206,8 @@ impl AppState {
 /// admin guard, with sessions and request tracing.
 ///
 /// Embedded assets are under `/assets/`; any unknown path gets the HTML
-/// `404` page (after login, so the guard gives nothing away).
+/// `404` page (after login, so the guard gives nothing away), except under
+/// `/api/`, which answers JSON after the token check.
 pub fn router(state: AppState) -> Router {
     let sessions = auth::session_layer(&state.store, state.auth);
     let tracked = state.metrics.clone();

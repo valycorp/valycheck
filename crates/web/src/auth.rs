@@ -104,8 +104,13 @@ pub(crate) fn session_layer(store: &Store, config: AuthConfig) -> SessionManager
 }
 
 /// Refuses a mutating request that neither htmx nor a same-origin page sent.
+///
+/// `/api/` is exempt: it answers only a bearer token, which a browser never
+/// attaches on its own, so a forged request gets the API's JSON `401`.
 pub(crate) async fn csrf(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let exempt = request.method().is_safe() || request.uri().path().starts_with("/push/");
+    let path = request.uri().path();
+    let exempt =
+        request.method().is_safe() || path.starts_with("/push/") || path.starts_with("/api/");
     let headers = request.headers();
     if exempt
         || is_htmx(headers)
