@@ -416,7 +416,8 @@ impl MonitorForm {
     }
 
     fn websocket(&self) -> Parsed<WebSocketCheck> {
-        let text = |value: &str| optional(value).map(str::to_owned);
+        // Blank is absent; anything else is kept as typed, spaces included.
+        let text = |value: &str| optional(value).map(|_| value.to_owned());
         Ok(WebSocketCheck {
             url: required("URL", &self.url)?.to_owned(),
             send: text(&self.send),
@@ -771,6 +772,24 @@ assert = [
     }
 
     #[test]
+    fn websocket_fields_need_a_ws_url_and_keep_text_as_typed() {
+        let mut ws = MonitorForm::new(Kind::WebSocket);
+        ws.name = "socket".to_owned();
+        ws.url = "https://h/ws".to_owned();
+        let err = parse(&ws).unwrap_err().0;
+        assert!(err.ends_with("must start with `ws://` or `wss://`."), "{err}");
+        ws.url = "ws://h/ws".to_owned();
+        ws.send = "  ".to_owned();
+        assert_eq!(parse(&ws).unwrap().check, check(r#"websocket = { url = "ws://h/ws" }"#));
+        ws.send = " ping ".to_owned();
+        ws.expect = " pong ".to_owned();
+        assert_eq!(
+            parse(&ws).unwrap().check,
+            check(r#"websocket = { url = "ws://h/ws", send = " ping ", expect = " pong " }"#)
+        );
+    }
+
+    #[test]
     fn invalid_fields_of_other_kinds_name_the_field() {
         let mut tcp = MonitorForm::new(Kind::Tcp);
         tcp.name = "db".to_owned();
@@ -818,14 +837,5 @@ assert = [
         assert!(err.starts_with("Docker host: invalid Docker host"), "{err}");
         docker.docker_host = String::new();
         assert_eq!(parse(&docker).unwrap().check, check(r#"docker = { container = "web" }"#));
-
-        let mut ws = MonitorForm::new(Kind::WebSocket);
-        ws.name = "socket".to_owned();
-        ws.url = "https://h/ws".to_owned();
-        let err = parse(&ws).unwrap_err().0;
-        assert!(err.ends_with("must start with `ws://` or `wss://`."), "{err}");
-        ws.url = "ws://h/ws".to_owned();
-        ws.send = "  ".to_owned();
-        assert_eq!(parse(&ws).unwrap().check, check(r#"websocket = { url = "ws://h/ws" }"#));
     }
 }

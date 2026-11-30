@@ -54,6 +54,8 @@ static INSECURE: LazyLock<Result<Arc<ClientConfig>, String>> =
 
 /// Where the URL points.
 struct Target {
+    /// The URL as parsed, so a Unicode host name is in its Punycode form.
+    url: Url,
     host: String,
     port: u16,
     tls: bool,
@@ -68,13 +70,17 @@ pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
     };
     let timeout = check.timeout.as_duration();
     let start = Instant::now();
-    match time::timeout(timeout, session(check, &target)).await {
-        Ok(Ok(cert_expires_at)) => {
-            Outcome { verdict: Verdict::Up, latency: Some(start.elapsed()), cert_expires_at }
-        }
-        Ok(Err(reason)) => down(reason),
-        Err(_elapsed) => down(format!("timed out after {timeout:?}")),
-    }
+    // Set once TLS is up, so a check that fails after it still reports the
+    // certificate's expiry, as the HTTP check does.
+    let mut cert_expires_at = None;
+    let verdict = match time::timeout(timeout, session(check, &target, &mut cert_expires_at)).await
+    {
+        Ok(Ok(())) => Verdict::Up,
+        Ok(Err(reason)) => Verdict::Down { reason },
+        Err(_elapsed) => Verdict::Down { reason: format!("timed out after {timeout:?}") },
+    };
+    let latency = (verdict == Verdict::Up).then(|| start.elapsed());
+    Outcome { verdict, latency, cert_expires_at }
 }
 
 fn target(url: &str) -> Result<Target, String> {
@@ -86,18 +92,23 @@ fn target(url: &str) -> Result<Target, String> {
     };
     let host = url.host_str().filter(|h| !h.is_empty()).ok_or("no host")?;
     let port = url.port_or_known_default().ok_or("no port")?;
-    Ok(Target { host: host.trim_start_matches('[').trim_end_matches(']').to_owned(), port, tls })
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_owned();
+    Ok(Target { url, host, port, tls })
 }
 
-/// Connects, over TLS for `wss://`, and runs the exchange; the result is
-/// the server certificate's expiry, if there is one.
-async fn session(check: &WebSocketCheck, target: &Target) -> Result<Option<Timestamp>, String> {
+/// Connects, over TLS for `wss://`, and runs the exchange, setting
+/// `cert_expires_at` to the server certificate's expiry once TLS is up.
+async fn session(
+    check: &WebSocketCheck,
+    target: &Target,
+    cert_expires_at: &mut Option<Timestamp>,
+) -> Result<(), String> {
     let host = target.host.as_str();
     let tcp = TcpStream::connect((host, target.port))
         .await
         .map_err(|e| format!("connecting to {host}:{} failed: {e}", target.port))?;
     if !target.tls {
-        return exchange(check, tcp).await.map(|()| None);
+        return exchange(check, &target.url, tcp).await;
     }
     let config = match check.tls {
         TlsPolicy::Verify => &*VERIFYING,
@@ -110,23 +121,19 @@ async fn session(check: &WebSocketCheck, target: &Target) -> Result<Option<Times
         .connect(name, tcp)
         .await
         .map_err(|e| format!("TLS handshake failed: {e}"))?;
-    let expires =
+    *cert_expires_at =
         tls.get_ref().1.peer_certificates().and_then(<[_]>::first).and_then(|der| not_after(der));
-    exchange(check, tls).await?;
-    Ok(expires)
+    exchange(check, &target.url, tls).await
 }
 
 /// The upgrade handshake on `stream`, then the message and the reply the
 /// check asks for.
-async fn exchange<S>(check: &WebSocketCheck, stream: S) -> Result<(), String>
+async fn exchange<S>(check: &WebSocketCheck, url: &Url, stream: S) -> Result<(), String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let request = check
-        .url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| format!("invalid upgrade request: {e}"))?;
+    let request =
+        url.as_str().into_client_request().map_err(|e| format!("invalid upgrade request: {e}"))?;
     let config =
         WebSocketConfig::default().max_message_size(Some(MAX_BODY)).max_frame_size(Some(MAX_BODY));
     let (mut ws, _response) =
@@ -427,6 +434,9 @@ mod tests {
             Some("the scheme must be ws or wss, not http")
         );
         assert!(target("ws//h").is_err());
+        let unicode = target("ws://bücher.example/ws").unwrap();
+        assert_eq!(unicode.url.as_str(), "ws://xn--bcher-kva.example/ws");
+        assert!(unicode.url.as_str().into_client_request().is_ok());
     }
 
     #[tokio::test]
@@ -456,6 +466,11 @@ mod tests {
         let (year, month, day) = NOT_AFTER;
         let expected: Timestamp = format!("{year}-{month:02}-{day:02}T00:00:00Z").parse().unwrap();
         assert_eq!(outcome.cert_expires_at, Some(expected));
+
+        insecure.expect = Some("not echoed".to_owned());
+        let missed = run(&insecure).await;
+        assert!(reason(&missed).starts_with("the reply"), "{missed:?}");
+        assert_eq!(missed.cert_expires_at, Some(expected), "a failed exchange keeps the expiry");
 
         let verified = run(&check(format!("wss://{addr}/echo"), None, None)).await;
         let reason = reason(&verified);
