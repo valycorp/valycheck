@@ -1,9 +1,10 @@
 ---
 id: TASK-0007
 title: 'Phase 6: Operations'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-30 19:55'
 labels:
   - phase-6
   - epic
@@ -22,5 +23,11 @@ Umbrella for phase 6: maintenance windows (= silences), tags/groups, backup (`VA
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All children Done
+- [x] #1 All children Done
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Closed: children TASK-0050 (maintenance windows), TASK-0051 (tags and groups), TASK-0052 (backup via VACUUM INTO) and TASK-0053 (Docker image) all Done.
+<!-- SECTION:NOTES:END -->
