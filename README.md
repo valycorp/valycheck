@@ -1,6 +1,7 @@
 # valycheck
 
-valycheck is a self-hosted uptime monitor: one Rust binary and one SQLite file.
+valycheck is a self-hosted uptime monitor: one Rust binary and one SQLite file
+(or, optionally, a Postgres database).
 The web UI is server-rendered HTML (maud) with htmx for forms and partial updates
 and Server-Sent Events for live status. The only JavaScript is the vendored htmx
 file.
@@ -8,8 +9,8 @@ file.
 ## Status
 
 Usable, not yet released. Phases 0 to 6 of the [plan](plans/PLAN.md) are done;
-what is left (chat receivers, TOTP and API tokens, a Postgres store) is built
-as it is asked for. No Docker image is published yet. The work is tracked in
+what is left (chat receivers, TOTP and API tokens) is built as it is asked
+for. No Docker image is published yet. The work is tracked in
 `.backlog/`.
 
 ## Features
@@ -26,6 +27,7 @@ as it is asked for. No Docker image is published yet. The work is tracked in
 - Public status pages and SVG badges.
 - Prometheus endpoints: `/metrics` for valycheck itself and `/metrics/monitors`
   for what it monitors.
+- SQLite storage by default, or Postgres (see [Postgres](#postgres)).
 - Backups with SQLite's `VACUUM INTO`, on demand or scheduled, and a Docker image.
 
 ## Configuration
@@ -35,6 +37,7 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | Variable | Meaning |
 |---|---|
 | `VALYCHECK_DATA_DIR` | Directory holding the SQLite file |
+| `VALYCHECK_DATABASE_URL` | Keep the store in Postgres (`postgres://...`) instead of the SQLite file (default: unset, SQLite) |
 | `VALYCHECK_LISTEN` | Listen address (default `127.0.0.1:3001`) |
 | `VALYCHECK_LOG` | tracing filter |
 | `VALYCHECK_BASE_URL` | Public URL, used for links in notifications |
@@ -53,7 +56,8 @@ password from standard input and also resets a lost one (ending every session).
 
 ## Backups
 
-All of valycheck's state is one SQLite file, `<data dir>/valycheck.db`. Back it up
+With the default SQLite store (for Postgres, see [Postgres](#postgres)), all of
+valycheck's state is one SQLite file, `<data dir>/valycheck.db`. Back it up
 while valycheck runs (the copy is consistent, made with SQLite's `VACUUM INTO`):
 
 ```sh
@@ -71,6 +75,40 @@ write-ahead log beside it, then start valycheck again:
 ```sh
 cp /backups/valycheck-20261129.db data/valycheck.db
 rm -f data/valycheck.db-wal data/valycheck.db-shm
+```
+
+## Postgres
+
+SQLite is the default and needs nothing set up. To keep the store in Postgres
+instead, create an empty database owned by a role valycheck logs in as, and point
+`VALYCHECK_DATABASE_URL` at it:
+
+```sh
+createuser valycheck --pwprompt
+createdb valycheck --owner valycheck
+VALYCHECK_DATABASE_URL='postgres://valycheck:<password>@db.example.com/valycheck?sslmode=verify-full' \
+  valycheck
+```
+
+valycheck creates its tables on start (and a `tower_sessions` schema for the login
+sessions), so the role needs to own the database or have `CREATE` on it. The URL
+takes the usual libpq options (`sslmode`, `sslrootcert`, `application_name`,
+...); what it leaves out comes from the `PG*` environment variables. TLS is
+verified against the system's root certificates. The URL is never logged or
+printed in full: the password shows as `***`.
+
+There is no migration of data between the two backends: switching starts with an
+empty store (monitors from `valycheck.toml` come back on their own).
+
+`valycheck backup` and `VALYCHECK_BACKUP_INTERVAL` copy the SQLite file only and are
+refused with Postgres. Back Postgres up with its own tools instead, for example:
+
+```sh
+pg_dump --format=custom --file=valycheck-$(date -u +%Y%m%d).dump \
+  'postgres://valycheck:<password>@db.example.com/valycheck'
+# restore into an empty database (stop valycheck first):
+pg_restore --dbname='postgres://valycheck:<password>@db.example.com/valycheck' \
+  valycheck-20261129.dump
 ```
 
 ## Ping checks

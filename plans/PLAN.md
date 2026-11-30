@@ -456,6 +456,27 @@ own random token.
   but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
   server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
   plain-text fixture.
+- 2026-11-30: optional Postgres store. `VALYCHECK_DATABASE_URL` (a `postgres://` or `postgresql://` URL,
+  `PG*` variables filling in what it leaves out) keeps the store in Postgres; unset keeps the SQLite file in the
+  data dir, whose code path and SQL behave as before. The abstraction is an enum over the two sqlx pools inside
+  `Store` (no `sqlx::Any`: it cannot carry SQLite's connect options, decodes types loosely and gives
+  tower-sessions no concrete pool), with one copy of the SQL in the dialect both speak: `$1`-style parameters
+  (sqlx's SQLite driver binds `$N` by number), `ON CONFLICT ... DO UPDATE` instead of `INSERT OR REPLACE`,
+  `RETURNING id` instead of `last_insert_rowid`, `firing <> '[]'` instead of `json_array_length`, and the
+  monitor list sorted in Rust (byte order, as SQLite's) rather than by a collation. A private `with_pool!` macro
+  compiles a method body once per driver; rows decode through a small `Columns` trait both row types implement;
+  the rollup steps, which pass a connection between helpers, are compiled per backend by `rollup_steps!`. What
+  differs per backend: the schema (`migrations-postgres/` mirrors `migrations/` file for file, BIGINT for every
+  integer, BOOLEAN badges, identity ids, JSON kept as TEXT; a test fails when a migration lacks its port), the
+  rollup and retention jobs' exclusion (`BEGIN IMMEDIATE` on SQLite, a transaction-level advisory lock on
+  Postgres), and the session table (tower-sessions' own `PostgresStore` with its default
+  `tower_sessions.session`, created by the migrations; `Store::sessions` returns a `Sessions` enum implementing
+  `SessionStore`, which adds `async-trait` as a direct dependency, already in the tree). `valycheck backup` and
+  `VALYCHECK_BACKUP_INTERVAL` refuse a Postgres store up front (`Store::backup` returns `Error::Unsupported`);
+  the README documents `pg_dump`/`pg_restore`. There is no data migration between backends. The URL is a
+  `PostgresUrl` whose `Debug`/`Display` go through `redact_url`, and the flag's parse error does not echo it.
+  The store tests are written once (`store_tests!`): each runs on SQLite under `ops test`, and one `#[ignore]`d
+  test runs the whole suite on a `postgres:17-alpine` container, a fresh database per case, under `ops qa`.
 
 ## Handoff: next session
 
