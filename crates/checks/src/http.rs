@@ -5,13 +5,9 @@
 //! certificate are seen every time) and reads at most [`MAX_BODY`] bytes of
 //! the body. The check's timeout covers the whole exchange, body included.
 
-use std::{
-    error::Error,
-    sync::LazyLock,
-    time::{Duration, Instant},
-};
+use std::{error::Error, sync::LazyLock, time::Instant};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use reqwest::{
     Client, Response,
     header::{HeaderMap, HeaderName, HeaderValue},
@@ -21,9 +17,8 @@ use reqwest::{
 use valycheck_core::{
     Assertion, HttpCheck, HttpResponse, Method, Outcome, TlsPolicy, Verdict, first_failure,
 };
-use x509_cert::{Certificate, der::Decode};
 
-use crate::down;
+use crate::{down, not_after};
 
 /// The most body bytes read; the rest is left unread, and assertions see
 /// only this much.
@@ -149,14 +144,6 @@ async fn read_capped(response: &mut Response) -> reqwest::Result<Vec<u8>> {
     Ok(body)
 }
 
-/// When the DER-encoded certificate `der` expires; `None` when it does not
-/// parse.
-fn not_after(der: &[u8]) -> Option<Timestamp> {
-    let cert = Certificate::from_der(der).ok()?;
-    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
-    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
-}
-
 /// `err` and its sources, outermost first: reqwest's own message rarely
 /// says what went wrong.
 fn describe(err: reqwest::Error) -> String {
@@ -173,7 +160,7 @@ fn describe(err: reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, io, net::SocketAddr, sync::Arc};
+    use std::{collections::BTreeMap, io, net::SocketAddr, sync::Arc, time::Duration};
 
     use axum::{
         Router,

@@ -88,7 +88,9 @@ impl Assertion {
                 "response took {}, over the {max} limit",
                 elapsed(response.elapsed, max.as_duration())
             )),
-            Self::CertExpiresAfter { days } => cert_expires_after(response, *days, now),
+            Self::CertExpiresAfter { days } => {
+                cert_expires_after(response.cert_expires_at, *days, now)
+            }
         }
     }
 }
@@ -211,8 +213,22 @@ const fn symbol(op: Cmp) -> &'static str {
     }
 }
 
-fn cert_expires_after(response: &HttpResponse, days: u16, now: Timestamp) -> Result<(), String> {
-    let expires_at = response.cert_expires_at.ok_or_else(|| "no TLS certificate".to_owned())?;
+/// Whether a certificate expiring at `expires_at` has `days` days left.
+///
+/// `expires_at` is `None` when there was no certificate, and the days are
+/// counted from `now`. The error is the reason, as
+/// [`Assertion::CertExpiresAfter`] words it.
+///
+/// # Errors
+///
+/// `no TLS certificate`, `certificate expired at ...` or
+/// `certificate expires at ..., less than N days away`.
+pub fn cert_expires_after(
+    expires_at: Option<Timestamp>,
+    days: u16,
+    now: Timestamp,
+) -> Result<(), String> {
+    let expires_at = expires_at.ok_or_else(|| "no TLS certificate".to_owned())?;
     let left = expires_at.duration_since(now);
     if !left.is_positive() {
         return Err(format!("certificate expired at {expires_at}"));

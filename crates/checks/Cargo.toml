@@ -20,11 +20,15 @@ jiff.workspace = true
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { workspace = true, features = ["ring"] }
+# The SMTP check verifies certificates as reqwest does, with the platform
+# verifier (already in the tree through reqwest and lettre).
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["mysql", "postgres", "runtime-tokio", "tls-rustls-ring-native-roots"] }
 surge-ping.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
+tokio-rustls = { workspace = true, features = ["ring"] }
 url.workspace = true
 valycheck-core.workspace = true
 x509-cert.workspace = true
@@ -34,4 +38,3 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 rcgen = { workspace = true, features = ["crypto", "ring"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
-tokio-rustls = { workspace = true, features = ["ring"] }

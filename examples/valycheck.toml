@@ -109,6 +109,17 @@ interval = "1m"
 labels = { team = "infra", env = "prod" }
 check = { docker = { container = "app" } }
 
+# An SMTP server: up when it greets with 220 and accepts EHLO. `tls` is
+# starttls (default, port 587), tls (465) or none (25), as for [smtp] below.
+# Over TLS the certificate is verified (certificate = "insecure" accepts any)
+# and its expiry recorded; `min_cert_days` makes the monitor down when fewer
+# days are left.
+[[monitor]]
+name = "mail"
+interval = "5m"
+labels = { team = "infra", env = "prod" }
+check = { smtp = { host = "mail.example.com", port = 25, min_cert_days = 14 } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.

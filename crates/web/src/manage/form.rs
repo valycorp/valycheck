@@ -18,7 +18,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use valycheck_core::{
     Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
-    MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
+    MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, SmtpCheck, SmtpTls, Source,
+    StatusRange, TcpCheck, TlsPolicy,
 };
 use valycheck_core::{ContainerName, DockerCheck, DockerHost};
 
@@ -44,11 +45,13 @@ pub(crate) enum Kind {
     Redis,
     /// [`Check::Docker`].
     Docker,
+    /// [`Check::Smtp`].
+    Smtp,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -58,6 +61,7 @@ impl Kind {
         Self::Mysql,
         Self::Redis,
         Self::Docker,
+        Self::Smtp,
     ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
@@ -72,6 +76,7 @@ impl Kind {
             Self::Mysql => "mysql",
             Self::Redis => "redis",
             Self::Docker => "docker",
+            Self::Smtp => "smtp",
         }
     }
 
@@ -87,6 +92,7 @@ impl Kind {
             Self::Mysql => "MySQL",
             Self::Redis => "Redis",
             Self::Docker => "Docker",
+            Self::Smtp => "SMTP",
         }
     }
 
@@ -107,6 +113,7 @@ impl Kind {
             Check::Mysql(_) => Self::Mysql,
             Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
+            Check::Smtp(_) => Self::Smtp,
         }
     }
 }
@@ -169,6 +176,10 @@ pub(crate) struct MonitorForm {
     pub container: String,
     /// A Docker host; blank for the default socket.
     pub docker_host: String,
+    /// How an SMTP check secures its connection (`starttls`, `tls`, `none`).
+    pub smtp_tls: String,
+    /// The fewest days an SMTP server's certificate must be valid for.
+    pub min_cert_days: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -201,6 +212,7 @@ impl MonitorForm {
             count: NonZeroU8::MIN.to_string(),
             record: "A".to_owned(),
             query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
+            smtp_tls: variant_name(&SmtpTls::default()),
             ..Self::default()
         }
     }
@@ -240,6 +252,8 @@ impl MonitorForm {
                 ("query", _) => form.query = value,
                 ("container", _) => form.container = value,
                 ("docker_host", _) => form.docker_host = value,
+                ("smtp_tls", _) => form.smtp_tls = value,
+                ("min_cert_days", _) => form.min_cert_days = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
@@ -294,9 +308,7 @@ impl MonitorForm {
                 form.host.clone_from(&ping.host);
                 form.count = ping.count.to_string();
             }
-            Check::Push(push) => {
-                form.grace = push.grace.map_or_default(|g| g.to_string());
-            }
+            Check::Push(push) => form.grace = push.grace.map_or_default(|g| g.to_string()),
             Check::Postgres(db) | Check::Mysql(db) => {
                 form.url.clone_from(&db.url);
                 form.query.clone_from(&db.query);
@@ -310,8 +322,18 @@ impl MonitorForm {
                 form.container = docker.container.to_string();
                 form.docker_host = docker.host.to_string();
             }
+            Check::Smtp(smtp) => form.show_smtp(smtp),
         }
         form
+    }
+
+    fn show_smtp(&mut self, smtp: &SmtpCheck) {
+        self.host.clone_from(&smtp.host);
+        self.port = smtp.port.map_or_default(|p| p.to_string());
+        self.smtp_tls = variant_name(&smtp.tls);
+        self.tls = variant_name(&smtp.certificate);
+        self.min_cert_days = smtp.min_cert_days.map_or_default(|d| d.to_string());
+        self.timeout = smtp.timeout.to_string();
     }
 
     /// The UI monitor `id` this form describes. A push check gets
@@ -362,6 +384,7 @@ impl MonitorForm {
                     .transpose()?
                     .unwrap_or_default(),
             }),
+            Kind::Smtp => Check::Smtp(self.smtp()?),
         };
         let badges = self.badges;
         let monitor =
@@ -386,6 +409,28 @@ impl MonitorForm {
                 .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
             tls: variant("TLS", &self.tls)?,
             assertions,
+        })
+    }
+
+    fn smtp(&self) -> Parsed<SmtpCheck> {
+        Ok(SmtpCheck {
+            host: required("Host", &self.host)?.to_owned(),
+            port: optional(&self.port)
+                .map(|p| number("Port", p, "a number from 0 to 65535"))
+                .transpose()?,
+            tls: optional(&self.smtp_tls)
+                .map(|t| variant::<SmtpTls>("TLS", t))
+                .transpose()?
+                .unwrap_or_default(),
+            certificate: optional(&self.tls)
+                .map(|t| variant::<TlsPolicy>("Certificate", t))
+                .transpose()?
+                .unwrap_or_default(),
+            min_cert_days: optional(&self.min_cert_days)
+                .map(|d| number("Certificate valid for", d, "a number of days"))
+                .transpose()?,
+            timeout: optional(&self.timeout)
+                .map_or(Ok(SmtpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
         })
     }
 
@@ -605,6 +650,10 @@ assert = [
             check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
             check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
             check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
+            check(
+                r#"smtp = { host = "mail.example.com", port = 2525, tls = "tls", certificate = "insecure", min_cert_days = 14, timeout = "5s" }"#,
+            ),
+            check(r#"smtp = { host = "mx.example.com", tls = "none" }"#),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -696,7 +745,7 @@ assert = [
     #[test]
     fn a_missing_or_unknown_kind_is_an_error() {
         assert!(MonitorForm::from_pairs(vec![pair("name", "x")]).is_err());
-        assert!(MonitorForm::from_pairs(vec![pair("kind", "smtp")]).is_err());
+        assert!(MonitorForm::from_pairs(vec![pair("kind", "snmp")]).is_err());
     }
 
     #[test]
@@ -777,5 +826,27 @@ assert = [
         assert!(err.starts_with("Docker host: invalid Docker host"), "{err}");
         docker.docker_host = String::new();
         assert_eq!(parse(&docker).unwrap().check, check(r#"docker = { container = "web" }"#));
+    }
+
+    #[test]
+    fn invalid_smtp_fields_name_the_field() {
+        let mut smtp = MonitorForm::new(Kind::Smtp);
+        smtp.name = "mail".to_owned();
+        assert_eq!(parse(&smtp).unwrap_err().0, "Host is required.");
+        smtp.host = "mail.example.com".to_owned();
+        assert_eq!(
+            parse(&smtp).unwrap().check,
+            check(r#"smtp = { host = "mail.example.com" }"#),
+            "a new form parses with the file's defaults"
+        );
+        smtp.min_cert_days = "soon".to_owned();
+        let err = parse(&smtp).unwrap_err().0;
+        assert_eq!(err, "Certificate valid for: `soon` is not a number of days.");
+        smtp.min_cert_days = "14".to_owned();
+        smtp.smtp_tls = "ssl".to_owned();
+        assert_eq!(parse(&smtp).unwrap_err().0, "TLS: `ssl` is not one of the choices.");
+        smtp.smtp_tls = "none".to_owned();
+        let err = parse(&smtp).unwrap_err().0;
+        assert_eq!(err, "A certificate expiry check (min_cert_days) needs TLS.");
     }
 }

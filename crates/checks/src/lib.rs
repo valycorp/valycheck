@@ -12,16 +12,19 @@ mod docker;
 mod http;
 mod ping;
 mod redis;
+mod smtp;
 mod sql;
 mod tcp;
 
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp};
 use valycheck_core::{Check, Outcome, Verdict};
+use x509_cert::{Certificate, der::Decode};
 
 /// How long a TCP connect, a DNS lookup, one ICMP echo or a Docker API call
-/// may take before the check counts as down. HTTP and database checks carry
-/// their own timeout.
+/// may take before the check counts as down. HTTP, database and SMTP checks
+/// carry their own timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs `check` once and reports what it found.
@@ -40,7 +43,16 @@ pub async fn run(check: &Check) -> Outcome {
         Check::Mysql(db) => sql::mysql(db).await,
         Check::Redis(redis) => redis::run(redis).await,
         Check::Docker(docker) => docker::run(docker, DEFAULT_TIMEOUT).await,
+        Check::Smtp(smtp) => smtp::run(smtp).await,
     }
+}
+
+/// When the DER-encoded certificate `der` expires; `None` when it does not
+/// parse.
+fn not_after(der: &[u8]) -> Option<Timestamp> {
+    let cert = Certificate::from_der(der).ok()?;
+    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
+    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
 }
 
 /// A passing outcome that took `latency`.

@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use maud::{Markup, html};
-use valycheck_core::{Cmp, Method, MonitorId, RecordType, Source, TlsPolicy};
+use valycheck_core::{Cmp, Method, MonitorId, RecordType, SmtpTls, Source, TlsPolicy};
 
 use super::{Flash, page};
 use crate::manage::form::{ASSERTION_KINDS, AssertionRow, Kind, MonitorForm, variant_name};
@@ -222,13 +222,12 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                 }
                 Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
                 Kind::Docker => (docker_fields(form)),
+                Kind::Smtp => (smtp_fields(form)),
             }
         }
     }
 }
 
-/// A database check's fields: the connection URL, the query (not for
-/// Redis, which sends `PING`) and the timeout.
 /// The fields of a Docker check.
 fn docker_fields(form: &MonitorForm) -> Markup {
     html! {
@@ -238,6 +237,40 @@ fn docker_fields(form: &MonitorForm) -> Markup {
     }
 }
 
+/// The fields of an SMTP check. `tls` holds the certificate policy, as it
+/// does for HTTP; `smtp_tls` how the connection is secured.
+fn smtp_fields(form: &MonitorForm) -> Markup {
+    let security = [
+        (SmtpTls::Starttls, "STARTTLS (port 587 by default)"),
+        (SmtpTls::Tls, "TLS from the start (port 465 by default)"),
+        (SmtpTls::None, "None (port 25 by default)"),
+    ]
+    .map(|(tls, label)| (variant_name(&tls), label.to_owned()));
+    html! {
+        (text("Host", "host", &form.host, None))
+        label for="port" { "Port" }
+        input #port type="number" name="port" min="0" max="65535" value=(form.port);
+        p.hint { "Blank for the default of the TLS mode." }
+        (select("TLS", "smtp_tls", &form.smtp_tls, &security))
+        (select("Certificate", "tls", &form.tls, &certificate_choices()))
+        label for="min_cert_days" { "Certificate valid for (days)" }
+        input #min_cert_days type="number" name="min_cert_days" min="0" max="65535"
+            value=(form.min_cert_days);
+        p.hint { "Down when the certificate expires sooner; blank only records its expiry. Needs TLS." }
+        (text("Timeout", "timeout", &form.timeout, Some("For the whole conversation.")))
+    }
+}
+
+/// The certificate policies, for HTTP's and SMTP's `tls` field.
+fn certificate_choices() -> [(String, String); 2] {
+    [
+        (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
+        (variant_name(&TlsPolicy::Insecure), "Accept any certificate".to_owned()),
+    ]
+}
+
+/// A database check's fields: the connection URL, the query (not for
+/// Redis, which sends `PING`) and the timeout.
 fn database_fields(form: &MonitorForm) -> Markup {
     let (example, timeout) = match form.kind {
         Kind::Postgres => (
@@ -299,10 +332,7 @@ fn http_fields(form: &MonitorForm) -> Markup {
         let name = variant_name(&m);
         (name.clone(), name)
     });
-    let tls = [
-        (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
-        (variant_name(&TlsPolicy::Insecure), "Accept any certificate".to_owned()),
-    ];
+    let tls = certificate_choices();
     html! {
         label for="url" { "URL" }
         input #url type="url" name="url" value=(form.url) required;
