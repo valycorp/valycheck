@@ -104,7 +104,11 @@ fn url_scheme(url: &str, schemes: &[&str]) -> Result<(), String> {
 }
 
 /// An HTTP(S) request whose response must meet every assertion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The URL may carry a password, so [`fmt::Debug`] shows it as [`redact_url`]
+/// does. Header values often carry one too (`Authorization`), so
+/// [`fmt::Debug`] shows only their names.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpCheck {
     /// The URL to request.
@@ -129,6 +133,20 @@ pub struct HttpCheck {
 impl HttpCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+}
+
+impl fmt::Debug for HttpCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, method, headers, timeout, tls, assertions } = self;
+        f.debug_struct("HttpCheck")
+            .field("url", &redact_url(url))
+            .field("method", method)
+            .field("headers", &headers.keys().map(|name| (name, "***")).collect::<BTreeMap<_, _>>())
+            .field("timeout", timeout)
+            .field("tls", tls)
+            .field("assertions", assertions)
+            .finish()
+    }
 }
 
 const fn default_http_timeout() -> Interval {
@@ -1259,6 +1277,18 @@ mod tests {
                 .check_rules()
                 .unwrap_err();
         assert_eq!(err, "header `sec-websocket-key` is set by the WebSocket handshake");
+    }
+
+    #[test]
+    fn http_debug_hides_header_values_and_the_url_password() {
+        let with_headers = check(
+            r#"http = { url = "https://u:pw@h/health", headers = { Authorization = "Bearer s3cret" } }"#,
+        );
+        let Check::Http(http) = &with_headers else { panic!("not http") };
+        let shown = format!("{http:?}");
+        assert!(!shown.contains("s3cret") && !shown.contains(":pw@"), "{shown}");
+        assert!(shown.contains(r#""Authorization": "***""#), "{shown}");
+        assert!(shown.contains("https://u:***@h/health"), "{shown}");
     }
 
     #[test]

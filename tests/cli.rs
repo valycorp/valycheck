@@ -101,6 +101,18 @@ fn invalid_file_fails_startup_with_a_pointed_error() {
 }
 
 #[test]
+fn scheduled_backups_need_sqlite() {
+    let postgres = "--database-url=postgres://db/valycheck";
+    let (ok, _, err) = run(&[], &[postgres]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&[], &["--backup-interval=1d"]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = run(&[], &[postgres, "--backup-interval=1d"]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("VALYCHECK_BACKUP_INTERVAL"), "{err}");
+}
+
+#[test]
 fn invalid_env_value_fails_startup() {
     let (ok, _, err) = run(&[("VALYCHECK_LISTEN", "nowhere")], &[]);
     assert!(!ok);

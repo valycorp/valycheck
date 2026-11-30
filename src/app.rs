@@ -42,7 +42,6 @@ pub const DB_FILE: &str = "valycheck.db";
 /// signal handler or the listener cannot be set up, or the web server fails.
 #[tokio::main]
 pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
-    crate::backup::check(&settings)?;
     let store = open_store(&settings).await?;
     tracing::info!("store: {}", settings.database());
     scheduler::sync_at_startup(&store, &file).await?;

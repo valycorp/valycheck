@@ -188,12 +188,16 @@ fn internal(cause: impl fmt::Display) -> Response {
 /// The page, answered with `status`. It never goes to a cache: it may show a
 /// token in the clear.
 async fn render(state: &AppState, page: view::Page<'_>, status: StatusCode) -> Response {
-    let tokens = match state.store.tokens().await {
-        Ok(tokens) => tokens,
-        Err(e) => return internal(e),
-    };
+    match state.store.tokens().await {
+        Ok(tokens) => show(&tokens, &page, status),
+        Err(e) => internal(e),
+    }
+}
+
+/// The page over `tokens`, never cached: it may show a new token.
+fn show(tokens: &[ApiToken], page: &view::Page<'_>, status: StatusCode) -> Response {
     let headers = [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))];
-    (status, headers, view::page(&tokens, &page)).into_response()
+    (status, headers, view::page(tokens, page)).into_response()
 }
 
 /// `GET /tokens`.
@@ -221,6 +225,12 @@ async fn create(
         let page = view::Page { form: &form, flash: Some(&flash), created: None };
         return render(&state, page, StatusCode::UNPROCESSABLE_ENTITY).await;
     }
+    // Read before the insert: once the token is stored, nothing may fail
+    // before it is shown, as it is shown only once.
+    let mut tokens = match state.store.tokens().await {
+        Ok(tokens) => tokens,
+        Err(e) => return internal(e),
+    };
     let plain = match Plain::generate() {
         Ok(plain) => plain,
         Err(e) => return internal(e),
@@ -231,16 +241,19 @@ async fn create(
         scopes: form.scopes,
         created_at: Timestamp::now(),
     };
-    if let Err(e) = state.store.insert_token(&new).await {
-        return internal(e);
-    }
+    let id = match state.store.insert_token(&new).await {
+        Ok(id) => id,
+        Err(e) => return internal(e),
+    };
     let flash = Flash::new(
         FlashKind::Success,
         format!("Token \"{}\" created. Copy it now: it is not shown again.", new.name),
     );
     let blank = TokenForm { scopes: vec![Scope::Read], ..TokenForm::default() };
     let page = view::Page { form: &blank, flash: Some(&flash), created: Some(&plain) };
-    render(&state, page, StatusCode::CREATED).await
+    let NewToken { name, scopes, created_at, .. } = new;
+    tokens.insert(0, ApiToken { id, name, scopes, created_at, last_used_at: None });
+    show(&tokens, &page, StatusCode::CREATED)
 }
 
 /// `POST /tokens/{id}/revoke`: deletes the token, which stops working at

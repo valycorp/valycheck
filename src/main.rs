@@ -29,6 +29,10 @@ fn main() -> ExitCode {
         Ok(file) => file,
         Err(err) => return fail(&err),
     };
+    // Before `--check-config`, so it refuses what startup would refuse.
+    if let Err(err) = backup::check(&settings) {
+        return fail(&err);
+    }
     if settings.check_config {
         print!("{}", settings.summary(&file));
         return ExitCode::SUCCESS;
