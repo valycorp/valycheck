@@ -17,6 +17,7 @@ mod smtp;
 mod snmp;
 mod sql;
 mod tcp;
+mod tls;
 mod websocket;
 
 use std::time::Duration;

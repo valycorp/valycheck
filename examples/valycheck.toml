@@ -91,7 +91,8 @@ labels = { team = "core", env = "prod" }
 check = { mysql = { url = "mysql://monitor:secret@mysql.example.com:3306/app", query = "SELECT 1", timeout = "5s" } }
 
 # Redis: AUTH when the URL has a password, SELECT when it has a database.
-# rediss:// (TLS) is not supported yet.
+# rediss:// connects over TLS: the certificate is verified (tls = "insecure"
+# accepts any) and its expiry recorded.
 [[monitor]]
 name = "cache"
 interval = "30s"
@@ -135,8 +136,9 @@ check = { snmp = { host = "switch.example.com", community = "public", oid = "1.3
 # An MQTT broker (MQTT 3.1.1): up when it accepts the connection and, with a
 # `topic`, delivers a message on it within `timeout` (default 10s); a retained
 # message counts. `contains` is text the payload must hold. The URL is
-# mqtt://[user[:password]@]host[:port] (port 1883 by default); mqtts:// (TLS)
-# is not supported yet.
+# mqtt://[user[:password]@]host[:port] (port 1883 by default), or mqtts:// for
+# TLS (port 8883 by default), which records the certificate's expiry; `tls` is
+# verify (default) or insecure, as for HTTP.
 [[monitor]]
 name = "broker"
 interval = "1m"
@@ -146,7 +148,9 @@ check = { mqtt = { url = "mqtt://monitor:secret@mqtt.example.com:1883", topic = 
 # A WebSocket endpoint: up once the upgrade handshake succeeds. `send` is a
 # text message sent once connected; with `expect` the first message back
 # must contain it (`expect = ""` accepts any). `timeout` (default 10s) covers
-# it all; `tls` is verify (default) or insecure, as for HTTP.
+# it all; `tls` is verify (default) or insecure, as for HTTP. `headers` go
+# with the upgrade request, as an HTTP check's do (not Connection, Upgrade or
+# the Sec-WebSocket-Key and -Version the handshake sets itself).
 [[monitor]]
 name = "live-feed"
 interval = "1m"
