@@ -5,7 +5,7 @@ use std::{cmp::Ordering, fmt, time::Duration};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
-use crate::{Assertion, Cmp};
+use crate::{Assertion, Cmp, Oid, SnmpExpect};
 
 /// What an HTTP check saw, as much of it as assertions look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,13 +114,32 @@ fn contains(body: &[u8], text: &str) -> bool {
 fn json_pointer(body: &[u8], pointer: &str, op: Cmp, expected: &Value) -> Result<(), String> {
     let json: Value = serde_json::from_slice(body).map_err(|_| "body is not JSON".to_owned())?;
     let actual = json.pointer(pointer).ok_or_else(|| format!("no JSON value at {pointer}"))?;
+    compare(pointer, op, actual, expected)
+}
+
+/// Whether `actual op expected` holds; the error is why not, naming the value
+/// `subject`: `/status is "down", expected == "ok"`.
+fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), String> {
     let symbol = symbol(op);
     match holds(op, actual, expected) {
         Some(true) => Ok(()),
-        Some(false) => Err(format!("{pointer} is {actual}, expected {symbol} {expected}")),
+        Some(false) => Err(format!("{subject} is {actual}, expected {symbol} {expected}")),
         None => {
-            Err(format!("{pointer} is {actual}, which cannot be compared with {symbol} {expected}"))
+            Err(format!("{subject} is {actual}, which cannot be compared with {symbol} {expected}"))
         }
+    }
+}
+
+impl SnmpExpect {
+    /// Whether `actual`, the value read at `oid`, meets this expectation,
+    /// compared as a JSON pointer assertion compares; the error is the reason
+    /// it does not: `1.3.6.1.2.1.2.2.1.8.1 is 2, expected == 1`.
+    ///
+    /// # Errors
+    ///
+    /// The reason, when the value does not meet the expectation.
+    pub fn evaluate(&self, oid: &Oid, actual: &Value) -> Result<(), String> {
+        compare(&oid.to_string(), self.op, actual, &self.value)
     }
 }
 
@@ -426,5 +445,21 @@ mod tests {
         assert_eq!(failure.assertion, &assertions[1]);
         assert_eq!(failure.to_string(), r#"body does not contain "ok""#);
         assert_eq!(first_failure(&[], &response(""), now()), None);
+    }
+
+    #[test]
+    fn snmp_expectations_compare_like_json_pointers() {
+        let oid: Oid = "1.3.6.1.2.1.2.2.1.8.1".parse().unwrap();
+        let expect = |op, value| SnmpExpect { op, value };
+        assert_eq!(expect(Cmp::Eq, json!(1)).evaluate(&oid, &json!(1)), Ok(()));
+        assert_eq!(expect(Cmp::Ge, json!(100)).evaluate(&oid, &json!(4_294_967_295_u64)), Ok(()));
+        assert_eq!(
+            expect(Cmp::Eq, json!(1)).evaluate(&oid, &json!(2)).unwrap_err(),
+            "1.3.6.1.2.1.2.2.1.8.1 is 2, expected == 1"
+        );
+        assert_eq!(
+            expect(Cmp::Lt, json!(3)).evaluate(&oid, &json!("up")).unwrap_err(),
+            "1.3.6.1.2.1.2.2.1.8.1 is \"up\", which cannot be compared with < 3"
+        );
     }
 }

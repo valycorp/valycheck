@@ -120,6 +120,39 @@ interval = "5m"
 labels = { team = "infra", env = "prod" }
 check = { smtp = { host = "mail.example.com", port = 25, min_cert_days = 14 } }
 
+# SNMP v2c: GET one OID from the agent (UDP, port 161 and community "public"
+# when left out). Without `expect` any value is up; with it the value must
+# compare to `value` with `op` (eq, ne, lt, le, gt, ge; eq when left out).
+# Integers, counters and time ticks compare as numbers, the rest as text. The
+# community is shown as *** in logs. An agent drops a request with a wrong
+# community, so that shows as a timeout.
+[[monitor]]
+name = "uplink"
+interval = "1m"
+labels = { team = "infra", env = "prod" }
+check = { snmp = { host = "switch.example.com", community = "public", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { value = 1 } } }
+
+# An MQTT broker (MQTT 3.1.1): up when it accepts the connection and, with a
+# `topic`, delivers a message on it within `timeout` (default 10s); a retained
+# message counts. `contains` is text the payload must hold. The URL is
+# mqtt://[user[:password]@]host[:port] (port 1883 by default); mqtts:// (TLS)
+# is not supported yet.
+[[monitor]]
+name = "broker"
+interval = "1m"
+labels = { team = "infra", env = "prod" }
+check = { mqtt = { url = "mqtt://monitor:secret@mqtt.example.com:1883", topic = "zigbee2mqtt/bridge/state", contains = "online" } }
+
+# A WebSocket endpoint: up once the upgrade handshake succeeds. `send` is a
+# text message sent once connected; with `expect` the first message back
+# must contain it (`expect = ""` accepts any). `timeout` (default 10s) covers
+# it all; `tls` is verify (default) or insecure, as for HTTP.
+[[monitor]]
+name = "live-feed"
+interval = "1m"
+labels = { team = "web", env = "prod" }
+check = { websocket = { url = "wss://example.com/live", send = "ping", expect = "pong" } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.

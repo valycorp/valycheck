@@ -459,15 +459,10 @@ own random token.
 
 ## Handoff: next session
 
-State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker,
-Postgres, MySQL, Redis and SMTP checks. `ops backlog` gives the overview of `.backlog/`.
+State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker, Postgres, MySQL, Redis, WebSocket, MQTT, SNMP and SMTP checks, which completes it. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044) and SNMP (TASK-0047).
-  Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
-  monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
-  tests; the SMTP, Docker and database checks are the most recent examples to follow.
 - **Phase 7** (by demand): chat receivers (TASK-0054), TOTP and API tokens (TASK-0055) and an optional Postgres
   store (TASK-0056).
 

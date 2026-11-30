@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Assertion, Interval, ParseError};
+use crate::{Assertion, Cmp, Interval, ParseError};
 
 /// What a monitor checks, one variant per kind.
 ///
@@ -34,12 +34,20 @@ pub enum Check {
     Docker(DockerCheck),
     /// An SMTP server's greeting and `EHLO`, over TLS when asked.
     Smtp(SmtpCheck),
+    /// An SNMP v2c GET of one OID, with an optional value expectation.
+    Snmp(SnmpCheck),
+    /// An MQTT broker connection, and optionally a message on a topic.
+    Mqtt(MqttCheck),
+    /// A WebSocket upgrade, then optionally a message sent and a reply
+    /// expected.
+    #[serde(rename = "websocket")]
+    WebSocket(WebSocketCheck),
 }
 
 impl Check {
     /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
-    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"` or
-    /// `"smtp"`.
+    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"`, `"smtp"`,
+    /// `"snmp"`, `"mqtt"` or `"websocket"`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -53,12 +61,16 @@ impl Check {
             Self::Redis(_) => "redis",
             Self::Docker(_) => "docker",
             Self::Smtp(_) => "smtp",
+            Self::Snmp(_) => "snmp",
+            Self::Mqtt(_) => "mqtt",
+            Self::WebSocket(_) => "websocket",
         }
     }
 
     /// The rules a check's fields must meet beyond their types: a database
-    /// check's URL names its kind's scheme, and an SMTP check that asks for
-    /// a certificate's expiry uses TLS.
+    /// or WebSocket check's URL names its kind's scheme, an MQTT check's topic
+    /// is a valid topic filter, and an SMTP check that asks for a
+    /// certificate's expiry uses TLS.
     ///
     /// # Errors
     ///
@@ -69,6 +81,11 @@ impl Check {
             Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
             Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
             Self::Smtp(smtp) => smtp.check_rules(),
+            Self::Mqtt(mqtt) => {
+                url_scheme(&mqtt.url, &["mqtt"])?;
+                mqtt.topic_rules()
+            }
+            Self::WebSocket(ws) => url_scheme(&ws.url, &["ws", "wss"]),
             _ => Ok(()),
         }
     }
@@ -323,6 +340,132 @@ impl fmt::Debug for RedisCheck {
         f.debug_struct("RedisCheck")
             .field("url", &redact_url(url))
             .field("timeout", timeout)
+            .finish()
+    }
+}
+
+/// A connection to an MQTT broker that accepts it and, when `topic` is set,
+/// delivers a message on that topic (a retained one counts) within the
+/// timeout, whose payload holds `contains` when that is set too.
+///
+/// `url` is `mqtt://[username[:password]@]host[:port]`, so it may hold a
+/// password: [`fmt::Debug`] shows it as [`redact_url`] does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MqttCheck {
+    /// The broker's URL.
+    pub url: String,
+    /// The topic filter to subscribe to (`+` and `#` wildcards allowed);
+    /// when left out the check only connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Text the message's payload must contain; any message on the topic will
+    /// do when left out. Needs `topic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+    /// How long connecting and waiting for the message may take together; 10
+    /// seconds when left out.
+    #[serde(default = "default_mqtt_timeout")]
+    pub timeout: Interval,
+}
+
+impl MqttCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+
+    /// The topic is a valid MQTT topic filter, and `contains` comes with one.
+    fn topic_rules(&self) -> Result<(), String> {
+        let Some(topic) = &self.topic else {
+            return match self.contains {
+                Some(_) => Err("`contains` needs a `topic` to read messages from".to_owned()),
+                None => Ok(()),
+            };
+        };
+        let err = |reason: &str| Err(format!("topic `{topic}` {reason}"));
+        if topic.is_empty() {
+            return Err("the topic must not be empty".to_owned());
+        }
+        if topic.len() > usize::from(u16::MAX) {
+            return err("is longer than 65535 bytes");
+        }
+        if topic.contains('\0') {
+            return err("must not contain a NUL character");
+        }
+        let mut levels = topic.split('/').peekable();
+        while let Some(level) = levels.next() {
+            if level.contains('#') && (level != "#" || levels.peek().is_some()) {
+                return err("may hold `#` only as its whole last level");
+            }
+            if level.contains('+') && level != "+" {
+                return err("may hold `+` only as a whole level");
+            }
+        }
+        Ok(())
+    }
+}
+
+const fn default_mqtt_timeout() -> Interval {
+    MqttCheck::DEFAULT_TIMEOUT
+}
+
+impl fmt::Debug for MqttCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, topic, contains, timeout } = self;
+        f.debug_struct("MqttCheck")
+            .field("url", &redact_url(url))
+            .field("topic", topic)
+            .field("contains", contains)
+            .field("timeout", timeout)
+            .finish()
+    }
+}
+
+/// A WebSocket connection to `url`: the upgrade handshake must succeed and,
+/// when set, `send` is sent and the first data message that comes back
+/// must contain `expect`.
+///
+/// `url` may carry a token (in its userinfo or a `password` query
+/// parameter): [`fmt::Debug`] shows it as [`redact_url`] does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSocketCheck {
+    /// The URL to connect to, `ws://` or `wss://`.
+    pub url: String,
+    /// A text message to send once connected; nothing when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<String>,
+    /// Text the first data message from the server must contain; no message
+    /// is awaited when left out, and `""` accepts any message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<String>,
+    /// How long connecting, the handshake and the exchange may take
+    /// together; 10 seconds when left out.
+    #[serde(default = "default_websocket_timeout")]
+    pub timeout: Interval,
+    /// Whether to verify a `wss://` server's certificate; verified when left
+    /// out.
+    #[serde(default)]
+    pub tls: TlsPolicy,
+}
+
+impl WebSocketCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+}
+
+const fn default_websocket_timeout() -> Interval {
+    WebSocketCheck::DEFAULT_TIMEOUT
+}
+
+impl fmt::Debug for WebSocketCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, send, expect, timeout, tls } = self;
+        f.debug_struct("WebSocketCheck")
+            .field("url", &redact_url(url))
+            .field("send", send)
+            .field("expect", expect)
+            .field("timeout", timeout)
+            .field("tls", tls)
             .finish()
     }
 }
@@ -648,6 +791,144 @@ impl fmt::Display for DockerHost {
     }
 }
 
+/// An SNMP v2c `GET` of `oid` from the agent at `host:port`: up when the
+/// agent answers with a value for it that meets `expect`, if set.
+///
+/// The community string is SNMP v2c's password, so [`fmt::Debug`] shows it
+/// as `***`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnmpCheck {
+    /// The agent's host name or IP address.
+    pub host: String,
+    /// The agent's UDP port; 161 when left out.
+    #[serde(default = "default_snmp_port")]
+    pub port: u16,
+    /// The community string; `public` when left out.
+    #[serde(default = "default_community")]
+    pub community: String,
+    /// The object to read, such as `1.3.6.1.2.1.1.3.0` (sysUpTime).
+    pub oid: Oid,
+    /// The condition the value must meet; any value will do when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<SnmpExpect>,
+}
+
+impl SnmpCheck {
+    /// The port of a check that does not set one.
+    pub const DEFAULT_PORT: u16 = 161;
+    /// The community of a check that does not set one.
+    pub const DEFAULT_COMMUNITY: &str = "public";
+}
+
+const fn default_snmp_port() -> u16 {
+    SnmpCheck::DEFAULT_PORT
+}
+
+fn default_community() -> String {
+    SnmpCheck::DEFAULT_COMMUNITY.to_owned()
+}
+
+impl fmt::Debug for SnmpCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { host, port, community: _, oid, expect } = self;
+        f.debug_struct("SnmpCheck")
+            .field("host", host)
+            .field("port", port)
+            .field("community", &"***")
+            .field("oid", oid)
+            .field("expect", expect)
+            .finish()
+    }
+}
+
+/// The condition an SNMP value must meet: it compares to `value` with `op`,
+/// as a JSON pointer assertion's value does.
+///
+/// Integers, counters, gauges and time ticks read as numbers, an octet
+/// string as text (as `0x` and hex digits when it is not UTF-8), an object
+/// identifier or IP address in its dotted form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnmpExpect {
+    /// How to compare; equality when left out.
+    #[serde(default)]
+    pub op: Cmp,
+    /// The value to compare with.
+    pub value: serde_json::Value,
+}
+
+/// An SNMP object identifier, written dotted: `1.3.6.1.2.1.1.3.0` (a
+/// leading `.` is accepted and dropped).
+///
+/// It has two to 128 arcs, the first 0, 1 or 2 and, under 0 or 1, the
+/// second below 40, as BER can encode it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Oid(Vec<u32>);
+
+impl Oid {
+    /// The most arcs an OID may have in SNMP (RFC 3416).
+    pub const MAX_ARCS: usize = 128;
+
+    /// The arcs, in order.
+    #[must_use]
+    pub fn arcs(&self) -> &[u32] {
+        &self.0
+    }
+}
+
+impl FromStr for Oid {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = |reason: &str| ParseError::new("OID", s, reason);
+        let dotted = s.strip_prefix('.').unwrap_or(s);
+        let arcs = dotted
+            .split('.')
+            .map(|arc| {
+                if arc.is_empty() || !arc.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(err("expected numbers separated by dots, as in 1.3.6.1.2.1.1.3.0"));
+                }
+                arc.parse::<u32>().map_err(|_| err("an arc is above 4294967295"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        match arcs.as_slice() {
+            [] | [_] => Err(err("it needs at least two arcs")),
+            _ if arcs.len() > Self::MAX_ARCS => Err(err("it has more than 128 arcs")),
+            [first, ..] if *first > 2 => Err(err("the first arc must be 0, 1 or 2")),
+            [first, second, ..] if *first < 2 && *second >= 40 => {
+                Err(err("under 0 or 1, the second arc must be below 40"))
+            }
+            _ => Ok(Self(arcs)),
+        }
+    }
+}
+
+impl TryFrom<String> for Oid {
+    type Error = ParseError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<Oid> for String {
+    fn from(oid: Oid) -> Self {
+        oid.to_string()
+    }
+}
+
+impl fmt::Display for Oid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut arcs = self.0.iter();
+        if let Some(first) = arcs.next() {
+            write!(f, "{first}")?;
+        }
+        arcs.try_for_each(|arc| write!(f, ".{arc}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,6 +1112,92 @@ mod tests {
     }
 
     #[test]
+    fn mqtt_checks_round_trip_with_their_defaults() {
+        let Check::Mqtt(plain) = check(r#"mqtt = { url = "mqtt://broker" }"#) else {
+            panic!("not mqtt");
+        };
+        assert_eq!((plain.topic, plain.contains), (None, None));
+        assert_eq!(plain.timeout, MqttCheck::DEFAULT_TIMEOUT);
+        let full = check(
+            r#"mqtt = { url = "mqtt://u:pw@broker:1884", topic = "a/+/status", contains = "online", timeout = "3s" }"#,
+        );
+        assert_eq!(full.kind(), "mqtt");
+        assert_eq!(check(&toml::to_string(&full).unwrap()), full);
+        assert!(toml::from_str::<Check>(r#"mqtt = { url = "mqtt://b", query = "x" }"#).is_err());
+    }
+
+    #[test]
+    fn mqtt_checks_follow_the_topic_rules() {
+        for ok in [
+            r#"mqtt = { url = "mqtt://broker" }"#,
+            r#"mqtt = { url = "mqtt://broker", topic = "a/b" }"#,
+            r#"mqtt = { url = "mqtt://broker", topic = "a/+/c", contains = "on" }"#,
+            r##"mqtt = { url = "mqtt://broker", topic = "#" }"##,
+            r#"mqtt = { url = "mqtt://broker", topic = "a/#" }"#,
+            r#"mqtt = { url = "mqtt://broker", topic = "/" }"#,
+        ] {
+            assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
+        }
+        for (bad, error) in [
+            (
+                r#"mqtt = { url = "mqtts://u:pw@broker" }"#,
+                "URL `mqtts://u:***@broker` must start with `mqtt://`",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", contains = "on" }"#,
+                "`contains` needs a `topic` to read messages from",
+            ),
+            (r#"mqtt = { url = "mqtt://b", topic = "" }"#, "the topic must not be empty"),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a/#/c" }"#,
+                "topic `a/#/c` may hold `#` only as its whole last level",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a#" }"#,
+                "topic `a#` may hold `#` only as its whole last level",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a/b+" }"#,
+                "topic `a/b+` may hold `+` only as a whole level",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a\u0000" }"#,
+                "topic `a\0` must not contain a NUL character",
+            ),
+        ] {
+            assert_eq!(check(bad).check_rules().unwrap_err(), error, "{bad}");
+        }
+    }
+
+    #[test]
+    fn mqtt_passwords_are_redacted_in_debug_output() {
+        let shown = format!("{:?}", check(r#"mqtt = { url = "mqtt://app:s3cret@broker" }"#));
+        assert!(!shown.contains("s3cret") && shown.contains("app:***@"), "{shown}");
+    }
+
+    #[test]
+    fn websocket_checks_deserialize_round_trip_and_redact() {
+        let Check::WebSocket(ws) = check(r#"websocket = { url = "wss://u:s3cret@h/ws" }"#) else {
+            panic!("not websocket");
+        };
+        assert_eq!((ws.send.as_deref(), ws.expect.as_deref()), (None, None));
+        assert_eq!((ws.timeout, ws.tls), (Interval::from_secs(10), TlsPolicy::Verify));
+        let shown = format!("{ws:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("u:***@h"), "{shown}");
+
+        let full = check(
+            r#"websocket = { url = "ws://h/ws", send = "ping", expect = "pong", timeout = "2s", tls = "insecure" }"#,
+        );
+        assert_eq!(full.kind(), "websocket");
+        assert_eq!(check(&toml::to_string(&full).unwrap()), full);
+        assert!(toml::from_str::<Check>(r#"websocket = { url = "ws://h", query = "x" }"#).is_err());
+
+        assert_eq!(full.check_rules(), Ok(()));
+        let err = check(r#"websocket = { url = "https://h/ws" }"#).check_rules().unwrap_err();
+        assert!(err.ends_with("must start with `ws://` or `wss://`"), "{err}");
+    }
+
+    #[test]
     fn container_names_follow_docker() {
         for ok in ["web", "a", "0f3c9", "my_app.1-blue"] {
             assert_eq!(ok.parse::<ContainerName>().unwrap().as_str(), ok);
@@ -869,6 +1236,70 @@ mod tests {
             "npipe:////./pipe/docker_engine",
         ] {
             assert!(bad.parse::<DockerHost>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn snmp_checks_deserialize_with_their_defaults_and_round_trip() {
+        let Check::Snmp(snmp) = check(r#"snmp = { host = "switch", oid = ".1.3.6.1.2.1.1.3.0" }"#)
+        else {
+            panic!("not snmp");
+        };
+        assert_eq!((snmp.port, snmp.community.as_str()), (161, "public"));
+        assert_eq!(snmp.oid.arcs(), [1, 3, 6, 1, 2, 1, 1, 3, 0]);
+        assert_eq!(snmp.expect, None);
+        let text = r#"snmp = { host = "h", port = 1161, community = "c", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { op = "ge", value = 1 } }"#;
+        let parsed = check(text);
+        assert_eq!(parsed.kind(), "snmp");
+        assert_eq!(check(&toml::to_string(&parsed).unwrap()), parsed);
+        let Check::Snmp(snmp) = parsed else { panic!("not snmp") };
+        assert_eq!(snmp.expect, Some(SnmpExpect { op: Cmp::Ge, value: 1.into() }));
+        assert!(
+            toml::from_str::<Check>(r#"snmp = { host = "h", oid = "1.3", version = 1 }"#).is_err()
+        );
+    }
+
+    #[test]
+    fn snmp_communities_are_redacted_in_debug_output() {
+        let snmp = check(r#"snmp = { host = "h", community = "s3cret", oid = "1.3.6" }"#);
+        let shown = format!("{snmp:?}");
+        assert!(!shown.contains("s3cret") && shown.contains("***"), "{shown}");
+    }
+
+    #[test]
+    fn oids_have_at_most_128_arcs() {
+        let oid = |arcs: usize| format!("1.3{}", ".0".repeat(arcs - 2));
+        assert_eq!(oid(128).parse::<Oid>().unwrap().arcs().len(), 128);
+        let err = oid(129).parse::<Oid>().unwrap_err().to_string();
+        assert!(err.ends_with("it has more than 128 arcs"), "{err}");
+    }
+
+    #[test]
+    fn oids_parse_and_display_dotted() {
+        for (text, shown) in [
+            ("1.3.6.1.2.1.1.3.0", "1.3.6.1.2.1.1.3.0"),
+            (".1.3.6.1", "1.3.6.1"),
+            ("0.39", "0.39"),
+            ("2.999.4294967295", "2.999.4294967295"),
+        ] {
+            assert_eq!(text.parse::<Oid>().unwrap().to_string(), shown);
+        }
+        for bad in [
+            "",
+            ".",
+            "1",
+            "1.",
+            "1..3",
+            "3.1",
+            "1.40",
+            "a.b",
+            "1.3.-6",
+            "1.3.+6",
+            "1.4294967296",
+            " 1.3",
+        ] {
+            let err = bad.parse::<Oid>().expect_err(bad).to_string();
+            assert!(err.starts_with(&format!("invalid OID `{bad}`")), "{err}");
         }
     }
 }

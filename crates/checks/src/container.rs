@@ -1,4 +1,4 @@
-//! Throwaway Docker containers for the database checks' tests.
+//! Throwaway Docker containers for the database and MQTT checks' tests.
 //!
 //! The tests that use them are `#[ignore]`d, so `ops test` needs no Docker;
 //! `ops qa` (and so CI) runs them through `test-ignored`. Without a Docker
@@ -47,6 +47,15 @@ impl Container {
         container.addr =
             mapped.lines().find(|line| line.starts_with("127.0.0.1:")).unwrap().to_owned();
         Some(container)
+    }
+}
+
+impl Container {
+    /// Runs the command `args` inside the container; panics when it fails.
+    pub(crate) fn exec(&self, args: &[&str]) {
+        let mut exec = vec!["exec", self.id.as_str()];
+        exec.extend(args);
+        docker(&exec).unwrap();
     }
 }
 

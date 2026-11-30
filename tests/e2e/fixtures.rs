@@ -9,6 +9,13 @@ use std::{
     time::Duration,
 };
 
+use axum::{
+    Router,
+    extract::ws::{self, WebSocket, WebSocketUpgrade},
+    http::StatusCode,
+    response::IntoResponse,
+    routing,
+};
 use hickory_resolver::proto::{
     op::{Message, Metadata, ResponseCode},
     rr::{RData, Record, rdata::A},
@@ -222,6 +229,93 @@ async fn answer_redis(mut stream: TcpStream, mode: Redis, calls: Arc<AtomicUsize
     }
 }
 
+/// How an [`mqtt_server`] answers `CONNECT`.
+#[derive(Clone, Copy)]
+pub enum Mqtt {
+    /// Accepted.
+    Up,
+    /// Accepted and refused (server unavailable) in turn.
+    Flapping,
+    /// Accepted after [`SLOW`].
+    Slow,
+}
+
+/// An MQTT broker speaking just enough MQTT 3.1.1: it answers `CONNECT` as
+/// `mode` says and every `SUBSCRIBE` with a `SUBACK` and one message,
+/// `online`, on the topic subscribed to.
+pub async fn mqtt_server(mode: Mqtt) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(answer_mqtt(stream, mode, Arc::clone(&calls)));
+        }
+    });
+    addr
+}
+
+async fn answer_mqtt(mut stream: TcpStream, mode: Mqtt, calls: Arc<AtomicUsize>) {
+    while let Some((first, body)) = read_mqtt(&mut stream).await {
+        let reply = match first & 0xF0 {
+            0x10 => {
+                let code = match mode {
+                    Mqtt::Up => 0,
+                    Mqtt::Flapping if flip(&calls) => 0,
+                    Mqtt::Flapping => 3,
+                    Mqtt::Slow => {
+                        sleep(SLOW).await;
+                        0
+                    }
+                };
+                vec![0x20, 0x02, 0x00, code]
+            }
+            0x80 => {
+                // The packet id, then the first topic filter after its length.
+                let (id, filter) = body.split_at(2);
+                let len = usize::from(u16::from_be_bytes([filter[0], filter[1]]));
+                let filter = std::str::from_utf8(&filter[2..len.checked_add(2).unwrap()]).unwrap();
+                // A topic the filter matches: wildcards are not allowed in one.
+                let topic = filter.split('/').map(|level| match level {
+                    "+" | "#" => "door",
+                    level => level,
+                });
+                let topic = topic.collect::<Vec<_>>().join("/");
+                // A PUBLISH body: the topic with its length, then the payload.
+                let mut publish = u16::try_from(topic.len()).unwrap().to_be_bytes().to_vec();
+                publish.extend_from_slice(topic.as_bytes());
+                publish.extend_from_slice(b"online");
+                let publish_len = u8::try_from(publish.len()).unwrap();
+                let mut reply = vec![0x90, 0x03, id[0], id[1], 0x00, 0x30, publish_len];
+                reply.extend(publish);
+                reply
+            }
+            _ => continue,
+        };
+        if stream.write_all(&reply).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One MQTT packet: its first byte and its body; `None` once the client
+/// has gone.
+async fn read_mqtt(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+    let first = stream.read_u8().await.ok()?;
+    let mut len = 0_usize;
+    for shift in [0, 7, 14, 21] {
+        let byte = stream.read_u8().await.ok()?;
+        len |= usize::from(byte & 0x7F).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).await.ok()?;
+    Some((first, body))
+}
+
 /// A mock Docker Engine API on a Unix socket in a new temporary directory,
 /// returned with the check's `host`. Container `up` is running and healthy,
 /// `down` has exited, `flap` is healthy and unhealthy in turn, `slow` is
@@ -327,5 +421,116 @@ async fn answer_smtp(stream: TcpStream, mode: Smtp, calls: Arc<AtomicUsize>) {
             return;
         }
         line.clear();
+    }
+}
+
+/// The OID prefix the [`snmp_agent`] serves, followed by one arc that
+/// picks the answer.
+pub const SNMP_PREFIX: &str = "1.3.6.1.4.1.99999";
+
+/// An SNMP v2c agent over UDP. Under [`SNMP_PREFIX`], arc `1` is the
+/// INTEGER 1, `2` is 2, `3` is 1 and 2 in turn, `4` is 1 after [`SLOW`];
+/// any other object is `noSuchObject`.
+pub async fn snmp_agent() -> SocketAddr {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = socket.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        let mut buf = [0_u8; 1500];
+        loop {
+            let (len, peer) = socket.recv_from(&mut buf).await.unwrap();
+            let request = buf[..len].to_vec();
+            tokio::spawn(answer_snmp(Arc::clone(&socket), peer, request, Arc::clone(&calls)));
+        }
+    });
+    addr
+}
+
+/// One BER type-length-value off the front of `bytes`: its tag, its value
+/// and the bytes after it. The check's requests use short-form lengths only.
+fn ber_read(bytes: &[u8]) -> (u8, &[u8], &[u8]) {
+    let len = usize::from(bytes[1]);
+    assert!(len < 0x80, "a long-form length");
+    (bytes[0], &bytes[2..2 + len], &bytes[2 + len..])
+}
+
+fn ber(tag: u8, value: &[u8]) -> Vec<u8> {
+    [&[tag, u8::try_from(value.len()).unwrap()][..], value].concat()
+}
+
+async fn answer_snmp(
+    socket: Arc<UdpSocket>,
+    peer: SocketAddr,
+    request: Vec<u8>,
+    calls: Arc<AtomicUsize>,
+) {
+    let (_, message, _) = ber_read(&request);
+    let (_, _version, rest) = ber_read(message);
+    let (_, community, rest) = ber_read(rest);
+    let (_, pdu, _) = ber_read(rest);
+    let (_, id, rest) = ber_read(pdu);
+    let (_, _error_status, rest) = ber_read(rest);
+    let (_, _error_index, rest) = ber_read(rest);
+    let (_, varbinds, _) = ber_read(rest);
+    let (_, varbind, _) = ber_read(varbinds);
+    let (_, oid, _) = ber_read(varbind);
+    let prefix: Vec<u8> = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x86, 0x8d, 0x1f].to_vec();
+    let arc = oid.strip_prefix(prefix.as_slice()).and_then(|arc| arc.first().copied());
+    let value = match arc {
+        Some(1) => ber(0x02, &[1]),
+        Some(2) => ber(0x02, &[2]),
+        Some(3) => ber(0x02, &[if flip(&calls) { 1 } else { 2 }]),
+        Some(4) => {
+            sleep(SLOW).await;
+            ber(0x02, &[1])
+        }
+        _ => ber(0x80, &[]),
+    };
+    let varbind = ber(0x30, &[ber(0x06, oid), value].concat());
+    let pdu = [ber(0x02, id), ber(0x02, &[0]), ber(0x02, &[0]), ber(0x30, &varbind)].concat();
+    let message = [ber(0x02, &[1]), ber(0x04, community), ber(0xa2, &pdu)].concat();
+    let _ = socket.send_to(&ber(0x30, &message), peer).await;
+}
+
+/// A WebSocket server: `/up` upgrades and echoes text, `/flap` upgrades
+/// and answers 503 in turn, `/slow` upgrades after [`SLOW`]; any other
+/// path is a 404.
+pub async fn websocket_server() -> SocketAddr {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route("/up", routing::get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(echo) }))
+        .route(
+            "/flap",
+            routing::get(move |ws: WebSocketUpgrade| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    if flip(&calls) {
+                        ws.on_upgrade(echo).into_response()
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/slow",
+            routing::get(|ws: WebSocketUpgrade| async move {
+                sleep(SLOW).await;
+                ws.on_upgrade(echo)
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+async fn echo(mut socket: WebSocket) {
+    while let Some(Ok(message)) = socket.recv().await {
+        if let ws::Message::Text(_) = message
+            && socket.send(message).await.is_err()
+        {
+            return;
+        }
     }
 }

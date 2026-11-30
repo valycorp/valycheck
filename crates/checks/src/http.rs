@@ -159,7 +159,7 @@ fn describe(err: reqwest::Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{collections::BTreeMap, io, net::SocketAddr, sync::Arc, time::Duration};
 
     use axum::{
@@ -323,7 +323,7 @@ mod tests {
 
     /// A TLS listener for `axum::serve`: accepts TCP connections and completes
     /// the handshake, skipping connections whose handshake fails.
-    struct TlsListener {
+    pub(crate) struct TlsListener {
         tcp: TcpListener,
         acceptor: TlsAcceptor,
     }
@@ -347,11 +347,17 @@ mod tests {
     }
 
     /// When the fixture's self-signed certificate expires.
-    const NOT_AFTER: (i32, u8, u8) = (2031, 1, 2);
+    pub(crate) const NOT_AFTER: (i32, u8, u8) = (2031, 1, 2);
 
     /// Serves [`app`] over HTTPS with a self-signed certificate for 127.0.0.1
     /// that expires on [`NOT_AFTER`].
     async fn serve_tls() -> SocketAddr {
+        serve_tls_app(app()).await
+    }
+
+    /// Serves `app` over HTTPS with a self-signed certificate for 127.0.0.1
+    /// that expires on [`NOT_AFTER`].
+    pub(crate) async fn serve_tls_app(app: Router) -> SocketAddr {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
         let (year, month, day) = NOT_AFTER;
         params.not_after = rcgen::date_time_ymd(year, month, day);
@@ -370,7 +376,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
         let listener = TlsListener { tcp, acceptor: TlsAcceptor::from(Arc::new(config)) };
-        tokio::spawn(async move { axum::serve(listener, app()).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
 

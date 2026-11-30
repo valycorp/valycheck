@@ -19,9 +19,11 @@ use serde::de::DeserializeOwned;
 use valycheck_core::{
     Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
     MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, SmtpCheck, SmtpTls, Source,
-    StatusRange, TcpCheck, TlsPolicy,
+    StatusRange, TcpCheck, TlsPolicy, WebSocketCheck,
 };
-use valycheck_core::{ContainerName, DockerCheck, DockerHost};
+use valycheck_core::{
+    ContainerName, DockerCheck, DockerHost, MqttCheck, Oid, SnmpCheck, SnmpExpect,
+};
 
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,11 +49,17 @@ pub(crate) enum Kind {
     Docker,
     /// [`Check::Smtp`].
     Smtp,
+    /// [`Check::Snmp`].
+    Snmp,
+    /// [`Check::Mqtt`].
+    Mqtt,
+    /// [`Check::WebSocket`].
+    WebSocket,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -62,6 +70,9 @@ impl Kind {
         Self::Redis,
         Self::Docker,
         Self::Smtp,
+        Self::Snmp,
+        Self::Mqtt,
+        Self::WebSocket,
     ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
@@ -77,6 +88,9 @@ impl Kind {
             Self::Redis => "redis",
             Self::Docker => "docker",
             Self::Smtp => "smtp",
+            Self::Snmp => "snmp",
+            Self::Mqtt => "mqtt",
+            Self::WebSocket => "websocket",
         }
     }
 
@@ -93,6 +107,9 @@ impl Kind {
             Self::Redis => "Redis",
             Self::Docker => "Docker",
             Self::Smtp => "SMTP",
+            Self::Snmp => "SNMP",
+            Self::Mqtt => "MQTT",
+            Self::WebSocket => "WebSocket",
         }
     }
 
@@ -114,6 +131,9 @@ impl Kind {
             Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
             Check::Smtp(_) => Self::Smtp,
+            Check::Snmp(_) => Self::Snmp,
+            Check::Mqtt(_) => Self::Mqtt,
+            Check::WebSocket(_) => Self::WebSocket,
         }
     }
 }
@@ -180,6 +200,22 @@ pub(crate) struct MonitorForm {
     pub smtp_tls: String,
     /// The fewest days an SMTP server's certificate must be valid for.
     pub min_cert_days: String,
+    /// An SNMP community string.
+    pub community: String,
+    /// An SNMP object identifier, dotted.
+    pub oid: String,
+    /// How an SNMP value compares with [`Self::snmp_value`].
+    pub snmp_op: String,
+    /// The value an SNMP value is compared with; blank accepts any value.
+    pub snmp_value: String,
+    /// An MQTT topic filter; blank to only connect.
+    pub topic: String,
+    /// Text an MQTT message must contain; blank for any.
+    pub contains: String,
+    /// The message a WebSocket check sends; blank for none.
+    pub send: String,
+    /// The text a WebSocket check's reply must contain; blank to await none.
+    pub expect: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -213,6 +249,8 @@ impl MonitorForm {
             record: "A".to_owned(),
             query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
             smtp_tls: variant_name(&SmtpTls::default()),
+            community: SnmpCheck::DEFAULT_COMMUNITY.to_owned(),
+            snmp_op: variant_name(&Cmp::default()),
             ..Self::default()
         }
     }
@@ -231,36 +269,14 @@ impl MonitorForm {
             let row = form.assertions.last_mut();
             match (key.as_str(), row) {
                 ("kind", _) => kind = Some(value),
-                ("name", _) => form.name = value,
-                ("interval", _) => form.interval = value,
-                ("retries", _) => form.retries = value,
-                ("labels", _) => form.labels = value,
                 ("badges", _) => form.badges = true,
-                ("url", _) => form.url = value,
-                ("method", _) => form.method = value,
-                ("headers", _) => form.headers = value,
-                ("timeout", _) => form.timeout = value,
-                ("tls", _) => form.tls = value,
-                ("host", _) => form.host = value,
-                ("port", _) => form.port = value,
-                ("count", _) => form.count = value,
-                ("dns_name", _) => form.dns_name = value,
-                ("record", _) => form.record = value,
-                ("resolver", _) => form.resolver = value,
-                ("expected", _) => form.expected = value,
-                ("grace", _) => form.grace = value,
-                ("query", _) => form.query = value,
-                ("container", _) => form.container = value,
-                ("docker_host", _) => form.docker_host = value,
-                ("smtp_tls", _) => form.smtp_tls = value,
-                ("min_cert_days", _) => form.min_cert_days = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
                 ("assert_pointer", Some(row)) => row.pointer = value,
                 ("assert_op", Some(row)) => row.op = value,
                 ("assert_value", Some(row)) => row.value = value,
-                _ => {}
+                (key, _) => form.set(key, value),
             }
         }
         form.kind = match kind.as_deref().map(Kind::parse) {
@@ -274,6 +290,44 @@ impl MonitorForm {
         Ok(form)
     }
 
+    /// Sets the text field named `key`; an unknown key is ignored.
+    fn set(&mut self, key: &str, value: String) {
+        let field = match key {
+            "name" => &mut self.name,
+            "interval" => &mut self.interval,
+            "retries" => &mut self.retries,
+            "labels" => &mut self.labels,
+            "url" => &mut self.url,
+            "method" => &mut self.method,
+            "headers" => &mut self.headers,
+            "timeout" => &mut self.timeout,
+            "tls" => &mut self.tls,
+            "host" => &mut self.host,
+            "port" => &mut self.port,
+            "count" => &mut self.count,
+            "dns_name" => &mut self.dns_name,
+            "record" => &mut self.record,
+            "resolver" => &mut self.resolver,
+            "expected" => &mut self.expected,
+            "grace" => &mut self.grace,
+            "query" => &mut self.query,
+            "container" => &mut self.container,
+            "docker_host" => &mut self.docker_host,
+            "community" => &mut self.community,
+            "oid" => &mut self.oid,
+            "snmp_op" => &mut self.snmp_op,
+            "snmp_value" => &mut self.snmp_value,
+            "topic" => &mut self.topic,
+            "contains" => &mut self.contains,
+            "send" => &mut self.send,
+            "expect" => &mut self.expect,
+            "smtp_tls" => &mut self.smtp_tls,
+            "min_cert_days" => &mut self.min_cert_days,
+            _ => return,
+        };
+        *field = value;
+    }
+
     /// The form showing `monitor`.
     pub(crate) fn from_monitor(monitor: &Monitor) -> Self {
         let kind = Kind::of(&monitor.check);
@@ -285,46 +339,81 @@ impl MonitorForm {
             badges: monitor.badges,
             ..Self::new(kind)
         };
-        match &monitor.check {
-            Check::Http(http) => {
-                form.url.clone_from(&http.url);
-                form.method = variant_name(&http.method);
-                form.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
-                form.timeout = http.timeout.to_string();
-                form.tls = variant_name(&http.tls);
-                form.assertions = http.assertions.iter().map(row_of).collect();
-            }
+        form.show_check(&monitor.check);
+        form
+    }
+
+    /// Fills the fields of an HTTP check from it.
+    fn show_http(&mut self, http: &HttpCheck) {
+        self.url.clone_from(&http.url);
+        self.method = variant_name(&http.method);
+        self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
+        self.timeout = http.timeout.to_string();
+        self.tls = variant_name(&http.tls);
+        self.assertions = http.assertions.iter().map(row_of).collect();
+    }
+
+    /// Fills the fields of `check`'s kind from it.
+    fn show_check(&mut self, check: &Check) {
+        match check {
+            Check::Http(http) => self.show_http(http),
             Check::Tcp(tcp) => {
-                form.host.clone_from(&tcp.host);
-                form.port = tcp.port.to_string();
+                self.host.clone_from(&tcp.host);
+                self.port = tcp.port.to_string();
             }
             Check::Dns(dns) => {
-                form.dns_name.clone_from(&dns.name);
-                form.record = variant_name(&dns.record);
-                form.resolver = dns.resolver.map_or_default(|r| r.to_string());
-                form.expected = lines(dns.expected.iter().cloned());
+                self.dns_name.clone_from(&dns.name);
+                self.record = variant_name(&dns.record);
+                self.resolver = dns.resolver.map_or_default(|r| r.to_string());
+                self.expected = lines(dns.expected.iter().cloned());
             }
             Check::Ping(ping) => {
-                form.host.clone_from(&ping.host);
-                form.count = ping.count.to_string();
+                self.host.clone_from(&ping.host);
+                self.count = ping.count.to_string();
             }
-            Check::Push(push) => form.grace = push.grace.map_or_default(|g| g.to_string()),
+            Check::Push(push) => {
+                self.grace = push.grace.map_or_default(|g| g.to_string());
+            }
             Check::Postgres(db) | Check::Mysql(db) => {
-                form.url.clone_from(&db.url);
-                form.query.clone_from(&db.query);
-                form.timeout = db.timeout.to_string();
+                self.url.clone_from(&db.url);
+                self.query.clone_from(&db.query);
+                self.timeout = db.timeout.to_string();
             }
             Check::Redis(redis) => {
-                form.url.clone_from(&redis.url);
-                form.timeout = redis.timeout.to_string();
+                self.url.clone_from(&redis.url);
+                self.timeout = redis.timeout.to_string();
             }
             Check::Docker(docker) => {
-                form.container = docker.container.to_string();
-                form.docker_host = docker.host.to_string();
+                self.container = docker.container.to_string();
+                self.docker_host = docker.host.to_string();
             }
-            Check::Smtp(smtp) => form.show_smtp(smtp),
+            Check::WebSocket(ws) => {
+                self.url.clone_from(&ws.url);
+                self.send = ws.send.clone().unwrap_or_default();
+                self.expect = ws.expect.clone().unwrap_or_default();
+                self.timeout = ws.timeout.to_string();
+                self.tls = variant_name(&ws.tls);
+            }
+            Check::Mqtt(mqtt) => {
+                self.url.clone_from(&mqtt.url);
+                self.topic = mqtt.topic.clone().unwrap_or_default();
+                self.contains = mqtt.contains.clone().unwrap_or_default();
+                self.timeout = mqtt.timeout.to_string();
+            }
+            Check::Snmp(snmp) => self.show_snmp(snmp),
+            Check::Smtp(smtp) => self.show_smtp(smtp),
         }
-        form
+    }
+
+    fn show_snmp(&mut self, snmp: &SnmpCheck) {
+        self.host.clone_from(&snmp.host);
+        self.port = snmp.port.to_string();
+        self.community.clone_from(&snmp.community);
+        self.oid = snmp.oid.to_string();
+        if let Some(expect) = &snmp.expect {
+            self.snmp_op = variant_name(&expect.op);
+            self.snmp_value = expect.value.to_string();
+        }
     }
 
     fn show_smtp(&mut self, smtp: &SmtpCheck) {
@@ -374,16 +463,10 @@ impl MonitorForm {
                 url: required("URL", &self.url)?.to_owned(),
                 timeout: self.database_timeout()?,
             }),
-            Kind::Docker => Check::Docker(DockerCheck {
-                container: parsed::<ContainerName>(
-                    "Container",
-                    required("Container", &self.container)?,
-                )?,
-                host: optional(&self.docker_host)
-                    .map(|h| parsed::<DockerHost>("Docker host", h))
-                    .transpose()?
-                    .unwrap_or_default(),
-            }),
+            Kind::Docker => Check::Docker(self.docker()?),
+            Kind::Mqtt => Check::Mqtt(self.mqtt()?),
+            Kind::WebSocket => Check::WebSocket(self.websocket()?),
+            Kind::Snmp => Check::Snmp(self.snmp()?),
             Kind::Smtp => Check::Smtp(self.smtp()?),
         };
         let badges = self.badges;
@@ -434,6 +517,43 @@ impl MonitorForm {
         })
     }
 
+    fn docker(&self) -> Parsed<DockerCheck> {
+        Ok(DockerCheck {
+            container: parsed::<ContainerName>(
+                "Container",
+                required("Container", &self.container)?,
+            )?,
+            host: optional(&self.docker_host)
+                .map(|h| parsed::<DockerHost>("Docker host", h))
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
+    fn mqtt(&self) -> Parsed<MqttCheck> {
+        Ok(MqttCheck {
+            url: required("URL", &self.url)?.to_owned(),
+            // Spaces are significant in topics and payloads: kept as typed.
+            topic: verbatim(&self.topic),
+            contains: verbatim(&self.contains),
+            timeout: optional(&self.timeout)
+                .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+        })
+    }
+
+    fn websocket(&self) -> Parsed<WebSocketCheck> {
+        // Blank is absent; anything else is kept as typed, spaces included.
+        let text = |value: &str| optional(value).map(|_| value.to_owned());
+        Ok(WebSocketCheck {
+            url: required("URL", &self.url)?.to_owned(),
+            send: text(&self.send),
+            expect: text(&self.expect),
+            timeout: optional(&self.timeout)
+                .map_or(Ok(WebSocketCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+            tls: variant("TLS", &self.tls)?,
+        })
+    }
+
     fn database(&self) -> Parsed<DatabaseCheck> {
         Ok(DatabaseCheck {
             url: required("URL", &self.url)?.to_owned(),
@@ -445,6 +565,32 @@ impl MonitorForm {
     fn database_timeout(&self) -> Parsed<Interval> {
         optional(&self.timeout)
             .map_or(Ok(DatabaseCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))
+    }
+
+    fn snmp(&self) -> Parsed<SnmpCheck> {
+        Ok(SnmpCheck {
+            host: required("Host", &self.host)?.to_owned(),
+            port: optional(&self.port).map_or(Ok(SnmpCheck::DEFAULT_PORT), |port| {
+                number("Port", port, "a number from 0 to 65535")
+            })?,
+            // Spaces are part of an SNMP community, so it is kept as typed.
+            community: {
+                required("Community", &self.community)?;
+                self.community.clone()
+            },
+            oid: parsed::<Oid>("OID", required("OID", &self.oid)?)?,
+            expect: optional(&self.snmp_value)
+                .map(|value| {
+                    Ok(SnmpExpect {
+                        op: match self.snmp_op.trim() {
+                            "" => Cmp::default(),
+                            op => variant("Comparison", op)?,
+                        },
+                        value: json_or_text(value),
+                    })
+                })
+                .transpose()?,
+        })
     }
 
     fn dns(&self) -> Parsed<DnsCheck> {
@@ -499,9 +645,7 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
                 "" => Cmp::default(),
                 op => variant(&label, op)?,
             },
-            // JSON when it parses (`3`, `true`, `"ok"`), else the text as a string.
-            value: serde_json::from_str(value)
-                .unwrap_or_else(|_| serde_json::Value::String(value.to_owned())),
+            value: json_or_text(value),
         },
         "response_time" => Assertion::ResponseTime { max: duration(&label, value)? },
         "cert_expires_after" => {
@@ -509,6 +653,11 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
         }
         other => return error(format!("{label}: `{other}` is not an assertion kind.")),
     })
+}
+
+/// JSON when it parses (`3`, `true`, `"ok"`), else the text as a string.
+fn json_or_text(value: &str) -> serde_json::Value {
+    serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::String(value.to_owned()))
 }
 
 /// `value` trimmed, or an error naming `label` when it is blank.
@@ -522,6 +671,11 @@ fn required<'a>(label: &str, value: &'a str) -> Parsed<&'a str> {
 /// `value` trimmed, or `None` when blank.
 fn optional(value: &str) -> Option<&str> {
     Some(value.trim()).filter(|v| !v.is_empty())
+}
+
+/// `value` as typed, spaces included, unless it is blank.
+fn verbatim(value: &str) -> Option<String> {
+    Some(value).filter(|v| !v.trim().is_empty()).map(str::to_owned)
 }
 
 fn duration(label: &str, value: &str) -> Parsed<Interval> {
@@ -615,9 +769,9 @@ mod tests {
         toml::from_str(toml).unwrap()
     }
 
-    /// One monitor of every kind, every optional field set.
-    fn every_kind() -> Vec<Monitor> {
-        let http = check(
+    /// An HTTP check with every optional field set.
+    fn full_http() -> Check {
+        check(
             r#"
 [http]
 url = "https://example.com"
@@ -635,9 +789,13 @@ assert = [
   { cert_expires_after = { days = 14 } },
 ]
 "#,
-        );
+        )
+    }
+
+    /// One monitor of every kind, every optional field set.
+    fn every_kind() -> Vec<Monitor> {
         let checks = [
-            http,
+            full_http(),
             check(r#"tcp = { host = "db", port = 5432 }"#),
             check(
                 r#"dns = { name = "example.com", record = "AAAA", resolver = "1.1.1.1:53", expected = ["::1", "::2"] }"#,
@@ -654,6 +812,20 @@ assert = [
                 r#"smtp = { host = "mail.example.com", port = 2525, tls = "tls", certificate = "insecure", min_cert_days = 14, timeout = "5s" }"#,
             ),
             check(r#"smtp = { host = "mx.example.com", tls = "none" }"#),
+            check(
+                r#"snmp = { host = "switch", port = 1161, community = "c0mm", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { op = "le", value = 2 } }"#,
+            ),
+            check(
+                r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.5.0", expect = { value = "core-sw1" } }"#,
+            ),
+            check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#),
+            check(
+                r#"mqtt = { url = "mqtt://u:p@broker", topic = "a/+", contains = "on", timeout = "2s" }"#,
+            ),
+            check(r#"mqtt = { url = "mqtt://broker" }"#),
+            check(
+                r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
+            ),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -745,7 +917,7 @@ assert = [
     #[test]
     fn a_missing_or_unknown_kind_is_an_error() {
         assert!(MonitorForm::from_pairs(vec![pair("name", "x")]).is_err());
-        assert!(MonitorForm::from_pairs(vec![pair("kind", "snmp")]).is_err());
+        assert!(MonitorForm::from_pairs(vec![pair("kind", "gopher")]).is_err());
     }
 
     #[test]
@@ -776,6 +948,24 @@ assert = [
             let err = parse(&form).unwrap_err();
             assert!(err.0.starts_with(message), "{message:?} vs {err}");
         }
+    }
+
+    #[test]
+    fn websocket_fields_need_a_ws_url_and_keep_text_as_typed() {
+        let mut ws = MonitorForm::new(Kind::WebSocket);
+        ws.name = "socket".to_owned();
+        ws.url = "https://h/ws".to_owned();
+        let err = parse(&ws).unwrap_err().0;
+        assert!(err.ends_with("must start with `ws://` or `wss://`."), "{err}");
+        ws.url = "ws://h/ws".to_owned();
+        ws.send = "  ".to_owned();
+        assert_eq!(parse(&ws).unwrap().check, check(r#"websocket = { url = "ws://h/ws" }"#));
+        ws.send = " ping ".to_owned();
+        ws.expect = " pong ".to_owned();
+        assert_eq!(
+            parse(&ws).unwrap().check,
+            check(r#"websocket = { url = "ws://h/ws", send = " ping ", expect = " pong " }"#)
+        );
     }
 
     #[test]
@@ -848,5 +1038,65 @@ assert = [
         smtp.smtp_tls = "none".to_owned();
         let err = parse(&smtp).unwrap_err().0;
         assert_eq!(err, "A certificate expiry check (min_cert_days) needs TLS.");
+    }
+
+    #[test]
+    fn invalid_snmp_fields_name_the_field() {
+        let mut snmp = MonitorForm::new(Kind::Snmp);
+        snmp.name = "sw".to_owned();
+        snmp.host = "switch".to_owned();
+        snmp.oid = "3.6.1".to_owned();
+        let err = parse(&snmp).unwrap_err().0;
+        assert!(err.starts_with("OID: invalid OID `3.6.1`"), "{err}");
+        snmp.oid = "1.3.6.1.2.1.1.3.0".to_owned();
+        snmp.port = "x".to_owned();
+        assert_eq!(parse(&snmp).unwrap_err().0, "Port: `x` is not a number from 0 to 65535.");
+        snmp.port = String::new();
+        snmp.snmp_op = "ge".to_owned();
+        assert_eq!(
+            parse(&snmp).unwrap().check,
+            check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#)
+        );
+        snmp.snmp_value = "100".to_owned();
+        assert_eq!(
+            parse(&snmp).unwrap().check,
+            check(
+                r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0", expect = { op = "ge", value = 100 } }"#
+            )
+        );
+        snmp.snmp_op = "around".to_owned();
+        let err = parse(&snmp).unwrap_err().0;
+        assert!(err.starts_with("Comparison: `around` is not one of the choices"), "{err}");
+        snmp.community = " ".to_owned();
+        assert_eq!(parse(&snmp).unwrap_err().0, "Community is required.");
+        snmp.snmp_op = "eq".to_owned();
+        snmp.community = " s3cret ".to_owned();
+        let monitor = parse(&snmp).unwrap();
+        let Check::Snmp(parsed) = &monitor.check else { panic!("not snmp") };
+        assert_eq!(parsed.community, " s3cret ");
+        assert_eq!(parse(&MonitorForm::from_monitor(&monitor)), Ok(monitor));
+    }
+
+    #[test]
+    fn mqtt_fields_follow_the_topic_rules() {
+        let mut mqtt = MonitorForm::new(Kind::Mqtt);
+        mqtt.name = "broker".to_owned();
+        mqtt.url = "mqtt://broker".to_owned();
+        mqtt.contains = "online".to_owned();
+        let err = parse(&mqtt).unwrap_err().0;
+        assert_eq!(err, "`contains` needs a `topic` to read messages from.");
+        mqtt.topic = "a/#/b".to_owned();
+        let err = parse(&mqtt).unwrap_err().0;
+        assert!(err.starts_with("Topic `a/#/b` may hold `#` only"), "{err}");
+        mqtt.topic = " home/door ".to_owned();
+        mqtt.contains = " on ".to_owned();
+        let Check::Mqtt(parsed) = parse(&mqtt).unwrap().check else { panic!("not mqtt") };
+        assert_eq!(
+            (parsed.topic.as_deref(), parsed.contains.as_deref()),
+            (Some(" home/door "), Some(" on "))
+        );
+        mqtt.topic = " ".to_owned();
+        mqtt.contains = String::new();
+        assert_eq!(parse(&mqtt).unwrap().check, check(r#"mqtt = { url = "mqtt://broker" }"#));
     }
 }
