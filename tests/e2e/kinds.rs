@@ -250,3 +250,44 @@ async fn docker_monitors() {
     assert!(reason(&retries[0]).starts_with("no container gone"), "{retries:?}");
     app.stop().await;
 }
+
+fn mqtt(addr: impl std::fmt::Display, extra: &str) -> String {
+    format!("{{ mqtt = {{ url = \"mqtt://{addr}\"{extra} }} }}")
+}
+
+/// MQTT monitors against a fixture broker speaking just enough MQTT 3.1.1.
+/// The up monitor subscribes and waits for its message; the others connect
+/// only.
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_monitors() {
+    let up = fixtures::mqtt_server(fixtures::Mqtt::Up).await;
+    let flapping = fixtures::mqtt_server(fixtures::Mqtt::Flapping).await;
+    let slow = fixtures::mqtt_server(fixtures::Mqtt::Slow).await;
+    let closed = format!("127.0.0.1:{}", fixtures::closed_port().await);
+    let topic = ", topic = \"home/+/state\", contains = \"online\", timeout = \"5s\"";
+    let silent = ", topic = \"home/door\", contains = \"offline\", timeout = \"200ms\"";
+    let config = [
+        monitor("mqtt-up", 0, &mqtt(up, topic)),
+        monitor("mqtt-down", 0, &mqtt(&closed, "")),
+        monitor("mqtt-no-message", 0, &mqtt(up, silent)),
+        monitor("mqtt-flapping", 0, &mqtt(flapping, "")),
+        monitor("mqtt-slow", 0, &mqtt(slow, ", timeout = \"100ms\"")),
+        monitor("mqtt-retries", 2, &mqtt(&closed, "")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    let up = app.expect(&store, "mqtt-up", UP, &[]).await;
+    assert!(up[0].outcome.latency.is_some(), "{up:?}");
+    let down = app.expect(&store, "mqtt-down", DOWN, TO_DOWN).await;
+    assert!(reason(&down[0]).starts_with("connecting to 127.0.0.1"), "{down:?}");
+    let silent = app.expect(&store, "mqtt-no-message", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&silent[0]), "no message on `home/door` containing `offline` within 200ms");
+    let flaps = app.expect(&store, "mqtt-flapping", FLAPPING, FLAPS).await;
+    assert_eq!(reason(&flaps[1]), "the broker refused the connection: server unavailable");
+    let slow = app.expect(&store, "mqtt-slow", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&slow[0]), "timed out after 100ms");
+    app.expect(&store, "mqtt-retries", RETRIES, RETRIED).await;
+    app.stop().await;
+}

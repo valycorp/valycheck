@@ -109,6 +109,17 @@ interval = "1m"
 labels = { team = "infra", env = "prod" }
 check = { docker = { container = "app" } }
 
+# An MQTT broker (MQTT 3.1.1): up when it accepts the connection and, with a
+# `topic`, delivers a message on it within `timeout` (default 10s); a retained
+# message counts. `contains` is text the payload must hold. The URL is
+# mqtt://[user[:password]@]host[:port] (port 1883 by default); mqtts:// (TLS)
+# is not supported yet.
+[[monitor]]
+name = "broker"
+interval = "1m"
+labels = { team = "infra", env = "prod" }
+check = { mqtt = { url = "mqtt://monitor:secret@mqtt.example.com:1883", topic = "zigbee2mqtt/bridge/state", contains = "online" } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.

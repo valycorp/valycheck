@@ -222,13 +222,12 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                 }
                 Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
                 Kind::Docker => (docker_fields(form)),
+                Kind::Mqtt => (mqtt_fields(form)),
             }
         }
     }
 }
 
-/// A database check's fields: the connection URL, the query (not for
-/// Redis, which sends `PING`) and the timeout.
 /// The fields of a Docker check.
 fn docker_fields(form: &MonitorForm) -> Markup {
     html! {
@@ -238,6 +237,23 @@ fn docker_fields(form: &MonitorForm) -> Markup {
     }
 }
 
+/// The fields of an MQTT check: the broker URL, the optional topic and
+/// payload text, and the timeout.
+fn mqtt_fields(form: &MonitorForm) -> Markup {
+    html! {
+        (text("Broker URL", "url", &form.url,
+            Some("Such as mqtt://user:password@host:1883. No TLS (mqtts://) yet.")))
+        (text("Topic", "topic", &form.topic,
+            Some("Wait for a message on this topic filter (a retained one counts); blank to only connect.")))
+        (text("Message contains", "contains", &form.contains,
+            Some("Text the message must contain; blank for any message. Needs a topic.")))
+        (text("Timeout", "timeout", &form.timeout,
+            Some("For connecting and waiting for the message together.")))
+    }
+}
+
+/// A database check's fields: the connection URL, the query (not for
+/// Redis, which sends `PING`) and the timeout.
 fn database_fields(form: &MonitorForm) -> Markup {
     let (example, timeout) = match form.kind {
         Kind::Postgres => (

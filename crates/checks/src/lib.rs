@@ -10,6 +10,7 @@ mod container;
 mod dns;
 mod docker;
 mod http;
+mod mqtt;
 mod ping;
 mod redis;
 mod sql;
@@ -20,8 +21,8 @@ use std::time::Duration;
 use valycheck_core::{Check, Outcome, Verdict};
 
 /// How long a TCP connect, a DNS lookup, one ICMP echo or a Docker API call
-/// may take before the check counts as down. HTTP and database checks carry
-/// their own timeout.
+/// may take before the check counts as down. HTTP, database and MQTT checks
+/// carry their own timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs `check` once and reports what it found.
@@ -40,6 +41,7 @@ pub async fn run(check: &Check) -> Outcome {
         Check::Mysql(db) => sql::mysql(db).await,
         Check::Redis(redis) => redis::run(redis).await,
         Check::Docker(docker) => docker::run(docker, DEFAULT_TIMEOUT).await,
+        Check::Mqtt(mqtt) => mqtt::run(mqtt).await,
     }
 }
 
