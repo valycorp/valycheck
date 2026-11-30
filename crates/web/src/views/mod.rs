@@ -1,5 +1,6 @@
 //! Server-rendered HTML views, as maud functions over typed values.
 
+pub(crate) mod account;
 pub(crate) mod alerts;
 pub mod auth;
 pub mod badge;
@@ -10,6 +11,7 @@ pub(crate) mod monitor_detail;
 pub(crate) mod monitor_form;
 pub mod monitors;
 pub mod status;
+pub(crate) mod tokens;
 
 use axum::http::StatusCode;
 use maud::{Markup, html};

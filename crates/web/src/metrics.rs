@@ -21,8 +21,10 @@
 //!     check ran.
 //!
 //! Both are in the Prometheus text format (0.0.4). Both are public (see the
-//! auth module), unless the state carries a metrics token: then each answers
-//! `401` to a request without `Authorization: Bearer <token>`.
+//! auth module) until the state carries a metrics token or an API token with
+//! the `metrics` scope exists: then each answers `401` to a request without
+//! `Authorization: Bearer <token>` naming either, and `403` to an API token
+//! without that scope.
 
 use std::fmt;
 use std::hint::black_box;
@@ -45,9 +47,10 @@ use prometheus_client::metrics::gauge::ConstGauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 use valycheck_core::{Beat, Check, Health, Monitor, RESERVED_LABELS, Verdict, label_name};
-use valycheck_store::Store;
+use valycheck_store::{Scope, Store};
 
 use crate::AppState;
+use crate::tokens::{self, Denied};
 
 /// A family of histograms built by a plain function.
 type Histograms<L> = Family<L, Histogram, fn() -> Histogram>;
@@ -268,7 +271,7 @@ pub(crate) async fn track(
 
 /// `GET /metrics`: valycheck's own metrics.
 async fn own(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(refused) = refuse(&state, &headers) {
+    if let Some(refused) = refuse(&state, &headers).await {
         return refused;
     }
     exposition(state.metrics.encode())
@@ -276,7 +279,7 @@ async fn own(State(state): State<AppState>, headers: HeaderMap) -> Response {
 
 /// `GET /metrics/monitors`: one series set per monitor, from the store.
 async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(refused) = refuse(&state, &headers) {
+    if let Some(refused) = refuse(&state, &headers).await {
         return refused;
     }
     let started = Instant::now();
@@ -288,21 +291,53 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
     }
 }
 
-/// A `401` when the state has a metrics token and `headers` do not carry
-/// it as `Authorization: Bearer <token>`; `None` to go on.
-fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
-    let expected = state.metrics_token.as_deref()?;
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, token)| token.trim());
-    if given.is_some_and(|given| same_token(expected, given)) {
+/// `None` to serve a metrics request, or the response refusing it.
+///
+/// The endpoints are guarded once the state has a metrics token or any API
+/// token holds the `metrics` scope; then a request needs
+/// `Authorization: Bearer` with either. Without both they are open, and a
+/// token sent anyway is not checked.
+async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+    let given = tokens::bearer(headers);
+    if let (Some(expected), Some(given)) = (state.metrics_token.as_deref(), given)
+        && same_token(expected, given)
+    {
         return None;
     }
-    let challenge = [(header::WWW_AUTHENTICATE, "Bearer realm=\"valycheck\"")];
-    Some((StatusCode::UNAUTHORIZED, challenge, "a bearer token is required\n").into_response())
+    let Err(denied) = tokens::authorize(&state.store, given, Scope::Metrics).await else {
+        return None;
+    };
+    // With a metrics token configured the endpoints are guarded whatever the
+    // store holds, so a store failure here cannot turn a 401 into a 500.
+    let guarded = state.metrics_token.is_some()
+        || match state.store.any_token_allows(Scope::Metrics).await {
+            Ok(any) => any,
+            Err(e) => return Some(unavailable(&e)),
+        };
+    if !guarded {
+        return None;
+    }
+    Some(match denied {
+        Denied::Unauthenticated => {
+            let challenge = [(header::WWW_AUTHENTICATE, "Bearer realm=\"valycheck\"")];
+            (StatusCode::UNAUTHORIZED, challenge, "a bearer token is required\n").into_response()
+        }
+        Denied::Forbidden => {
+            let challenge = [(
+                header::WWW_AUTHENTICATE,
+                "Bearer realm=\"valycheck\", error=\"insufficient_scope\", scope=\"metrics\"",
+            )];
+            (StatusCode::FORBIDDEN, challenge, "the token lacks the metrics scope\n")
+                .into_response()
+        }
+        Denied::Store(e) => unavailable(&e),
+    })
+}
+
+/// A `500` for a store failure while checking a token; the cause is logged.
+fn unavailable(e: &valycheck_store::Error) -> Response {
+    tracing::error!("metrics: cannot check the token: {e}");
+    (StatusCode::INTERNAL_SERVER_ERROR, "cannot check the token\n").into_response()
 }
 
 /// Whether `given` is `expected`, in a time that does not depend on where

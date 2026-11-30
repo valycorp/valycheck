@@ -8,6 +8,8 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use valycheck_store::{Admin, Store};
 
+mod totp;
+
 use super::limiter::MAX_FAILURES;
 use super::{
     AuthConfig, NewAdmin, SetupForm, hash_password, is_base_origin, is_public, is_same_origin,

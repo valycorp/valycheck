@@ -6,8 +6,8 @@
 //! the [`Database`] the settings name, which may be a Postgres database
 //! instead, migrated from its own copy of the migrations. The repositories are
 //! methods on [`Store`]: monitors, beats, each monitor's current health,
-//! alerts and the notification log, the admin account, and the maintenance
-//! windows added in the web UI;
+//! alerts and the notification log, the admin account and its TOTP second
+//! factor, the maintenance windows added in the web UI, and the API tokens;
 //! [`Store::sessions`] is the login session store, and [`Store::backup`]
 //! writes a consistent copy of a live SQLite database.
 //! The rollup and retention jobs ([`Store::roll_up`], [`Store::prune`]) and
@@ -75,6 +75,8 @@ mod rollup;
 mod sessions;
 #[cfg(test)]
 mod test_support;
+mod tokens;
+mod totp;
 
 use std::{path::Path, time::Duration};
 
@@ -91,6 +93,8 @@ pub use error::Error;
 pub use maintenance::StoredWindow;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use sessions::Sessions;
+pub use tokens::{ApiToken, NewToken, Scope, UnknownScope};
+pub use totp::StoredTotp;
 
 /// The result of a store operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -171,6 +175,8 @@ mod tests {
             maintenance::tests::SUITE,
             monitors::tests::SUITE,
             rollup::tests::SUITE,
+            tokens::tests::SUITE,
+            totp::tests::SUITE,
         ]
         .into_iter()
         .flatten()
@@ -205,9 +211,11 @@ mod tests {
         );
     }
 
-    const TABLES: [&str; 11] = [
+    const TABLES: [&str; 14] = [
         "admin",
+        "admin_totp",
         "alerts",
+        "api_tokens",
         "beats",
         "maintenance_windows",
         "monitor_state",
@@ -217,6 +225,7 @@ mod tests {
         "rollup_hourly",
         "rollup_minutely",
         "rollup_watermarks",
+        "totp_recovery_codes",
     ];
 
     store_tests! {

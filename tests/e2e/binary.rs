@@ -132,6 +132,35 @@ async fn admin_set_password_sets_the_login_and_ends_sessions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn admin_disable_totp_turns_the_second_factor_off() {
+    let sandbox = Sandbox::new("");
+    let disable = |sandbox: &Sandbox| {
+        let output = sandbox.command().args(["admin", "disable-totp"]).output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8(text).unwrap())
+    };
+    let (ok, out) = disable(&sandbox);
+    assert!(!ok && out.contains("no database"), "{out}");
+
+    let (ok, out) = set_password(&sandbox, &["--username", "admin"], PASSWORD);
+    assert!(ok, "{out}");
+    let store =
+        valycheck_store::Store::open(&sandbox.data_dir().join("valycheck.db")).await.unwrap();
+    assert!(store.enable_totp(b"12345678901234567890", 0, &["a".repeat(64)]).await.unwrap());
+    store.close().await;
+
+    let (ok, out) = disable(&sandbox);
+    assert!(ok && out.contains("is off"), "{out}");
+    let (ok, out) = disable(&sandbox);
+    assert!(ok && out.contains("already off"), "{out}");
+    let store =
+        valycheck_store::Store::open(&sandbox.data_dir().join("valycheck.db")).await.unwrap();
+    assert_eq!(store.totp().await.unwrap(), None);
+    assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
+    store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_session_cookie_is_secure_by_default() {
     let sandbox = Sandbox::new("");
     let (ok, out) = set_password(&sandbox, &["--username", "admin"], PASSWORD);

@@ -15,8 +15,9 @@
 //!   a browser, or a `401` with `HX-Redirect` for htmx.
 //!
 //! The public paths are `/healthz`, `/assets/*`, `/push/*`, `/metrics`,
-//! `/metrics/*`, `/status/*` (status pages), `/badge/*` (badges), `/login` and
-//! `/setup`. `/setup` exists only while there is no admin account: it creates
+//! `/metrics/*`, `/status/*` (status pages), `/badge/*` (badges), `/api/*`
+//! (the JSON API, which checks API tokens itself), `/login`, `/login/code`
+//! (the second factor, when TOTP is on) and `/setup`. `/setup` exists only while there is no admin account: it creates
 //! one and logs it in.
 //!
 //! The metrics endpoints are open to the session guard, which suits the
@@ -25,9 +26,11 @@
 //! `Authorization: Bearer` and keeps no cookie.
 
 mod limiter;
+mod second_factor;
+mod totp;
 
 use std::net::{IpAddr, SocketAddr};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
@@ -39,6 +42,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use maud::Markup;
 use serde::Deserialize;
 use tower_sessions::cookie::SameSite;
 use tower_sessions::cookie::time::Duration as CookieDuration;
@@ -85,6 +89,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
         .route("/setup", get(setup_page).post(setup))
+        .merge(second_factor::routes())
 }
 
 /// The session layer: a `SameSite=Strict`, `HttpOnly` cookie over the
@@ -126,8 +131,8 @@ pub(crate) async fn require_admin(session: Session, request: Request, next: Next
 }
 
 fn is_public(path: &str) -> bool {
-    matches!(path, "/healthz" | "/login" | "/setup" | "/metrics")
-        || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/"]
+    matches!(path, "/healthz" | "/login" | "/login/code" | "/setup" | "/metrics")
+        || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/", "/api/"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
 }
@@ -342,10 +347,7 @@ async fn login(
     let now = Instant::now();
     if let Err(wait) = state.limiter.check(client, now) {
         let flash = Flash::new(FlashKind::Error, "Too many failed logins. Try again later.");
-        let retry_after = wait.as_secs().max(1).to_string();
-        let page = views::auth::login(Some(&flash), username);
-        return Ok((StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, retry_after)], page)
-            .into_response());
+        return Ok(too_many_failures(wait, views::auth::login(Some(&flash), username)));
     }
     // The hash is checked even for a wrong username, so the two failures
     // take the same time.
@@ -357,9 +359,21 @@ async fn login(
         let page = views::auth::login(Some(&flash), username);
         return Ok((StatusCode::UNAUTHORIZED, page).into_response());
     }
+    // With TOTP on the code is still to come, and the failure count stays
+    // until it is right.
+    if state.store.totp().await.map_err(internal)?.is_some() {
+        second_factor::await_code(&session).await?;
+        return Ok(Redirect::to("/login/code").into_response());
+    }
     state.limiter.succeed(client);
     sign_in(&state.store, &session).await?;
     Ok(Redirect::to("/").into_response())
+}
+
+/// `429` with `page` and a `Retry-After` of `wait`.
+fn too_many_failures(wait: Duration, page: Markup) -> Response {
+    let retry_after = wait.as_secs().max(1).to_string();
+    (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, retry_after)], page).into_response()
 }
 
 /// `POST /logout`: ends the session and deletes it from the store.

@@ -477,6 +477,42 @@ own random token.
   `PostgresUrl` whose `Debug`/`Display` go through `redact_url`, and the flag's parse error does not echo it.
   The store tests are written once (`store_tests!`): each runs on SQLite under `ops test`, and one `#[ignore]`d
   test runs the whole suite on a `postgres:17-alpine` container, a fresh database per case, under `ops qa`.
+  TOTP (0008) and API tokens (0009), which landed on SQLite meanwhile, were ported the same way and run in the
+  shared suite: `accept_totp_step` stays one conditional `UPDATE` (Postgres re-checks its `WHERE` after waiting on
+  a racing update, so a code still logs in once), and `any_token_allows` reads the `scopes` arrays in Rust instead
+  of SQLite's `json_each`. `valycheck admin disable-totp` opens the configured database, as `set-password` does.
+- 2026-11-30: API tokens and a read-only JSON API landed (store migration 0009, `api_tokens`). A token is `vct_` plus
+  64 hex digits (32 bytes from `getrandom`), shown once on the `/tokens` page and stored only as its SHA-256 (a
+  `UNIQUE` lowercase-hex column the presented token is looked up by); a fast hash suits a high-entropy token, so no
+  argon2 runs per request. `sha2` became a direct dependency of the web crate; it was already compiled through
+  rust-embed and sqlx, so no new crate entered the tree. A token has a name, scopes (`read`, `metrics`; a
+  `Scope` enum in the store, kept as a JSON array), its creation time and last use, updated on every request it
+  authenticates. Revoking deletes the row. Tokens only ever authenticate as `Authorization: Bearer`; the admin's
+  session does not open the API, and the API never accepts a session cookie, so it needs no CSRF defence. The API is
+  `GET /api/v1/monitors`, `/api/v1/monitors/{id}` and `/api/v1/alerts` (the firing alerts), each needing `read`:
+  monitors show id, name, kind, source, interval, labels, health (`null` before the first check), the last beat
+  (time, up, down reason, latency in ms, certificate expiry) and 24h uptime from the minutely rollups; the check
+  itself is never shown, since its URL may hold a password. Lists are wrapped (`{"monitors": [...]}`) so fields
+  can be added; errors are `{"error": "..."}` with 401 (and `WWW-Authenticate: Bearer`) or 403
+  (`insufficient_scope`). Responses are `no-store`. `/metrics` and `/metrics/monitors` accept either
+  `VALYCHECK_METRICS_TOKEN` or a token with `metrics`, and are guarded as soon as either exists: creating the
+  first metrics token closes them, revoking the last one (with no env token) opens them again.
+- 2026-11-30: TOTP second factor landed (store migration 0008: `admin_totp`, `totp_recovery_codes`). Codes are the
+  authenticator apps' default (RFC 6238, HMAC-SHA1, six digits, 30-second step), accepted for the current step or
+  one either side. The key (160 random bits) is stored raw, since the app holds it too; `admin_totp.last_step` is
+  the newest step a code was accepted for, advanced by one conditional `UPDATE` that also requires the key the code
+  was checked against, so a code (even raced by two requests) logs in once and never against a replaced key.
+  Enrolling while TOTP is on is refused (`INSERT ... DO NOTHING`), so racing enrolments cannot swap keys. Ten recovery codes of 80 random bits (`xxxx-xxxx-xxxx-xxxx`, base32) are shown once and
+  stored as SHA-256 (no salt or argon2 needed at that entropy); a used one is deleted. Enrolment is on `/account`:
+  the new key waits in the session, shown as an `otpauth://` URI, its base32 and a QR code, and is stored only once a
+  code from it is right. The QR code is `qrcode` 0.15 with no default features (no image crate), drawn by a maud
+  view as one SVG path; HMAC, SHA-1/SHA-256 and base32 come from `hmac`, `sha1`, `sha2` and `data-encoding`,
+  already in the lock file through sqlx and hickory, so `qrcode` is the one new crate. A right password with TOTP
+  on cycles the session id and marks it as awaiting a code for 5 minutes (`/login/code`, public), and does not
+  clear the client's failure count: wrong codes count against the same per-client limiter as wrong passwords, so a
+  known password buys no extra guesses. Turning TOTP off from `/account` takes a code or a recovery code (same
+  limiter); `valycheck admin disable-totp` turns it off for a locked-out admin. `set-password` leaves TOTP as it is.
+  Not done: regenerating recovery codes without turning TOTP off and on, and ending other sessions on enrolment.
 - 2026-11-30: MQTT over TLS landed: an MQTT check's URL may be `mqtts://` (port 8883 by default), with `tls =
   "verify" | "insecure"` (the HTTP check's `TlsPolicy`, default verify) on `MqttCheck`; `check_rules` accepts
   `mqtt://` and `mqtts://`, and `tls` is ignored for plain `mqtt://` as it is for `ws://`. The leaf certificate's

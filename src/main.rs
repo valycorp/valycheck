@@ -14,6 +14,7 @@ use std::{error::Error, path::Path, process::ExitCode};
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
+use valycheck_store::{Database, Store};
 
 use crate::config::{AdminCommand, Command, Settings};
 
@@ -68,7 +69,19 @@ fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
 
 /// Runs `valycheck admin <action>` against the store.
 fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
-    let AdminCommand::SetPassword { username } = action;
+    let AdminCommand::SetPassword { username } = action else {
+        return match disable_totp(settings) {
+            Ok(true) => {
+                println!("two-factor authentication is off for the admin");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("two-factor authentication was already off");
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        };
+    };
     let result = admin::read_password()
         .map_err(Box::<dyn Error>::from)
         .and_then(|password| set_password(settings, username.as_deref(), password));
@@ -91,4 +104,19 @@ async fn set_password(
     let result = admin::set_password(&store, username, password).await;
     store.close().await;
     result
+}
+
+/// Turns the admin's TOTP off; false when it was off already.
+#[tokio::main(flavor = "current_thread")]
+async fn disable_totp(settings: &Settings) -> Result<bool, Box<dyn Error>> {
+    let database = settings.database();
+    if let Database::Sqlite(path) = &database
+        && !path.exists()
+    {
+        return Err(format!("no database at {}", path.display()).into());
+    }
+    let store = Store::connect(&database).await?;
+    let result = store.disable_totp().await;
+    store.close().await;
+    Ok(result?)
 }
