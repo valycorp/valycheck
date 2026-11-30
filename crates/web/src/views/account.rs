@@ -66,6 +66,13 @@ pub fn page_for(flash: Option<&Flash>, username: &str, totp: &TotpView<'_>) -> M
                         input #code type="text" name="code" autocomplete="one-time-code" required;
                         button type="submit" { "Turn off" }
                     }
+                    p { "New recovery codes replace every unused one." }
+                    form method="post" action="/account/totp/recovery" {
+                        label for="recovery-code" { "Code or recovery code" }
+                        input #recovery-code type="text" name="code" autocomplete="one-time-code"
+                            required;
+                        button type="submit" { "Regenerate recovery codes" }
+                    }
                 }
             }
         }
@@ -137,6 +144,7 @@ mod tests {
         assert!(enrolling.contains("<svg") && enrolling.contains("secret=ABC&amp;issuer"));
         let on = page_for(None, "admin", &TotpView::On { recovery_left: 3 }).into_string();
         assert!(on.contains("3 recovery codes left") && on.contains("/account/totp/disable"));
+        assert!(on.contains("/account/totp/recovery"), "{on}");
         let codes = recovery_codes(&["abcd-efgh".to_owned()]).into_string();
         assert!(codes.contains("<code class=\"recovery\">abcd-efgh</code>"), "{codes}");
     }

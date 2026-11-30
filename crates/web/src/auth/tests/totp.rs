@@ -193,3 +193,35 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     // Off again: the password alone logs in.
     assert_eq!(location(&app.login(PASSWORD).await), "/");
 }
+
+#[tokio::test]
+async fn regenerating_recovery_codes_replaces_the_old_ones() {
+    let app = App::with_totp().await;
+    let pending = app.password_step().await;
+    let response = app.submit_code(&pending, &code(&key(), now())).await;
+    assert_eq!(location(&response), "/");
+    let cookie = session_cookie(response.headers());
+    let page = body(app.get("/account", Some(&cookie)).await).await;
+    assert!(page.contains("Regenerate recovery codes"), "{page}");
+
+    let wrong = format!("code={}", wrong_code(&key()));
+    let response = app.post("/account/totp/recovery", &wrong, Some(&cookie)).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(app.store.recovery_codes_left().await.unwrap(), 1, "nothing replaced");
+
+    let response =
+        app.post("/account/totp/recovery", &format!("code={RECOVERY}"), Some(&cookie)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let codes = recovery_codes(&body(response).await);
+    assert_eq!(codes.len(), RECOVERY_CODES);
+    assert_eq!(app.store.recovery_codes_left().await.unwrap(), 10);
+    assert_eq!(app.store.totp().await.unwrap().unwrap().secret, KEY, "still on, same key");
+
+    // The old code no longer logs in; a new one does.
+    let pending = app.password_step().await;
+    let response = app.submit_code(&pending, RECOVERY).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = app.submit_code(&pending, codes.first().unwrap()).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+}
