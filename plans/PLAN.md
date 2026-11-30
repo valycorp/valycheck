@@ -456,6 +456,14 @@ own random token.
   but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
   server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
   plain-text fixture.
+- 2026-11-30: the WebSocket check takes optional `headers` (`websocket = { url, headers = { Authorization = "Bearer ..." } }`),
+  the HTTP check's shape (a name to value table; one `Name: value` per line in the form) and parsing: the checks
+  crate's `header_map` builds both, so an invalid name or value is a down reason at run time that names the header
+  but never quotes its value. They are added to tungstenite's upgrade request and replace what it already has, so
+  `Host` and `Sec-WebSocket-Protocol` may be set; the headers the handshake owns (`Connection`, `Upgrade`,
+  `Sec-WebSocket-Key`, `Sec-WebSocket-Version`) are refused by `check_rules`, compared without case. The
+  check's `Debug` shows header names with `***` for every value; the form and the stored JSON hold the values, as
+  they hold URL passwords. No new crate.
 
 ## Handoff: next session
 

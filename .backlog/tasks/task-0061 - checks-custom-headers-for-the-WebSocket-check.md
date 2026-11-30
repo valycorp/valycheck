@@ -1,9 +1,10 @@
 ---
 id: TASK-0061
 title: 'checks: custom headers for the WebSocket check'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-30 21:02'
+updated_date: '2026-11-30 21:09'
 labels:
   - checks
 dependencies: []
@@ -22,5 +23,12 @@ Optional `headers` on the WebSocket check sent with the upgrade request (as the 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Fixture test that the server sees the headers; form round trip
+- [x] #1 Fixture test that the server sees the headers; form round trip
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Headers on WebSocketCheck (core), sent with the upgrade request through the HTTP check's header_map (checks), handshake-owned headers refused by check_rules, values redacted in Debug, Headers textarea in the WebSocket form. Tests: axum fixture that upgrades only with the Authorization header and echoes the X-Probe and Host it saw; invalid name and value are down without quoting the value; Debug redaction and TOML round trip in core; form round trip and parse errors in web.
+<!-- SECTION:NOTES:END -->
