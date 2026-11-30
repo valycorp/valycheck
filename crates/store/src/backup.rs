@@ -6,7 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Error, Result, Store};
+use crate::{Error, Pool, Result, Store};
+
+/// Why [`Store::backup`] refuses a Postgres store.
+const NOT_POSTGRES: &str = "backups with VACUUM INTO are for the SQLite store only; \
+                            back up a Postgres store with pg_dump";
 
 impl Store {
     /// Writes a consistent copy of the database to `dest`, which must not
@@ -22,8 +26,12 @@ impl Store {
     ///
     /// [`Error::Backup`] when `dest` exists, is not valid UTF-8 (SQLite
     /// takes the name as text), or cannot be written or renamed;
-    /// [`Error::Db`] when SQLite fails the copy.
+    /// [`Error::Db`] when SQLite fails the copy; [`Error::Unsupported`] on
+    /// Postgres, which is backed up with its own tools (`pg_dump`).
     pub async fn backup(&self, dest: &Path) -> Result<()> {
+        let Pool::Sqlite(pool) = &self.pool else {
+            return Err(Error::Unsupported(NOT_POSTGRES));
+        };
         let fail = |source: io::Error| Error::Backup { path: dest.to_owned(), source };
         if dest.try_exists().map_err(fail)? {
             return Err(fail(io::Error::new(io::ErrorKind::AlreadyExists, "file exists")));
@@ -37,7 +45,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(fail(e)),
         }
-        if let Err(e) = sqlx::query("VACUUM INTO ?").bind(name).execute(&self.pool).await {
+        if let Err(e) = sqlx::query("VACUUM INTO ?").bind(name).execute(pool).await {
             let _ = std::fs::remove_file(&partial);
             return Err(e.into());
         }
@@ -91,7 +99,7 @@ mod tests {
     }
 
     async fn count(store: &Store, sql: &'static str) -> i64 {
-        sqlx::query_scalar(sql).fetch_one(&store.pool).await.unwrap()
+        with_pool!(store, pool => sqlx::query_scalar(sql).fetch_one(pool).await.unwrap())
     }
 
     /// Polls `cond` until it holds, failing after ten seconds.
@@ -140,8 +148,9 @@ mod tests {
         for (dest, written_before) in copies {
             assert!(!partial_path(&dest).exists());
             let copy = Store::open(&dest).await.unwrap();
+            let Pool::Sqlite(pool) = &copy.pool else { panic!("not SQLite") };
             let check: String =
-                sqlx::query_scalar("PRAGMA integrity_check").fetch_one(&copy.pool).await.unwrap();
+                sqlx::query_scalar("PRAGMA integrity_check").fetch_one(pool).await.unwrap();
             assert_eq!(check, "ok");
             assert_eq!(count(&copy, "SELECT count(*) FROM monitors").await, 1);
             assert!(count(&copy, "SELECT count(*) FROM beats").await >= i64::from(written_before));

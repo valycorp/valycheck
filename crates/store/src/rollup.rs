@@ -10,17 +10,22 @@
 //!
 //! Times are microseconds since the Unix epoch, like every time column, and
 //! buckets are aligned to UTC minutes, hours and days.
+//!
+//! The steps run on one connection, inside the transaction of a chunk, and
+//! sqlx has no connection type both drivers share, so `rollup_steps!`
+//! compiles them once per backend, into the `sqlite` and `postgres`
+//! modules. The backends differ only in how a run keeps concurrent runs
+//! out: each module's `begin_exclusive`.
 
 use std::{collections::BTreeMap, time::Duration};
 
 use jiff::Timestamp;
-use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use valycheck_core::{LatencyHistogram, MonitorId, Rollup};
 
 use crate::{
-    Error, Result, Store,
+    Error, Pool, Result, Store,
     beats::decode,
-    codec::{duration_from_db, time_from_db, time_to_db},
+    codec::{Columns, duration_from_db, time_from_db, time_to_db},
 };
 
 const MINUTE_US: i64 = 60_000_000;
@@ -166,12 +171,12 @@ fn micros(duration: Duration) -> i64 {
     i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
 }
 
-fn count(row: &SqliteRow, column: &'static str) -> Result<u32> {
-    u32::try_from(row.try_get::<i64, _>(column)?).map_err(|e| Error::corrupt(column, e))
+fn count(row: &impl Columns, column: &'static str) -> Result<u32> {
+    u32::try_from(row.col::<i64>(column)?).map_err(|e| Error::corrupt(column, e))
 }
 
-fn decode_rollup(row: &SqliteRow) -> Result<(String, i64, Rollup)> {
-    let counts: Vec<u32> = serde_json::from_str(&row.try_get::<String, _>("latency")?)
+fn decode_rollup(row: &impl Columns) -> Result<(String, i64, Rollup)> {
+    let counts: Vec<u32> = serde_json::from_str(&row.col::<String>("latency")?)
         .map_err(|e| Error::corrupt("latency", e))?;
     let counts = counts.try_into().map_err(|counts: Vec<u32>| {
         Error::corrupt("latency", format!("{} histogram buckets", counts.len()))
@@ -180,134 +185,264 @@ fn decode_rollup(row: &SqliteRow) -> Result<(String, i64, Rollup)> {
         up: count(row, "up")?,
         down: count(row, "down")?,
         excluded: count(row, "excluded")?,
-        latency_total: duration_from_db("latency_total_us", row.try_get("latency_total_us")?)?,
+        latency_total: duration_from_db("latency_total_us", row.col("latency_total_us")?)?,
         latency: LatencyHistogram::from_counts(counts),
     };
-    Ok((row.try_get("monitor_id")?, row.try_get("bucket")?, rollup))
-}
-
-async fn watermark(conn: &mut SqliteConnection, level: Level) -> Result<Option<i64>> {
-    let through = sqlx::query_scalar("SELECT through FROM rollup_watermarks WHERE level = ?")
-        .bind(level.name())
-        .fetch_optional(conn)
-        .await?;
-    Ok(through)
-}
-
-async fn set_watermark(conn: &mut SqliteConnection, level: Level, through: i64) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO rollup_watermarks (level, through) VALUES (?, ?) \
-         ON CONFLICT (level) DO UPDATE SET through = excluded.through",
-    )
-    .bind(level.name())
-    .bind(through)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// The earliest time at or after `from` in the level's source.
-async fn earliest_source(
-    conn: &mut SqliteConnection,
-    level: Level,
-    from: i64,
-) -> Result<Option<i64>> {
-    let sql = match level.source() {
-        None => "SELECT MIN(at) FROM beats WHERE at >= ?",
-        Some(source) => per_level!(source, "SELECT MIN(bucket) FROM ", " WHERE bucket >= ?"),
-    };
-    Ok(sqlx::query_scalar(sql).bind(from).fetch_one(conn).await?)
-}
-
-/// The next span of the level to fill, `[start, end)`, skipping time with
-/// nothing to roll up; `None` when the level is filled up to `through`.
-async fn next_window(
-    conn: &mut SqliteConnection,
-    level: Level,
-    through: i64,
-) -> Result<Option<(i64, i64)>> {
-    let from = watermark(conn, level).await?;
-    if from.is_some_and(|from| from >= through) {
-        return Ok(None);
-    }
-    let next = earliest_source(conn, level, from.unwrap_or(i64::MIN)).await?;
-    let start = next.map_or(through, |at| floor(at, level.width_us()).min(through));
-    let end = start.saturating_add(CHUNK_BUCKETS.saturating_mul(level.width_us())).min(through);
-    Ok(Some((start, end)))
+    Ok((row.col("monitor_id")?, row.col("bucket")?, rollup))
 }
 
 type Buckets = BTreeMap<(String, i64), Rollup>;
 
-async fn rollups_of_beats(
-    conn: &mut SqliteConnection,
-    width: i64,
-    start: i64,
-    end: i64,
-) -> Result<Buckets> {
-    let rows = sqlx::query(
-        "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
-         FROM beats WHERE at >= ? AND at < ?",
-    )
-    .bind(start)
-    .bind(end)
-    .fetch_all(conn)
-    .await?;
-    let mut buckets = Buckets::new();
-    for row in &rows {
-        let beat = decode(row)?;
-        let key = (beat.monitor.as_str().to_owned(), floor(time_to_db(beat.at), width));
-        buckets.entry(key).or_default().record(&beat);
-    }
-    Ok(buckets)
+/// The rollup and retention steps on one backend: `$conn` is its
+/// connection type and `$pool` its pool; the module invoking it defines
+/// `begin_exclusive`, which starts a transaction no concurrent run of these
+/// jobs can share.
+macro_rules! rollup_steps {
+    ($conn:ty, $pool:ty) => {
+        async fn watermark(conn: &mut $conn, level: Level) -> Result<Option<i64>> {
+            let through =
+                sqlx::query_scalar("SELECT through FROM rollup_watermarks WHERE level = $1")
+                    .bind(level.name())
+                    .fetch_optional(conn)
+                    .await?;
+            Ok(through)
+        }
+
+        async fn set_watermark(conn: &mut $conn, level: Level, through: i64) -> Result<()> {
+            sqlx::query(
+                "INSERT INTO rollup_watermarks (level, through) VALUES ($1, $2) \
+                 ON CONFLICT (level) DO UPDATE SET through = excluded.through",
+            )
+            .bind(level.name())
+            .bind(through)
+            .execute(conn)
+            .await?;
+            Ok(())
+        }
+
+        /// The earliest time at or after `from` in the level's source.
+        async fn earliest_source(conn: &mut $conn, level: Level, from: i64) -> Result<Option<i64>> {
+            let sql = match level.source() {
+                None => "SELECT MIN(at) FROM beats WHERE at >= $1",
+                Some(source) => {
+                    per_level!(source, "SELECT MIN(bucket) FROM ", " WHERE bucket >= $1")
+                }
+            };
+            Ok(sqlx::query_scalar(sql).bind(from).fetch_one(conn).await?)
+        }
+
+        /// The next span of the level to fill, `[start, end)`, skipping time with
+        /// nothing to roll up; `None` when the level is filled up to `through`.
+        async fn next_window(
+            conn: &mut $conn,
+            level: Level,
+            through: i64,
+        ) -> Result<Option<(i64, i64)>> {
+            let from = watermark(conn, level).await?;
+            if from.is_some_and(|from| from >= through) {
+                return Ok(None);
+            }
+            let next = earliest_source(conn, level, from.unwrap_or(i64::MIN)).await?;
+            let start = next.map_or(through, |at| floor(at, level.width_us()).min(through));
+            let end =
+                start.saturating_add(CHUNK_BUCKETS.saturating_mul(level.width_us())).min(through);
+            Ok(Some((start, end)))
+        }
+
+        async fn rollups_of_beats(
+            conn: &mut $conn,
+            width: i64,
+            start: i64,
+            end: i64,
+        ) -> Result<Buckets> {
+            let rows = sqlx::query(
+                "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
+                 FROM beats WHERE at >= $1 AND at < $2",
+            )
+            .bind(start)
+            .bind(end)
+            .fetch_all(conn)
+            .await?;
+            let mut buckets = Buckets::new();
+            for row in &rows {
+                let beat = decode(row)?;
+                let key = (beat.monitor.as_str().to_owned(), floor(time_to_db(beat.at), width));
+                buckets.entry(key).or_default().record(&beat);
+            }
+            Ok(buckets)
+        }
+
+        pub(super) async fn rollups_of_rollups(
+            conn: &mut $conn,
+            source: Level,
+            width: i64,
+            (start, end): (i64, i64),
+        ) -> Result<Buckets> {
+            let rows = sqlx::query(per_level!(
+                source,
+                "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
+                " WHERE bucket >= $1 AND bucket < $2"
+            ))
+            .bind(start)
+            .bind(end)
+            .fetch_all(conn)
+            .await?;
+            let mut buckets = Buckets::new();
+            for row in &rows {
+                let (monitor, bucket, rollup) = decode_rollup(row)?;
+                buckets.entry((monitor, floor(bucket, width))).or_default().merge(&rollup);
+            }
+            Ok(buckets)
+        }
+
+        async fn write_bucket(
+            conn: &mut $conn,
+            level: Level,
+            (monitor, bucket): &(String, i64),
+            rollup: &Rollup,
+        ) -> Result<()> {
+            let latency = serde_json::to_string(rollup.latency.counts().as_slice())
+                .map_err(|e| Error::encode("latency histogram", e))?;
+            sqlx::query(per_level!(
+                level,
+                "INSERT INTO ",
+                " (monitor_id, bucket, up, down, excluded, latency_total_us, latency) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 ON CONFLICT (monitor_id, bucket) DO UPDATE SET up = excluded.up, \
+                 down = excluded.down, excluded = excluded.excluded, \
+                 latency_total_us = excluded.latency_total_us, latency = excluded.latency"
+            ))
+            .bind(monitor)
+            .bind(bucket)
+            .bind(i64::from(rollup.up))
+            .bind(i64::from(rollup.down))
+            .bind(i64::from(rollup.excluded))
+            .bind(micros(rollup.latency_total))
+            .bind(latency)
+            .execute(conn)
+            .await?;
+            Ok(())
+        }
+
+        /// Fills `level` up to `through`, or up to its source level's
+        /// watermark when `None`, one transaction per chunk, and returns how
+        /// many buckets it wrote.
+        pub(super) async fn roll_level(
+            pool: &$pool,
+            level: Level,
+            through: Option<i64>,
+        ) -> Result<u64> {
+            let through = match (through, level.source()) {
+                (Some(through), _) => through,
+                (None, Some(source)) => {
+                    let mut conn = pool.acquire().await?;
+                    match watermark(&mut conn, source).await? {
+                        Some(through) => through,
+                        None => return Ok(0),
+                    }
+                }
+                (None, None) => return Ok(0),
+            };
+            let width = level.width_us();
+            let through = floor(through, width);
+            let mut written = 0u64;
+            loop {
+                let mut tx = begin_exclusive(pool).await?;
+                let Some((start, end)) = next_window(&mut tx, level, through).await? else {
+                    break;
+                };
+                let buckets = match level.source() {
+                    None => rollups_of_beats(&mut tx, width, start, end).await?,
+                    Some(source) => {
+                        rollups_of_rollups(&mut tx, source, width, (start, end)).await?
+                    }
+                };
+                for (key, rollup) in &buckets {
+                    write_bucket(&mut tx, level, key, rollup).await?;
+                }
+                set_watermark(&mut tx, level, end).await?;
+                tx.commit().await?;
+                written = written.saturating_add(u64::try_from(buckets.len()).unwrap_or(u64::MAX));
+                if end >= through {
+                    break;
+                }
+            }
+            Ok(written)
+        }
+
+        /// Deletes what [`crate::Store::prune`] says, in one transaction.
+        pub(super) async fn prune(
+            pool: &$pool,
+            now: i64,
+            retention: Duration,
+        ) -> Result<PruneReport> {
+            let mut tx = begin_exclusive(pool).await?;
+            let cutoff = |keep: i64, rolled: Option<i64>| {
+                now.saturating_sub(keep).min(rolled.unwrap_or(i64::MIN))
+            };
+            let beats = cutoff(micros(retention), watermark(&mut tx, Level::Minutely).await?);
+            let minutely = cutoff(KEEP_MINUTELY_US, watermark(&mut tx, Level::Hourly).await?);
+            let hourly = cutoff(KEEP_HOURLY_US, watermark(&mut tx, Level::Daily).await?);
+            let report = PruneReport {
+                beats: sqlx::query("DELETE FROM beats WHERE at < $1")
+                    .bind(beats)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected(),
+                minutely: sqlx::query("DELETE FROM rollup_minutely WHERE bucket < $1")
+                    .bind(minutely)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected(),
+                hourly: sqlx::query("DELETE FROM rollup_hourly WHERE bucket < $1")
+                    .bind(hourly)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected(),
+            };
+            tx.commit().await?;
+            Ok(report)
+        }
+    };
 }
 
-async fn rollups_of_rollups(
-    conn: &mut SqliteConnection,
-    source: Level,
-    width: i64,
-    (start, end): (i64, i64),
-) -> Result<Buckets> {
-    let rows = sqlx::query(per_level!(
-        source,
-        "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
-        " WHERE bucket >= ? AND bucket < ?"
-    ))
-    .bind(start)
-    .bind(end)
-    .fetch_all(conn)
-    .await?;
-    let mut buckets = Buckets::new();
-    for row in &rows {
-        let (monitor, bucket, rollup) = decode_rollup(row)?;
-        buckets.entry((monitor, floor(bucket, width))).or_default().merge(&rollup);
+mod sqlite {
+    use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+
+    use super::{
+        Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level,
+        PruneReport, Result, Rollup, decode, decode_rollup, floor, micros, time_to_db,
+    };
+
+    /// `BEGIN IMMEDIATE`, so a concurrent run waits here instead of failing
+    /// to upgrade its read to a write.
+    async fn begin_exclusive(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>> {
+        Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
     }
-    Ok(buckets)
+
+    rollup_steps!(SqliteConnection, SqlitePool);
 }
 
-async fn write_bucket(
-    conn: &mut SqliteConnection,
-    level: Level,
-    (monitor, bucket): &(String, i64),
-    rollup: &Rollup,
-) -> Result<()> {
-    let latency = serde_json::to_string(rollup.latency.counts().as_slice())
-        .map_err(|e| Error::encode("latency histogram", e))?;
-    sqlx::query(per_level!(
-        level,
-        "INSERT OR REPLACE INTO ",
-        " (monitor_id, bucket, up, down, excluded, latency_total_us, latency) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ))
-    .bind(monitor)
-    .bind(bucket)
-    .bind(i64::from(rollup.up))
-    .bind(i64::from(rollup.down))
-    .bind(i64::from(rollup.excluded))
-    .bind(micros(rollup.latency_total))
-    .bind(latency)
-    .execute(conn)
-    .await?;
-    Ok(())
+mod postgres {
+    use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+
+    use super::{
+        Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level,
+        PruneReport, Result, Rollup, decode, decode_rollup, floor, micros, time_to_db,
+    };
+
+    /// The key of the advisory lock that runs of the rollup and retention
+    /// jobs take, so they run one at a time, as on SQLite.
+    const LOCK: i64 = 0x7661_6c79_726f_6c6c; // "valyroll"
+
+    /// A transaction holding the jobs' advisory lock until it ends.
+    async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx).await?;
+        Ok(tx)
+    }
+
+    rollup_steps!(PgConnection, PgPool);
 }
 
 impl Store {
@@ -330,46 +465,11 @@ impl Store {
         })
     }
 
-    /// Fills `level` up to `through`, or up to its source level's
-    /// watermark when `None`, one transaction per chunk, and returns how
-    /// many buckets it wrote.
     async fn roll_level(&self, level: Level, through: Option<i64>) -> Result<u64> {
-        let through = match (through, level.source()) {
-            (Some(through), _) => through,
-            (None, Some(source)) => {
-                let mut conn = self.pool.acquire().await?;
-                match watermark(&mut conn, source).await? {
-                    Some(through) => through,
-                    None => return Ok(0),
-                }
-            }
-            (None, None) => return Ok(0),
-        };
-        let width = level.width_us();
-        let through = floor(through, width);
-        let mut written = 0u64;
-        loop {
-            // Immediate, so a concurrent run waits here instead of failing
-            // to upgrade its read to a write.
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-            let Some((start, end)) = next_window(&mut tx, level, through).await? else {
-                break;
-            };
-            let buckets = match level.source() {
-                None => rollups_of_beats(&mut tx, width, start, end).await?,
-                Some(source) => rollups_of_rollups(&mut tx, source, width, (start, end)).await?,
-            };
-            for (key, rollup) in &buckets {
-                write_bucket(&mut tx, level, key, rollup).await?;
-            }
-            set_watermark(&mut tx, level, end).await?;
-            tx.commit().await?;
-            written = written.saturating_add(u64::try_from(buckets.len()).unwrap_or(u64::MAX));
-            if end >= through {
-                break;
-            }
+        match &self.pool {
+            Pool::Sqlite(pool) => sqlite::roll_level(pool, level, through).await,
+            Pool::Postgres(pool) => postgres::roll_level(pool, level, through).await,
         }
-        Ok(written)
     }
 
     /// Deletes raw beats older than `retention`, minutely buckets older
@@ -381,32 +481,10 @@ impl Store {
     /// When a query fails.
     pub async fn prune(&self, now: Timestamp, retention: Duration) -> Result<PruneReport> {
         let now = time_to_db(now);
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let cutoff = |keep: i64, rolled: Option<i64>| {
-            now.saturating_sub(keep).min(rolled.unwrap_or(i64::MIN))
-        };
-        let beats = cutoff(micros(retention), watermark(&mut tx, Level::Minutely).await?);
-        let minutely = cutoff(KEEP_MINUTELY_US, watermark(&mut tx, Level::Hourly).await?);
-        let hourly = cutoff(KEEP_HOURLY_US, watermark(&mut tx, Level::Daily).await?);
-        let report = PruneReport {
-            beats: sqlx::query("DELETE FROM beats WHERE at < ?")
-                .bind(beats)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
-            minutely: sqlx::query("DELETE FROM rollup_minutely WHERE bucket < ?")
-                .bind(minutely)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
-            hourly: sqlx::query("DELETE FROM rollup_hourly WHERE bucket < ?")
-                .bind(hourly)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
-        };
-        tx.commit().await?;
-        Ok(report)
+        match &self.pool {
+            Pool::Sqlite(pool) => sqlite::prune(pool, now, retention).await,
+            Pool::Postgres(pool) => postgres::prune(pool, now, retention).await,
+        }
     }
 
     /// The monitor's buckets for a chart of `range` ending at `now`,
@@ -425,30 +503,33 @@ impl Store {
     ) -> Result<Vec<Bucket>> {
         let level = range.level();
         let from = floor(time_to_db(now).saturating_sub(range.span_us()), level.width_us());
-        let rows = sqlx::query(per_level!(
+        let sql = per_level!(
             level,
             "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
-            " WHERE monitor_id = ? AND bucket >= ? ORDER BY bucket"
-        ))
-        .bind(id.as_str())
-        .bind(from)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                let (_, start, rollup) = decode_rollup(row)?;
-                Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
-            })
-            .collect()
+            " WHERE monitor_id = $1 AND bucket >= $2 ORDER BY bucket"
+        );
+        with_pool!(self, pool => {
+            sqlx::query(sql)
+                .bind(id.as_str())
+                .bind(from)
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(|row| {
+                    let (_, start, rollup) = decode_rollup(row)?;
+                    Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+                })
+                .collect()
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use valycheck_core::{Beat, Health, Outcome, Verdict};
 
     use super::*;
-    use crate::{codec::health_to_db, monitors::tests::tcp, test_support::fresh};
+    use crate::{codec::health_to_db, monitors::tests::tcp, test_support::TestDb};
 
     /// 2026-01-01T00:00:00Z.
     const T0: i64 = 1_767_225_600_000_000;
@@ -512,33 +593,34 @@ mod tests {
         }
     }
 
-    async fn seeded(beats: &[Beat]) -> (Store, tempfile::TempDir) {
-        let (store, dir) = fresh().await;
+    async fn seeded(db: &TestDb, beats: &[Beat]) -> Store {
+        let store = db.fresh().await;
         store.insert_monitor(&tcp("a")).await.unwrap();
         store.insert_monitor(&tcp("b")).await.unwrap();
-        let mut tx = store.pool.begin().await.unwrap();
-        for beat in beats {
-            let (health, attempt) = health_to_db(beat.health);
-            let message = match &beat.outcome.verdict {
-                Verdict::Up => None,
-                Verdict::Down { reason } => Some(reason.as_str()),
-            };
-            sqlx::query(
-                "INSERT INTO beats (monitor_id, at, message, latency_us, health, attempt) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )
-            .bind(beat.monitor.as_str())
-            .bind(time_to_db(beat.at))
-            .bind(message)
-            .bind(beat.outcome.latency.map(micros))
-            .bind(health)
-            .bind(attempt)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        }
-        tx.commit().await.unwrap();
-        (store, dir)
+        let sql = "INSERT INTO beats (monitor_id, at, message, latency_us, health, attempt) \
+                   VALUES ($1, $2, $3, $4, $5, $6)";
+        with_pool!(store, pool => {
+            let mut tx = pool.begin().await.unwrap();
+            for beat in beats {
+                let (health, attempt) = health_to_db(beat.health);
+                let message = match &beat.outcome.verdict {
+                    Verdict::Up => None,
+                    Verdict::Down { reason } => Some(reason.as_str()),
+                };
+                sqlx::query(sql)
+                    .bind(beat.monitor.as_str())
+                    .bind(time_to_db(beat.at))
+                    .bind(message)
+                    .bind(beat.outcome.latency.map(micros))
+                    .bind(health)
+                    .bind(attempt)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+        });
+        store
     }
 
     /// What a level should hold: the beats in `[from, through)` rolled up
@@ -556,8 +638,17 @@ mod tests {
     }
 
     async fn stored(store: &Store, level: Level) -> Buckets {
-        let mut conn = store.pool.acquire().await.unwrap();
-        rollups_of_rollups(&mut conn, level, level.width_us(), (i64::MIN, i64::MAX)).await.unwrap()
+        let (width, all) = (level.width_us(), (i64::MIN, i64::MAX));
+        match &store.pool {
+            Pool::Sqlite(pool) => {
+                let mut conn = pool.acquire().await.unwrap();
+                super::sqlite::rollups_of_rollups(&mut conn, level, width, all).await.unwrap()
+            }
+            Pool::Postgres(pool) => {
+                let mut conn = pool.acquire().await.unwrap();
+                super::postgres::rollups_of_rollups(&mut conn, level, width, all).await.unwrap()
+            }
+        }
     }
 
     async fn all_levels(store: &Store) -> [Buckets; 3] {
@@ -577,126 +668,124 @@ mod tests {
     }
 
     async fn raw_beats(store: &Store) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM beats").fetch_one(&store.pool).await.unwrap()
+        with_pool!(store, pool => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM beats").fetch_one(pool).await.unwrap()
+        })
     }
 
-    #[tokio::test]
-    async fn synthetic_months_roll_up_and_prune() {
-        let now = T0 + 75 * DAY_US;
-        let beats = synthetic(now, 300);
-        let (store, _dir) = seeded(&beats).await;
-        let minutes = floor(now - SETTLE_US, MINUTE_US);
-        let hours = floor(minutes, HOUR_US);
-        let whole_days = floor(hours, DAY_US);
+    store_tests! {
+        async fn synthetic_months_roll_up_and_prune(db) {
+            let now = T0 + 75 * DAY_US;
+            let beats = synthetic(now, 300);
+            let store = seeded(db, &beats).await;
+            let minutes = floor(now - SETTLE_US, MINUTE_US);
+            let hours = floor(minutes, HOUR_US);
+            let whole_days = floor(hours, DAY_US);
 
-        let report = store.roll_up(at(now)).await.unwrap();
-        let want = [
-            expected(&beats, MINUTE_US, i64::MIN, minutes),
-            expected(&beats, HOUR_US, i64::MIN, hours),
-            expected(&beats, DAY_US, i64::MIN, whole_days),
-        ];
-        assert_eq!(all_levels(&store).await, want);
-        let lens = want.each_ref().map(|level| u64::try_from(level.len()).unwrap());
-        assert_eq!(report, RollupReport { minutely: lens[0], hourly: lens[1], daily: lens[2] });
-        // The maintenance day counts no uptime; the gap has no buckets.
-        let day = |d: i64| want[2].get(&("a".to_owned(), T0 + d * DAY_US));
-        assert_eq!(day(10).unwrap().uptime_percent(), None);
-        assert!(day(41).is_none() && day(39).is_some() && day(43).is_some());
+            let report = store.roll_up(at(now)).await.unwrap();
+            let want = [
+                expected(&beats, MINUTE_US, i64::MIN, minutes),
+                expected(&beats, HOUR_US, i64::MIN, hours),
+                expected(&beats, DAY_US, i64::MIN, whole_days),
+            ];
+            assert_eq!(all_levels(&store).await, want);
+            let lens = want.each_ref().map(|level| u64::try_from(level.len()).unwrap());
+            assert_eq!(report, RollupReport { minutely: lens[0], hourly: lens[1], daily: lens[2] });
+            // The maintenance day counts no uptime; the gap has no buckets.
+            let day = |d: i64| want[2].get(&("a".to_owned(), T0.saturating_add(d.saturating_mul(DAY_US))));
+            assert_eq!(day(10).unwrap().uptime_percent(), None);
+            assert!(day(41).is_none() && day(39).is_some() && day(43).is_some());
 
-        let year = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(now)).await.unwrap();
-        assert_eq!(year, of_monitor(&want[2], "a"));
-        let since = floor(now - DAY_US, MINUTE_US);
-        let day_chart = store.rollups(&MonitorId::new("b"), ChartRange::Day, at(now)).await;
-        assert_eq!(
-            day_chart.unwrap(),
-            of_monitor(&expected(&beats, MINUTE_US, since, minutes), "b")
-        );
+            let year = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(now)).await.unwrap();
+            assert_eq!(year, of_monitor(&want[2], "a"));
+            let since = floor(now - DAY_US, MINUTE_US);
+            let day_chart = store.rollups(&MonitorId::new("b"), ChartRange::Day, at(now)).await;
+            assert_eq!(
+                day_chart.unwrap(),
+                of_monitor(&expected(&beats, MINUTE_US, since, minutes), "b")
+            );
 
-        let retention = Duration::from_hours(720);
-        let report = store.prune(at(now), retention).await.unwrap();
-        let old = beats.iter().filter(|b| time_to_db(b.at) < now - 30 * DAY_US).count();
-        assert_eq!(report.beats, u64::try_from(old).unwrap());
-        assert_eq!(raw_beats(&store).await, i64::try_from(beats.len() - old).unwrap());
-        let kept = [
-            expected(&beats, MINUTE_US, now - KEEP_MINUTELY_US, minutes),
-            expected(&beats, HOUR_US, now - KEEP_HOURLY_US, hours),
-            want[2].clone(),
-        ];
-        assert_eq!(all_levels(&store).await, kept);
-        let month = store.rollups(&MonitorId::new("a"), ChartRange::Month, at(now)).await.unwrap();
-        let since = floor(now - 30 * DAY_US, HOUR_US);
-        assert_eq!(month, of_monitor(&expected(&beats, HOUR_US, since, hours), "a"));
+            let retention = Duration::from_hours(720);
+            let report = store.prune(at(now), retention).await.unwrap();
+            let old = beats.iter().filter(|b| time_to_db(b.at) < now - 30 * DAY_US).count();
+            assert_eq!(report.beats, u64::try_from(old).unwrap());
+            assert_eq!(raw_beats(&store).await, i64::try_from(beats.len().saturating_sub(old)).unwrap());
+            let kept = [
+                expected(&beats, MINUTE_US, now - KEEP_MINUTELY_US, minutes),
+                expected(&beats, HOUR_US, now - KEEP_HOURLY_US, hours),
+                want[2].clone(),
+            ];
+            assert_eq!(all_levels(&store).await, kept);
+            let month = store.rollups(&MonitorId::new("a"), ChartRange::Month, at(now)).await.unwrap();
+            let since = floor(now - 30 * DAY_US, HOUR_US);
+            assert_eq!(month, of_monitor(&expected(&beats, HOUR_US, since, hours), "a"));
 
-        // Running either job again changes nothing.
-        assert_eq!(store.roll_up(at(now)).await.unwrap(), RollupReport::default());
-        assert_eq!(store.prune(at(now), retention).await.unwrap(), PruneReport::default());
-        assert_eq!(all_levels(&store).await, kept);
-    }
-
-    #[tokio::test]
-    async fn interrupted_runs_resume_to_the_same_rollups() {
-        let now = T0 + 60 * DAY_US;
-        let beats = synthetic(now, 900);
-        let (once, _a) = seeded(&beats).await;
-        once.roll_up(at(now)).await.unwrap();
-        let (stepwise, _b) = seeded(&beats).await;
-        for t in [T0, T0 + 20 * DAY_US + 7 * MINUTE_US, T0 + 41 * DAY_US + 1, now - HOUR_US, now] {
-            stepwise.roll_up(at(t)).await.unwrap();
+            // Running either job again changes nothing.
+            assert_eq!(store.roll_up(at(now)).await.unwrap(), RollupReport::default());
+            assert_eq!(store.prune(at(now), retention).await.unwrap(), PruneReport::default());
+            assert_eq!(all_levels(&store).await, kept);
         }
-        assert_eq!(all_levels(&stepwise).await, all_levels(&once).await);
-    }
 
-    #[tokio::test]
-    async fn charts_read_only_rollups() {
-        let now = T0 + 3 * DAY_US;
-        let beats = synthetic(now, 60);
-        let (store, _dir) = seeded(&beats).await;
-        let a = MonitorId::new("a");
-        // Nothing is rolled up yet, so nothing is charted or pruned.
-        assert_eq!(store.rollups(&a, ChartRange::Day, at(now)).await.unwrap(), []);
-        assert_eq!(store.prune(at(now), Duration::ZERO).await.unwrap(), PruneReport::default());
-
-        store.roll_up(at(now)).await.unwrap();
-        let mut charts = Vec::new();
-        for range in [ChartRange::Day, ChartRange::Week, ChartRange::Month, ChartRange::Year] {
-            charts.push(store.rollups(&a, range, at(now)).await.unwrap());
+        async fn interrupted_runs_resume_to_the_same_rollups(db) {
+            let now = T0 + 60 * DAY_US;
+            let beats = synthetic(now, 900);
+            let once = seeded(db, &beats).await;
+            once.roll_up(at(now)).await.unwrap();
+            let stepwise = seeded(db, &beats).await;
+            for t in [T0, T0 + 20 * DAY_US + 7 * MINUTE_US, T0 + 41 * DAY_US + 1, now - HOUR_US, now] {
+                stepwise.roll_up(at(t)).await.unwrap();
+            }
+            assert_eq!(all_levels(&stepwise).await, all_levels(&once).await);
         }
-        assert!(charts.iter().all(|chart| !chart.is_empty()));
-        sqlx::query("DELETE FROM beats").execute(&store.pool).await.unwrap();
-        for (range, chart) in
-            [ChartRange::Day, ChartRange::Week, ChartRange::Month, ChartRange::Year]
-                .into_iter()
-                .zip(&charts)
-        {
-            assert_eq!(&store.rollups(&a, range, at(now)).await.unwrap(), chart);
+
+        async fn charts_read_only_rollups(db) {
+            let now = T0 + 3 * DAY_US;
+            let beats = synthetic(now, 60);
+            let store = seeded(db, &beats).await;
+            let a = MonitorId::new("a");
+            // Nothing is rolled up yet, so nothing is charted or pruned.
+            assert_eq!(store.rollups(&a, ChartRange::Day, at(now)).await.unwrap(), []);
+            assert_eq!(store.prune(at(now), Duration::ZERO).await.unwrap(), PruneReport::default());
+
+            store.roll_up(at(now)).await.unwrap();
+            let mut charts = Vec::new();
+            for range in [ChartRange::Day, ChartRange::Week, ChartRange::Month, ChartRange::Year] {
+                charts.push(store.rollups(&a, range, at(now)).await.unwrap());
+            }
+            assert!(charts.iter().all(|chart| !chart.is_empty()));
+            with_pool!(store, pool => {
+            sqlx::query("DELETE FROM beats").execute(pool).await.unwrap();
+        });
+            for (range, chart) in
+                [ChartRange::Day, ChartRange::Week, ChartRange::Month, ChartRange::Year]
+                    .into_iter()
+                    .zip(&charts)
+            {
+                assert_eq!(&store.rollups(&a, range, at(now)).await.unwrap(), chart);
+            }
+            assert_eq!(ChartRange::Week.bucket_width(), Duration::from_secs(3_600));
         }
-        assert_eq!(ChartRange::Week.bucket_width(), Duration::from_secs(3_600));
-    }
 
-    #[tokio::test]
-    async fn prune_keeps_beats_not_yet_rolled_up() {
-        let beats = synthetic(T0 + 10 * DAY_US, 600);
-        let (store, _dir) = seeded(&beats).await;
-        store.roll_up(at(T0 + 2 * DAY_US)).await.unwrap();
-        store.prune(at(T0 + 10 * DAY_US), Duration::ZERO).await.unwrap();
-        let rolled = floor(T0 + 2 * DAY_US - SETTLE_US, MINUTE_US);
-        let unrolled = beats.iter().filter(|b| time_to_db(b.at) >= rolled).count();
-        assert_eq!(raw_beats(&store).await, i64::try_from(unrolled).unwrap());
-    }
+        async fn prune_keeps_beats_not_yet_rolled_up(db) {
+            let beats = synthetic(T0 + 10 * DAY_US, 600);
+            let store = seeded(db, &beats).await;
+            store.roll_up(at(T0 + 2 * DAY_US)).await.unwrap();
+            store.prune(at(T0 + 10 * DAY_US), Duration::ZERO).await.unwrap();
+            let rolled = floor(T0 + 2 * DAY_US - SETTLE_US, MINUTE_US);
+            let unrolled = beats.iter().filter(|b| time_to_db(b.at) >= rolled).count();
+            assert_eq!(raw_beats(&store).await, i64::try_from(unrolled).unwrap());
+        }
 
-    #[tokio::test]
-    async fn a_bad_histogram_is_corrupt() {
-        let (store, _dir) = fresh().await;
-        store.insert_monitor(&tcp("a")).await.unwrap();
-        sqlx::query(
-            "INSERT INTO rollup_daily (monitor_id, bucket, up, down, excluded, latency_total_us, \
-             latency) VALUES ('a', ?, 1, 0, 0, 5, '[1, 2]')",
-        )
-        .bind(T0)
-        .execute(&store.pool)
-        .await
-        .unwrap();
-        let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
-        assert!(matches!(chart, Err(Error::Corrupt { column: "latency", .. })));
+        async fn a_bad_histogram_is_corrupt(db) {
+            let store = db.fresh().await;
+            store.insert_monitor(&tcp("a")).await.unwrap();
+            let sql = "INSERT INTO rollup_daily (monitor_id, bucket, up, down, excluded, \
+                       latency_total_us, latency) VALUES ('a', $1, 1, 0, 0, 5, '[1, 2]')";
+            with_pool!(store, pool => {
+            sqlx::query(sql).bind(T0).execute(pool).await.unwrap();
+        });
+            let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
+            assert!(matches!(chart, Err(Error::Corrupt { column: "latency", .. })));
+        }
     }
 }

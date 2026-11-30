@@ -44,7 +44,7 @@ use tower_sessions::cookie::SameSite;
 use tower_sessions::cookie::time::Duration as CookieDuration;
 use tower_sessions::session_store::ExpiredDeletion;
 use tower_sessions::{Expiry, Session, SessionManagerLayer};
-use valycheck_store::{Admin, SqliteStore, Store};
+use valycheck_store::{Admin, Sessions, Store};
 
 pub(crate) use self::limiter::Limiter;
 use crate::AppState;
@@ -89,7 +89,7 @@ pub(crate) fn routes() -> Router<AppState> {
 
 /// The session layer: a `SameSite=Strict`, `HttpOnly` cookie over the
 /// store's session table.
-pub(crate) fn session_layer(store: &Store, config: AuthConfig) -> SessionManagerLayer<SqliteStore> {
+pub(crate) fn session_layer(store: &Store, config: AuthConfig) -> SessionManagerLayer<Sessions> {
     SessionManagerLayer::new(store.sessions())
         .with_name(SESSION_COOKIE)
         .with_same_site(SameSite::Strict)

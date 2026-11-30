@@ -1,9 +1,8 @@
 //! The maintenance windows added in the web UI.
 
 use jiff::Timestamp;
-use sqlx::Row as _;
 
-use crate::codec::{time_from_db, time_to_db};
+use crate::codec::{Columns, time_from_db, time_to_db};
 use crate::{Error, Result, Store};
 
 /// A one-off maintenance window as stored: its matchers are kept as the
@@ -20,6 +19,17 @@ pub struct StoredWindow {
     pub ends_at: Timestamp,
 }
 
+fn decode(row: &impl Columns) -> Result<(i64, StoredWindow)> {
+    let matchers: String = row.col("matchers")?;
+    let window = StoredWindow {
+        name: row.col("name")?,
+        matchers: serde_json::from_str(&matchers).map_err(|e| Error::corrupt("matchers", e))?,
+        starts_at: time_from_db("starts_at", row.col("starts_at")?)?,
+        ends_at: time_from_db("ends_at", row.col("ends_at")?)?,
+    };
+    Ok((row.col("id")?, window))
+}
+
 impl Store {
     /// Stores `window` and returns its id.
     ///
@@ -30,16 +40,18 @@ impl Store {
     pub async fn insert_window(&self, window: &StoredWindow) -> Result<i64> {
         let matchers =
             serde_json::to_string(&window.matchers).map_err(|e| Error::encode("matchers", e))?;
-        let done = sqlx::query(
-            "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) VALUES (?, ?, ?, ?)",
-        )
-        .bind(&window.name)
-        .bind(matchers)
-        .bind(time_to_db(window.starts_at))
-        .bind(time_to_db(window.ends_at))
-        .execute(&self.pool)
-        .await?;
-        Ok(done.last_insert_rowid())
+        let sql = "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) \
+                   VALUES ($1, $2, $3, $4) RETURNING id";
+        let id = with_pool!(self, pool => {
+            sqlx::query_scalar(sql)
+                .bind(&window.name)
+                .bind(&matchers)
+                .bind(time_to_db(window.starts_at))
+                .bind(time_to_db(window.ends_at))
+                .fetch_one(pool)
+                .await?
+        });
+        Ok(id)
     }
 
     /// Every stored window with its id, the earliest starting first.
@@ -48,25 +60,11 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn windows(&self) -> Result<Vec<(i64, StoredWindow)>> {
-        let rows = sqlx::query(
-            "SELECT id, name, matchers, starts_at, ends_at FROM maintenance_windows \
-             ORDER BY starts_at, id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| -> Result<(i64, StoredWindow)> {
-                let matchers: String = row.try_get("matchers")?;
-                let window = StoredWindow {
-                    name: row.try_get("name")?,
-                    matchers: serde_json::from_str(&matchers)
-                        .map_err(|e| Error::corrupt("matchers", e))?,
-                    starts_at: time_from_db("starts_at", row.try_get("starts_at")?)?,
-                    ends_at: time_from_db("ends_at", row.try_get("ends_at")?)?,
-                };
-                Ok((row.try_get("id")?, window))
-            })
-            .collect()
+        let sql = "SELECT id, name, matchers, starts_at, ends_at FROM maintenance_windows \
+                   ORDER BY starts_at, id";
+        with_pool!(self, pool => {
+            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+        })
     }
 
     /// Deletes the window `id`; whether there was one.
@@ -75,18 +73,20 @@ impl Store {
     ///
     /// When the delete fails.
     pub async fn delete_window(&self, id: i64) -> Result<bool> {
-        let done = sqlx::query("DELETE FROM maintenance_windows WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        let done = with_pool!(self, pool => {
+            sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
+                .bind(id)
+                .execute(pool)
+                .await?
+                .rows_affected()
+        });
+        Ok(done > 0)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::test_support::fresh;
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -101,24 +101,24 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn windows_are_stored_listed_by_start_and_deleted() {
-        let (store, _dir) = fresh().await;
-        let late = store.insert_window(&window("late", 100, 200)).await.unwrap();
-        let early = store.insert_window(&window("early", 0, 50)).await.unwrap();
-        assert_eq!(
-            store.windows().await.unwrap(),
-            [(early, window("early", 0, 50)), (late, window("late", 100, 200))]
-        );
-        assert!(store.delete_window(early).await.unwrap());
-        assert!(!store.delete_window(early).await.unwrap());
-        assert_eq!(store.windows().await.unwrap(), [(late, window("late", 100, 200))]);
-    }
+    store_tests! {
+        async fn windows_are_stored_listed_by_start_and_deleted(db) {
+            let store = db.fresh().await;
+            let late = store.insert_window(&window("late", 100, 200)).await.unwrap();
+            let early = store.insert_window(&window("early", 0, 50)).await.unwrap();
+            assert_eq!(
+                store.windows().await.unwrap(),
+                [(early, window("early", 0, 50)), (late, window("late", 100, 200))]
+            );
+            assert!(store.delete_window(early).await.unwrap());
+            assert!(!store.delete_window(early).await.unwrap());
+            assert_eq!(store.windows().await.unwrap(), [(late, window("late", 100, 200))]);
+        }
 
-    #[tokio::test]
-    async fn a_window_ending_before_it_starts_or_without_a_name_is_refused() {
-        let (store, _dir) = fresh().await;
-        assert!(store.insert_window(&window("backwards", 100, 100)).await.is_err());
-        assert!(store.insert_window(&window("", 0, 100)).await.is_err());
+        async fn a_window_ending_before_it_starts_or_without_a_name_is_refused(db) {
+            let store = db.fresh().await;
+            assert!(store.insert_window(&window("backwards", 100, 100)).await.is_err());
+            assert!(store.insert_window(&window("", 0, 100)).await.is_err());
+        }
     }
 }
