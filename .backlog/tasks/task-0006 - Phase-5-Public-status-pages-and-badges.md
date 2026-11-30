@@ -1,9 +1,10 @@
 ---
 id: TASK-0006
 title: 'Phase 5: Public status pages and badges'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 16:34'
 labels:
   - phase-5
   - epic
@@ -22,5 +23,12 @@ Umbrella for phase 5: public status pages and SVG badges. (`/metrics` listed in 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 insta snapshot tests of rendered HTML/SVG pass
+- [x] #1 insta snapshot tests of rendered HTML/SVG pass
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Both children done: TASK-0048 status pages, TASK-0049 badges; HTML and SVG insta snapshots pass under ops qa.
+<!-- SECTION:NOTES:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-0049
 title: 'web: SVG badges'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 16:34'
 labels:
   - phase-5
   - web
@@ -26,6 +27,13 @@ dedup_key: 'plan-p5-badges'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 insta SVG snapshots
-- [ ] #2 Non-public monitor → 404
+- [x] #1 insta SVG snapshots
+- [x] #2 Non-public monitor → 404
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Opt-in is Monitor.badges (toml badges = true, UI checkbox Public badges, column monitors.badges via migration 0006). Routes /badge/<id>/status.svg, /badge/<id>/uptime/{24h,7d,30d,1y}.svg, /badge/<id>/response.svg. Snapshots in crates/web/src/views/snapshots/*badge*; private or unknown monitors get an identical 404 (badge::tests). ops verify and ops qa green.
+<!-- SECTION:NOTES:END -->

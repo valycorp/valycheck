@@ -124,6 +124,7 @@ fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
         retries,
         labels: Labels::new(),
         source: Source::File,
+        badges: false,
         check: Check::Tcp(TcpCheck { host: host.to_owned(), port: 80 }),
     }
 }

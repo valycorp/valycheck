@@ -208,6 +208,7 @@ fn expected_http(id: MonitorId, name: &str) -> Monitor {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .into(),
         source: Source::Ui,
+        badges: false,
         check: def.check,
     }
 }

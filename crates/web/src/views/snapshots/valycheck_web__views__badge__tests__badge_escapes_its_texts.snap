@@ -1,0 +1,31 @@
+---
+source: crates/web/src/views/badge.rs
+expression: svg
+---
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="20" role="img" aria-label="&lt;script&gt;&amp;: &quot;down&quot;">
+<title>&lt;script&gt;&amp;: &quot;down&quot;</title>
+<linearGradient id="s" x2="0" y2="100%">
+<stop offset="0" stop-color="#bbb" stop-opacity=".1">
+</stop>
+<stop offset="1" stop-opacity=".1">
+</stop>
+</linearGradient>
+<clipPath id="r">
+<rect width="120" height="20" rx="3" fill="#fff">
+</rect>
+</clipPath>
+<g clip-path="url(#r)">
+<rect width="65" height="20" fill="#555">
+</rect>
+<rect x="65" width="55" height="20" fill="#e05d44">
+</rect>
+<rect width="120" height="20" fill="url(#s)">
+</rect>
+</g>
+<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+<text aria-hidden="true" x="325" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="550">&lt;script&gt;&amp;</text>
+<text x="325" y="140" transform="scale(.1)" textLength="550">&lt;script&gt;&amp;</text>
+<text aria-hidden="true" x="925" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="450">&quot;down&quot;</text>
+<text x="925" y="140" transform="scale(.1)" textLength="450">&quot;down&quot;</text>
+</g>
+</svg>

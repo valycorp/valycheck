@@ -15,8 +15,9 @@
 //!   a browser, or a `401` with `HX-Redirect` for htmx.
 //!
 //! The public paths are `/healthz`, `/assets/*`, `/push/*`, `/metrics`,
-//! `/metrics/*`, `/status/*` (status pages), `/login` and `/setup`. `/setup` exists only while there is
-//! no admin account: it creates one and logs it in.
+//! `/metrics/*`, `/status/*` (status pages), `/badge/*` (badges), `/login` and
+//! `/setup`. `/setup` exists only while there is no admin account: it creates
+//! one and logs it in.
 //!
 //! The metrics endpoints are open to the session guard, which suits the
 //! default `127.0.0.1` bind. For a public bind they take an optional bearer
@@ -126,7 +127,7 @@ pub(crate) async fn require_admin(session: Session, request: Request, next: Next
 
 fn is_public(path: &str) -> bool {
     matches!(path, "/healthz" | "/login" | "/setup" | "/metrics")
-        || ["/assets/", "/push/", "/metrics/", "/status/"]
+        || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
 }

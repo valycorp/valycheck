@@ -382,6 +382,18 @@ own random token.
   status pages' `Overall` (paused and unchecked do not count) and shows how many are up; its labels link to the
   view filtered by them. The view lives only in the URL (no saved views). The roll-up is rendered with the page and
   is not live: rows update over SSE, the group pills on the next load.
+- 2026-11-29: SVG badges landed. The opt-in is a field on the core `Monitor`, `badges: bool` (default false), so a
+  file monitor sets `badges = true` in `valycheck.toml` and a UI monitor ticks "Public badges" in the form; the store
+  keeps it in a `monitors.badges` column (migration 0006). It is not tied to status pages: a monitor can have
+  badges without being on a page, and the reverse. Badges are addressed by monitor id (a file monitor's id is its
+  name; a UI monitor's id is random): `/badge/<id>/status.svg` (current health, labelled with the name; pending reads
+  "degraded"), `/badge/<id>/uptime/{24h,7d,30d,1y}.svg` and `/badge/<id>/response.svg` (average latency over 24h),
+  read from the rollups like the charts, so they lag as the charts do: 24h and response by a few minutes, 7d
+  and 30d by up to the newest hour, 1y by up to the newest day. A monitor without badges, an unknown id
+  and an unknown range all answer the same bare `404`, so badges enumerate nothing. Badges are shields.io's flat
+  style drawn by a maud view; text widths are estimated per character class of 11px Verdana and fitted with
+  `textLength`, so no font metrics are embedded. Responses carry `Cache-Control: max-age=60`,
+  `Content-Security-Policy: default-src 'none'` and `nosniff`.
 
 ## Handoff: next session
 

@@ -57,6 +57,7 @@ fn monitor(name: &str, labels: &[(&str, &str)], check: Check) -> Monitor {
         retries: 0,
         labels: labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
         source: Source::File,
+        badges: false,
         check,
     }
 }
