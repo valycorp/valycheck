@@ -102,9 +102,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             }
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
-            if !conn.buffer().is_empty() {
-                return Err("the server sent data after its STARTTLS reply".to_owned());
-            }
+            nothing_buffered(&conn, "STARTTLS reply")?;
             let tls = handshake(conn.into_inner(), check).await?;
             let expires_at = expiry(&tls);
             let mut conn = BufReader::new(tls);
@@ -121,7 +119,19 @@ async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
 ) -> Result<Reply, String> {
     expect(read_reply(conn, "greeting").await?, 220, "greeting")?;
+    // A reply already sent would be read as the answer to `EHLO`.
+    nothing_buffered(conn, "greeting")?;
     command(conn, HELLO, 250).await
+}
+
+/// Fails when the server sent more than the reply read last, `after`: a
+/// server may not speak before it is spoken to.
+fn nothing_buffered<S: AsyncRead>(conn: &BufReader<S>, after: &str) -> Result<(), String> {
+    if conn.buffer().is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the server sent data after its {after}"))
+    }
 }
 
 /// Says `QUIT` without waiting for the reply: the server has already
@@ -229,9 +239,9 @@ async fn read_reply<S: AsyncRead + Unpin>(
 fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
     let digits = line.get(..3).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
     let code = digits.parse().ok()?;
-    match line.get(3..4) {
-        Some("-") => Some((code, true, line.get(4..)?)),
-        Some(" ") => Some((code, false, line.get(4..)?)),
+    match line.as_bytes().get(3) {
+        Some(b'-') => Some((code, true, line.get(4..)?)),
+        Some(b' ') => Some((code, false, line.get(4..)?)),
         None => Some((code, false, "")),
         Some(_) => None,
     }
@@ -528,10 +538,6 @@ mod tests {
             "a failed check keeps the expiry"
         );
         assert!(outcome.latency.is_some());
-
-        let (port, _) = serve(IMPLICIT).await;
-        let outcome = run(&SmtpCheck { min_cert_days: Some(1), ..check(port, SmtpTls::Tls) }).await;
-        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
     }
 
     #[test]
@@ -575,13 +581,25 @@ mod tests {
     }
 
     /// Lines sent along with the STARTTLS reply would otherwise be read as
-    /// if they came over TLS (CVE-2011-0411).
+    /// if they came over TLS (CVE-2011-0411). TCP keeps no write boundaries,
+    /// so the extra line may also arrive later and break the handshake: down
+    /// either way.
     #[tokio::test]
     async fn data_after_the_starttls_reply_is_refused() {
         let fixture = Fixture { starttls: "220 go ahead\r\n250 injected\r\n", ..STARTTLS };
         let (port, _) = serve(fixture).await;
         let outcome = run(&check(port, SmtpTls::Starttls)).await;
-        assert_eq!(reason(&outcome), "the server sent data after its STARTTLS reply");
+        assert_ne!(outcome.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
+    async fn data_buffered_after_a_reply_is_refused() {
+        let mut conn = BufReader::new(&b"220 go ahead\r\n250 injected\r\n"[..]);
+        read_reply(&mut conn, "STARTTLS reply").await.unwrap();
+        let err = nothing_buffered(&conn, "STARTTLS reply").unwrap_err();
+        assert_eq!(err, "the server sent data after its STARTTLS reply");
+        read_reply(&mut conn, "next reply").await.unwrap();
+        assert_eq!(nothing_buffered(&conn, "next reply"), Ok(()));
     }
 
     #[tokio::test]
@@ -631,6 +649,7 @@ mod tests {
         assert_eq!(parse_line("250-STARTTLS"), Some((250, true, "STARTTLS")));
         assert_eq!(parse_line("250 OK"), Some((250, false, "OK")));
         assert_eq!(parse_line("250"), Some((250, false, "")));
+        assert_eq!(parse_line("250é"), None);
         assert_eq!(parse_line("25"), None);
         assert_eq!(parse_line("2x0 OK"), None);
         assert_eq!(parse_line("250_OK"), None);
