@@ -307,10 +307,13 @@ async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let Err(denied) = tokens::authorize(&state.store, given, Scope::Metrics).await else {
         return None;
     };
-    let guarded = match state.store.any_token_allows(Scope::Metrics).await {
-        Ok(any) => any || state.metrics_token.is_some(),
-        Err(e) => return Some(unavailable(&e)),
-    };
+    // With a metrics token configured the endpoints are guarded whatever the
+    // store holds, so a store failure here cannot turn a 401 into a 500.
+    let guarded = state.metrics_token.is_some()
+        || match state.store.any_token_allows(Scope::Metrics).await {
+            Ok(any) => any,
+            Err(e) => return Some(unavailable(&e)),
+        };
     if !guarded {
         return None;
     }
