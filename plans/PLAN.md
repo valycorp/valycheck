@@ -456,6 +456,15 @@ own random token.
   but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
   server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
   plain-text fixture.
+- 2026-11-30: Redis over TLS landed: a `rediss://` URL connects over TLS (same default port, 6379), with
+  `tls = "verify" | "insecure"` (the HTTP check's `TlsPolicy`, verified when left out, ignored for `redis://`
+  as WebSocket ignores it for `ws://`). The certificate's expiry is recorded once TLS is up, so a check that fails
+  after the handshake (a wrong password, say) still reports it, as the WebSocket check does; there is no
+  `min_cert_days` here, the expiry metric and alert rules cover it. The TLS plumbing the SMTP check had (one
+  config per policy on ring, the platform verifier, the `insecure` verifier that still checks handshake
+  signatures, the expiry of the leaf) moved to `crates/checks/src/tls.rs` and both checks use it; WebSocket keeps
+  its own because it sets ALPN. No new crate. Tests run a TLS RESP fixture with an rcgen certificate (the test
+  acceptor moved to `tls::tests` too); the e2e kinds test adds a TLS fixture. No TLS client certificates.
 
 ## Handoff: next session
 
