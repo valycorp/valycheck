@@ -51,6 +51,8 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 prints the effective settings. The admin account is created on the `/setup` page at
 first start, or with `valycheck admin set-password --username <name>`, which reads the
 password from standard input and also resets a lost one (ending every session).
+The admin can turn on a TOTP second factor on the Account page; an admin locked out
+of the authenticator app turns it off again with `valycheck admin disable-totp`.
 
 ## API tokens
 

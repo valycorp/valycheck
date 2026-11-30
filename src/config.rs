@@ -100,6 +100,9 @@ pub enum AdminCommand {
         #[arg(long)]
         username: Option<String>,
     },
+    /// Turn the admin's TOTP second factor off and delete its recovery
+    /// codes, for an admin locked out of the authenticator app.
+    DisableTotp,
 }
 
 /// A value kept out of logs and debug output, such as a token.

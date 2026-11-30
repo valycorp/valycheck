@@ -1,4 +1,4 @@
-//! The login page and the one-time setup page.
+//! The login page, its second-factor step and the one-time setup page.
 
 use maud::{Markup, html};
 
@@ -17,6 +17,25 @@ pub fn login(flash: Option<&Flash>, username: &str) -> Markup {
                 label for="password" { "Password" }
                 input #password type="password" name="password"
                     autocomplete="current-password" required;
+                button type="submit" { "Log in" }
+            }
+        }
+    };
+    page("Log in", flash, &content)
+}
+
+/// The second login step, when TOTP is on: a code from the app or a
+/// recovery code.
+#[must_use]
+pub fn login_code(flash: Option<&Flash>) -> Markup {
+    let content = html! {
+        section.auth {
+            h1 { "Two-factor authentication" }
+            p { "Enter the six-digit code from your authenticator app, or a recovery code." }
+            form method="post" action="/login/code" {
+                label for="code" { "Code" }
+                input #code type="text" name="code" autocomplete="one-time-code"
+                    required autofocus;
                 button type="submit" { "Log in" }
             }
         }

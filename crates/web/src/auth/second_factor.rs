@@ -1,0 +1,256 @@
+//! The TOTP second factor in the web: the login step after the password, and
+//! the account page that turns it on and off.
+//!
+//! A right password on an account with TOTP on does not log in: it marks the
+//! session as awaiting a code for a few minutes and sends the browser to
+//! `/login/code`, which takes a TOTP code or a recovery code. Failed codes
+//! count against the same per-client limit as failed passwords, and a right
+//! password does not clear that count, so a stolen password does not buy
+//! unlimited code guesses. Enrolment keeps the new key in the session until a
+//! code from it confirms the app has it; only then is it stored, with fresh
+//! recovery codes shown once.
+
+use std::time::{Instant, SystemTime};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use maud::Markup;
+use serde::Deserialize;
+use tower_sessions::Session;
+use valycheck_store::{Store, StoredTotp};
+
+use super::totp::{self, Input, Secret};
+use super::{ClientIp, Failure, internal, sign_in, too_many_failures};
+use crate::AppState;
+use crate::views::account::TotpView;
+use crate::views::{self, Flash, FlashKind};
+
+/// The session key holding when a pending second-factor login expires, in
+/// Unix seconds.
+const PENDING_KEY: &str = "totp_pending";
+/// The session key holding the key being enrolled, in base32.
+const ENROL_KEY: &str = "totp_enrol";
+/// How long a right password waits for its code.
+const PENDING_SECS: i64 = 300;
+
+const WRONG_CODE: &str = "That code is not right. Check your authenticator app's clock.";
+const USED_CODE: &str = "That code was used already. Wait for the next one.";
+
+/// The login code step and the account page.
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/login/code", get(code_page).post(submit_code))
+        .route("/account", get(account_page))
+        .route("/account/totp/enrol", post(enrol))
+        .route("/account/totp/confirm", post(confirm))
+        .route("/account/totp/disable", post(disable))
+}
+
+/// After a right password with TOTP on: the session, under a fresh id,
+/// awaits a code instead of being the admin's.
+pub(super) async fn await_code(session: &Session) -> Result<(), Failure> {
+    session.cycle_id().await.map_err(internal)?;
+    let deadline = jiff::Timestamp::now().as_second().saturating_add(PENDING_SECS);
+    session.insert(PENDING_KEY, deadline).await.map_err(internal)
+}
+
+async fn awaiting_code(session: &Session) -> Result<bool, Failure> {
+    let deadline = session.get::<i64>(PENDING_KEY).await.map_err(internal)?;
+    Ok(deadline.is_some_and(|deadline| jiff::Timestamp::now().as_second() < deadline))
+}
+
+#[derive(Deserialize)]
+struct CodeForm {
+    code: String,
+}
+
+/// Whether a typed second factor passed, and if not why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Accepted,
+    Refused(&'static str),
+}
+
+/// Checks `typed` against `totp`: a code for a step not used yet, or an
+/// unused recovery code. Either is used up when accepted.
+async fn check(store: &Store, totp: &StoredTotp, typed: &str) -> Result<Verdict, Failure> {
+    match Input::parse(typed) {
+        Input::Code(code) => {
+            let secret = Secret::from_bytes(totp.secret.clone());
+            let now = totp::step_at(SystemTime::now());
+            let used = u64::try_from(totp.last_step).ok();
+            let Some(step) = secret.matching_step(code, now, used) else {
+                let replay = secret.matching_step(code, now, None).is_some();
+                return Ok(Verdict::Refused(if replay { USED_CODE } else { WRONG_CODE }));
+            };
+            let step = i64::try_from(step).map_err(internal)?;
+            // Another request may have used the step, or replaced the key,
+            // since `totp` was read.
+            if store.accept_totp_step(&totp.secret, step).await.map_err(internal)? {
+                Ok(Verdict::Accepted)
+            } else {
+                Ok(Verdict::Refused(USED_CODE))
+            }
+        }
+        Input::Recovery(hash) => {
+            if store.use_recovery_code(&hash).await.map_err(internal)? {
+                Ok(Verdict::Accepted)
+            } else {
+                Ok(Verdict::Refused(WRONG_CODE))
+            }
+        }
+    }
+}
+
+/// `GET /login/code`: the code form, while a right password awaits one.
+async fn code_page(session: Session) -> Result<Response, Failure> {
+    if !awaiting_code(&session).await? {
+        return Ok(Redirect::to("/login").into_response());
+    }
+    Ok(views::auth::login_code(None).into_response())
+}
+
+/// `POST /login/code`: checks the code and logs in, unless the client has
+/// failed too often lately.
+async fn submit_code(
+    State(state): State<AppState>,
+    ClientIp(client): ClientIp,
+    session: Session,
+    Form(form): Form<CodeForm>,
+) -> Result<Response, Failure> {
+    if !awaiting_code(&session).await? {
+        return Ok(Redirect::to("/login").into_response());
+    }
+    let now = Instant::now();
+    if let Err(wait) = state.limiter.check(client, now) {
+        let flash = Flash::new(FlashKind::Error, "Too many failed logins. Try again later.");
+        return Ok(too_many_failures(wait, views::auth::login_code(Some(&flash))));
+    }
+    // Turned off meanwhile (`valycheck admin disable-totp`): the password
+    // was enough.
+    if let Some(totp) = state.store.totp().await.map_err(internal)?
+        && let Verdict::Refused(message) = check(&state.store, &totp, &form.code).await?
+    {
+        state.limiter.fail(client, now);
+        let page = views::auth::login_code(Some(&Flash::new(FlashKind::Error, message)));
+        return Ok((StatusCode::UNAUTHORIZED, page).into_response());
+    }
+    state.limiter.succeed(client);
+    session.remove::<i64>(PENDING_KEY).await.map_err(internal)?;
+    sign_in(&state.store, &session).await?;
+    Ok(Redirect::to("/").into_response())
+}
+
+/// The key being enrolled in `session`, if any.
+async fn enrolling(session: &Session) -> Result<Option<Secret>, Failure> {
+    let key = session.get::<String>(ENROL_KEY).await.map_err(internal)?;
+    Ok(key.as_deref().and_then(Secret::from_base32))
+}
+
+/// The account page as it stands, with `flash` above it.
+async fn account(
+    state: &AppState,
+    session: &Session,
+    flash: Option<&Flash>,
+) -> Result<Markup, Failure> {
+    let admin = state.store.admin().await.map_err(internal)?.ok_or(Failure::Internal)?;
+    if state.store.totp().await.map_err(internal)?.is_some() {
+        let left = state.store.recovery_codes_left().await.map_err(internal)?;
+        return Ok(views::account::page_for(
+            flash,
+            &admin.username,
+            &TotpView::On { recovery_left: left },
+        ));
+    }
+    let Some(secret) = enrolling(session).await? else {
+        return Ok(views::account::page_for(flash, &admin.username, &TotpView::Off));
+    };
+    let uri = secret.uri(&admin.username);
+    let view = TotpView::Enrolling { uri: &uri, secret: &secret.to_base32() };
+    Ok(views::account::page_for(flash, &admin.username, &view))
+}
+
+/// `GET /account`: the admin's account, with the second factor's state.
+async fn account_page(
+    State(state): State<AppState>,
+    session: Session,
+) -> Result<Response, Failure> {
+    Ok(account(&state, &session, None).await?.into_response())
+}
+
+/// `422` with the account page and `message` as an error.
+async fn refused(state: &AppState, session: &Session, message: &str) -> Result<Response, Failure> {
+    let flash = Flash::new(FlashKind::Error, message);
+    let page = account(state, session, Some(&flash)).await?;
+    Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+}
+
+/// `POST /account/totp/enrol`: a new key to set up, kept in the session
+/// until a code confirms it.
+async fn enrol(State(state): State<AppState>, session: Session) -> Result<Response, Failure> {
+    if state.store.totp().await.map_err(internal)?.is_none() {
+        let secret = Secret::generate().map_err(internal)?;
+        session.insert(ENROL_KEY, secret.to_base32()).await.map_err(internal)?;
+    }
+    Ok(Redirect::to("/account").into_response())
+}
+
+/// `POST /account/totp/confirm`: turns the second factor on once a code
+/// from the new key is right, and shows the recovery codes, once.
+async fn confirm(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<CodeForm>,
+) -> Result<Response, Failure> {
+    let Some(secret) = enrolling(&session).await? else {
+        return Ok(Redirect::to("/account").into_response());
+    };
+    if state.store.totp().await.map_err(internal)?.is_some() {
+        session.remove::<String>(ENROL_KEY).await.map_err(internal)?;
+        return Ok(Redirect::to("/account").into_response());
+    }
+    let now = totp::step_at(SystemTime::now());
+    let Some(step) = Input::code(&form.code).and_then(|code| secret.matching_step(code, now, None))
+    else {
+        return refused(&state, &session, WRONG_CODE).await;
+    };
+    let codes = totp::recovery_codes().map_err(internal)?;
+    let hashes: Vec<String> = codes.iter().map(|code| totp::recovery_hash(code)).collect();
+    let step = i64::try_from(step).map_err(internal)?;
+    let enabled =
+        state.store.enable_totp(secret.as_bytes(), step, &hashes).await.map_err(internal)?;
+    session.remove::<String>(ENROL_KEY).await.map_err(internal)?;
+    // Another request turned it on first: these codes were never stored.
+    if !enabled {
+        return Ok(Redirect::to("/account").into_response());
+    }
+    Ok(views::account::recovery_codes(&codes).into_response())
+}
+
+/// `POST /account/totp/disable`: turns the second factor off, given a code
+/// or a recovery code, rate-limited like a login.
+async fn disable(
+    State(state): State<AppState>,
+    ClientIp(client): ClientIp,
+    session: Session,
+    Form(form): Form<CodeForm>,
+) -> Result<Response, Failure> {
+    let Some(totp) = state.store.totp().await.map_err(internal)? else {
+        return Ok(Redirect::to("/account").into_response());
+    };
+    let now = Instant::now();
+    if let Err(wait) = state.limiter.check(client, now) {
+        let flash = Flash::new(FlashKind::Error, "Too many wrong codes. Try again later.");
+        return Ok(too_many_failures(wait, account(&state, &session, Some(&flash)).await?));
+    }
+    if let Verdict::Refused(message) = check(&state.store, &totp, &form.code).await? {
+        state.limiter.fail(client, now);
+        return refused(&state, &session, message).await;
+    }
+    state.limiter.succeed(client);
+    state.store.disable_totp().await.map_err(internal)?;
+    Ok(Redirect::to("/account").into_response())
+}

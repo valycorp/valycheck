@@ -417,3 +417,27 @@ a.label:hover {
 /* API tokens: a token just made, shown once. */
 .new-token { margin: 1rem 0; }
 .new-token input { width: 100%; font-family: ui-monospace, monospace; }
+
+/* Account: the TOTP second factor. */
+
+.account h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1rem;
+}
+
+.account .qr svg {
+    display: block;
+    margin: 0.5rem 0;
+}
+
+.account .totp-secret,
+.account .totp-uri,
+.recovery-codes code {
+    font-family: ui-monospace, monospace;
+    overflow-wrap: anywhere;
+}
+
+.recovery-codes {
+    columns: 2;
+    font-size: 1.05rem;
+}

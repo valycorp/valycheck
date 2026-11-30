@@ -11,14 +11,19 @@ publish = false
 [dependencies]
 argon2.workspace = true
 axum = { workspace = true, features = ["form", "http1", "matched-path", "query", "tokio"] }
+data-encoding.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
 jiff.workspace = true
 maud = { workspace = true, features = ["axum"] }
+percent-encoding.workspace = true
 prometheus-client.workspace = true
+qrcode.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync"] }
 tokio-util.workspace = true
