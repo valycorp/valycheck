@@ -8,9 +8,10 @@ file.
 
 ## Status
 
-Usable, not yet released. Phases 0 to 6 of the [plan](plans/PLAN.md) are done;
-what is left (chat receivers, TOTP and API tokens) is built as it is asked
-for. No Docker image is published yet. The work is tracked in
+Usable, not yet released. Phases 0 to 6 of the [plan](plans/PLAN.md) are done,
+and from phase 7 so are TOTP, API tokens with a read-only JSON API, and the
+optional Postgres store. Chat receivers are parked until asked for. No Docker
+image is published yet. The work is tracked in
 `.backlog/`.
 
 ## Features
