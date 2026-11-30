@@ -30,8 +30,10 @@ valycheck-web.workspace = true
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
 hickory-resolver.workspace = true
+rcgen = { workspace = true, features = ["crypto", "ring"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+tokio-rustls = { workspace = true, features = ["ring"] }
 
 [workspace]
 members = [
