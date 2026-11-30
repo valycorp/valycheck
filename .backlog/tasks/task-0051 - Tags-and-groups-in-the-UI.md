@@ -1,9 +1,10 @@
 ---
 id: TASK-0051
 title: 'Tags and groups in the UI'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 20:48'
+updated_date: '2026-11-29 16:33'
 labels:
   - phase-6
   - web
@@ -25,5 +26,12 @@ Labels are the tag model. Add filtering by label, grouping view, and group-level
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Handler tests for filter/group views
+- [x] #1 Handler tests for filter/group views
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Filter (repeatable label=<matcher>), group=<label> grouping and per-group roll-up on GET /. Handler tests in crates/web/src/list.rs; view tests in crates/web/src/views/monitors.rs. Roll-up is not live over SSE (rendered per page load); decision in plans/PLAN.md.
+<!-- SECTION:NOTES:END -->
