@@ -388,23 +388,28 @@ impl MonitorForm {
                 self.container = docker.container.to_string();
                 self.docker_host = docker.host.to_string();
             }
-            Check::WebSocket(ws) => {
-                self.url.clone_from(&ws.url);
-                self.headers = header_lines(&ws.headers);
-                self.send = ws.send.clone().unwrap_or_default();
-                self.expect = ws.expect.clone().unwrap_or_default();
-                self.timeout = ws.timeout.to_string();
-                self.tls = variant_name(&ws.tls);
-            }
-            Check::Mqtt(mqtt) => {
-                self.url.clone_from(&mqtt.url);
-                self.topic = mqtt.topic.clone().unwrap_or_default();
-                self.contains = mqtt.contains.clone().unwrap_or_default();
-                self.timeout = mqtt.timeout.to_string();
-            }
+            Check::WebSocket(ws) => self.show_websocket(ws),
+            Check::Mqtt(mqtt) => self.show_mqtt(mqtt),
             Check::Snmp(snmp) => self.show_snmp(snmp),
             Check::Smtp(smtp) => self.show_smtp(smtp),
         }
+    }
+
+    fn show_websocket(&mut self, ws: &WebSocketCheck) {
+        self.url.clone_from(&ws.url);
+        self.headers = header_lines(&ws.headers);
+        self.send = ws.send.clone().unwrap_or_default();
+        self.expect = ws.expect.clone().unwrap_or_default();
+        self.timeout = ws.timeout.to_string();
+        self.tls = variant_name(&ws.tls);
+    }
+
+    fn show_mqtt(&mut self, mqtt: &MqttCheck) {
+        self.url.clone_from(&mqtt.url);
+        self.topic = mqtt.topic.clone().unwrap_or_default();
+        self.contains = mqtt.contains.clone().unwrap_or_default();
+        self.timeout = mqtt.timeout.to_string();
+        self.tls = variant_name(&mqtt.tls);
     }
 
     fn show_snmp(&mut self, snmp: &SnmpCheck) {
@@ -541,6 +546,7 @@ impl MonitorForm {
             contains: verbatim(&self.contains),
             timeout: optional(&self.timeout)
                 .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+            tls: variant("TLS", &self.tls)?,
         })
     }
 
@@ -833,6 +839,7 @@ assert = [
                 r#"mqtt = { url = "mqtt://u:p@broker", topic = "a/+", contains = "on", timeout = "2s" }"#,
             ),
             check(r#"mqtt = { url = "mqtt://broker" }"#),
+            check(r#"mqtt = { url = "mqtts://broker", tls = "insecure" }"#),
             check(
                 r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
             ),

@@ -1,5 +1,5 @@
 //! TLS for the checks that speak their protocol themselves over TCP (SMTP,
-//! Redis): tokio-rustls on the ring provider, verifying the server
+//! Redis, MQTT): tokio-rustls on the ring provider, verifying the server
 //! certificate with the platform verifier as the HTTP check's reqwest does,
 //! unless the check's policy is `insecure`.
 
