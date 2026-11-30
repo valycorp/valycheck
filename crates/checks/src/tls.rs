@@ -1,7 +1,7 @@
-//! TLS for the checks that speak their protocol themselves over it (MQTT and
-//! SMTP): tokio-rustls on the ring provider, verifying certificates with the
-//! platform verifier as reqwest does unless the policy says `insecure`, and
-//! reading the server certificate's expiry.
+//! TLS for the checks that speak their protocol themselves over TCP (SMTP,
+//! Redis, MQTT): tokio-rustls on the ring provider, verifying the server
+//! certificate with the platform verifier as the HTTP check's reqwest does,
+//! unless the check's policy is `insecure`.
 
 use std::sync::{Arc, LazyLock};
 
@@ -25,9 +25,9 @@ static VERIFYING: LazyLock<Result<Arc<ClientConfig>, String>> =
 static INSECURE: LazyLock<Result<Arc<ClientConfig>, String>> =
     LazyLock::new(|| config(TlsPolicy::Insecure));
 
-/// The TLS handshake on `tcp` with `host`, checking the certificate as
+/// The TLS handshake on `tcp` with `host`, checking its certificate as
 /// `policy` says. The error is the reason the check is down.
-pub(crate) async fn handshake(
+pub(crate) async fn connect(
     tcp: TcpStream,
     host: &str,
     policy: TlsPolicy,
@@ -107,5 +107,36 @@ impl ServerCertVerifier for AnyCertificate {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
+    use tokio_rustls::TlsAcceptor;
+
+    use super::*;
+
+    /// When the fixture's self-signed certificate expires.
+    pub(crate) const NOT_AFTER: &str = "2100-01-02T00:00:00Z";
+
+    /// A TLS acceptor with a self-signed certificate for 127.0.0.1 that
+    /// expires at [`NOT_AFTER`].
+    pub(crate) fn acceptor() -> TlsAcceptor {
+        let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+        params.not_after = rcgen::date_time_ymd(2100, 1, 2);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+                )
+                .unwrap();
+        TlsAcceptor::from(Arc::new(config))
     }
 }

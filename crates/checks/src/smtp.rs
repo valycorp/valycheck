@@ -82,7 +82,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             Ok(None)
         }
         SmtpTls::Tls => {
-            let tls = tls::handshake(tcp, &check.host, check.certificate).await?;
+            let tls = tls::connect(tcp, &check.host, check.certificate).await?;
             let expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             hello(&mut conn, &ehlo).await?;
@@ -98,7 +98,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
             nothing_buffered(&conn, "STARTTLS reply")?;
-            let tls = tls::handshake(conn.into_inner(), &check.host, check.certificate).await?;
+            let tls = tls::connect(conn.into_inner(), &check.host, check.certificate).await?;
             let expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             command(&mut conn, &ehlo, 250).await?;
@@ -244,16 +244,15 @@ fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use std::sync::Arc;
-
-    use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
+mod tests {
     use tokio::{net::TcpListener, task::JoinHandle};
-    use tokio_rustls::TlsAcceptor;
     use valycheck_core::TlsPolicy;
 
     use super::*;
-    use crate::tests::reason;
+    use crate::{
+        tests::reason,
+        tls::tests::{NOT_AFTER, acceptor},
+    };
 
     /// How the fixture server answers.
     #[derive(Clone, Copy)]
@@ -287,29 +286,6 @@ pub(crate) mod tests {
     const STARTTLS: Fixture =
         Fixture { offer_starttls: true, starttls: "220 go ahead\r\n", ..PLAIN };
     const IMPLICIT: Fixture = Fixture { implicit_tls: true, ..PLAIN };
-
-    /// When the fixture's self-signed certificate expires.
-    pub(crate) const NOT_AFTER: &str = "2100-01-02T00:00:00Z";
-
-    /// A TLS acceptor with a self-signed certificate for 127.0.0.1 that
-    /// expires at [`NOT_AFTER`].
-    pub(crate) fn acceptor() -> TlsAcceptor {
-        let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
-        params.not_after = rcgen::date_time_ymd(2100, 1, 2);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        let config =
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![cert.der().clone()],
-                    PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-                )
-                .unwrap();
-        TlsAcceptor::from(Arc::new(config))
-    }
 
     /// Serves one connection as `fixture` says; the handle yields the
     /// command lines it received.

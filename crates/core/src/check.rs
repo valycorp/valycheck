@@ -68,7 +68,8 @@ impl Check {
     }
 
     /// The rules a check's fields must meet beyond their types: a database
-    /// or WebSocket check's URL names its kind's scheme, an MQTT check's topic
+    /// or WebSocket check's URL names its kind's scheme (and a WebSocket
+    /// check's headers leave the handshake's own alone), an MQTT check's topic
     /// is a valid topic filter, and an SMTP check that asks for a
     /// certificate's expiry uses TLS.
     ///
@@ -79,13 +80,13 @@ impl Check {
         match self {
             Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
             Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
-            Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
+            Self::Redis(redis) => url_scheme(&redis.url, &["redis", "rediss"]),
             Self::Smtp(smtp) => smtp.check_rules(),
             Self::Mqtt(mqtt) => {
                 url_scheme(&mqtt.url, &["mqtt", "mqtts"])?;
                 mqtt.topic_rules()
             }
-            Self::WebSocket(ws) => url_scheme(&ws.url, &["ws", "wss"]),
+            Self::WebSocket(ws) => ws.check_rules(),
             _ => Ok(()),
         }
     }
@@ -321,8 +322,9 @@ impl fmt::Debug for DatabaseCheck {
 /// A connection to a Redis server that answers `PING`, after `AUTH` and
 /// `SELECT` when the URL asks for them.
 ///
-/// `url` is `redis://[[username]:password@]host[:port][/db]`, so it may hold a
-/// password: [`fmt::Debug`] shows it as [`redact_url`] does.
+/// `url` is `redis://[[username]:password@]host[:port][/db]`, or `rediss://`
+/// for TLS, so it may hold a password: [`fmt::Debug`] shows it as
+/// [`redact_url`] does.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedisCheck {
@@ -332,14 +334,19 @@ pub struct RedisCheck {
     /// when left out.
     #[serde(default = "default_database_timeout")]
     pub timeout: Interval,
+    /// Whether to verify a `rediss://` server's certificate; verified when
+    /// left out.
+    #[serde(default)]
+    pub tls: TlsPolicy,
 }
 
 impl fmt::Debug for RedisCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { url, timeout } = self;
+        let Self { url, timeout, tls } = self;
         f.debug_struct("RedisCheck")
             .field("url", &redact_url(url))
             .field("timeout", timeout)
+            .field("tls", tls)
             .finish()
     }
 }
@@ -431,12 +438,18 @@ impl fmt::Debug for MqttCheck {
 /// must contain `expect`.
 ///
 /// `url` may carry a token (in its userinfo or a `password` query
-/// parameter): [`fmt::Debug`] shows it as [`redact_url`] does.
+/// parameter): [`fmt::Debug`] shows it as [`redact_url`] does. Header
+/// values often carry one too, so [`fmt::Debug`] shows only their names.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebSocketCheck {
     /// The URL to connect to, `ws://` or `wss://`.
     pub url: String,
+    /// Extra headers sent with the upgrade request, as the HTTP check sends
+    /// its own; the handshake's own headers
+    /// ([`WebSocketCheck::HANDSHAKE_HEADERS`]) may not be set.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     /// A text message to send once connected; nothing when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send: Option<String>,
@@ -457,6 +470,25 @@ pub struct WebSocketCheck {
 impl WebSocketCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+
+    /// The headers the upgrade handshake sets itself, which `headers` may
+    /// not replace (compared without case). `Host` and
+    /// `Sec-WebSocket-Protocol` may be set.
+    pub const HANDSHAKE_HEADERS: [&str; 4] =
+        ["Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version"];
+
+    /// The rules beyond the types: the URL is `ws://` or `wss://` and no
+    /// header replaces one of [`Self::HANDSHAKE_HEADERS`].
+    fn check_rules(&self) -> Result<(), String> {
+        url_scheme(&self.url, &["ws", "wss"])?;
+        let reserved = self.headers.keys().find(|name| {
+            Self::HANDSHAKE_HEADERS.iter().any(|own| own.eq_ignore_ascii_case(name.trim()))
+        });
+        match reserved {
+            Some(name) => Err(format!("header `{name}` is set by the WebSocket handshake")),
+            None => Ok(()),
+        }
+    }
 }
 
 const fn default_websocket_timeout() -> Interval {
@@ -465,9 +497,10 @@ const fn default_websocket_timeout() -> Interval {
 
 impl fmt::Debug for WebSocketCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { url, send, expect, timeout, tls } = self;
+        let Self { url, headers, send, expect, timeout, tls } = self;
         f.debug_struct("WebSocketCheck")
             .field("url", &redact_url(url))
+            .field("headers", &headers.keys().map(|name| (name, "***")).collect::<BTreeMap<_, _>>())
             .field("send", send)
             .field("expect", expect)
             .field("timeout", timeout)
@@ -978,7 +1011,7 @@ mod tests {
         let Check::Redis(redis) = check(r#"redis = { url = "redis://cache" }"#) else {
             panic!("not redis");
         };
-        assert_eq!(redis.timeout, Interval::from_secs(10));
+        assert_eq!((redis.timeout, redis.tls), (Interval::from_secs(10), TlsPolicy::Verify));
         assert!(toml::from_str::<Check>(r#"redis = { url = "redis://c", query = "x" }"#).is_err());
     }
 
@@ -988,6 +1021,7 @@ mod tests {
             (r#"postgres = { url = "postgres://db/app", query = "SELECT 2" }"#, "postgres"),
             (r#"mysql = { url = "mysql://db/app" }"#, "mysql"),
             (r#"redis = { url = "redis://cache/1" }"#, "redis"),
+            (r#"redis = { url = "rediss://cache/1", tls = "insecure" }"#, "redis"),
         ] {
             let parsed = check(text);
             assert_eq!(parsed.kind(), kind);
@@ -1002,6 +1036,7 @@ mod tests {
             r#"postgres = { url = "postgresql://db/app" }"#,
             r#"mysql = { url = "mysql://db/app" }"#,
             r#"redis = { url = "redis://cache" }"#,
+            r#"redis = { url = "rediss://cache" }"#,
             r#"tcp = { host = "h", port = 1 }"#,
         ] {
             assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
@@ -1011,8 +1046,8 @@ mod tests {
             err,
             "URL `mysql://u:***@db/app` must start with `postgres://` or `postgresql://`"
         );
-        let err = check(r#"redis = { url = "rediss://cache" }"#).check_rules().unwrap_err();
-        assert!(err.ends_with("must start with `redis://`"), "{err}");
+        let err = check(r#"redis = { url = "http://cache" }"#).check_rules().unwrap_err();
+        assert!(err.ends_with("must start with `redis://` or `rediss://`"), "{err}");
         assert!(check(r#"mysql = { url = "db" }"#).check_rules().is_err());
     }
 
@@ -1204,6 +1239,26 @@ mod tests {
         assert_eq!(full.check_rules(), Ok(()));
         let err = check(r#"websocket = { url = "https://h/ws" }"#).check_rules().unwrap_err();
         assert!(err.ends_with("must start with `ws://` or `wss://`"), "{err}");
+    }
+
+    #[test]
+    fn websocket_headers_round_trip_hide_their_values_and_leave_the_handshake_alone() {
+        let with_headers = check(
+            r#"websocket = { url = "wss://h/ws", headers = { Authorization = "Bearer s3cret", Host = "h.internal" } }"#,
+        );
+        let Check::WebSocket(ws) = &with_headers else { panic!("not websocket") };
+        assert_eq!(ws.headers.get("Authorization").map(String::as_str), Some("Bearer s3cret"));
+        assert_eq!(check(&toml::to_string(&with_headers).unwrap()), with_headers);
+        assert_eq!(with_headers.check_rules(), Ok(()));
+        let shown = format!("{ws:?}");
+        assert!(!shown.contains("s3cret") && !shown.contains("h.internal"), "{shown}");
+        assert!(shown.contains(r#""Authorization": "***""#), "{shown}");
+
+        let err =
+            check(r#"websocket = { url = "ws://h/ws", headers = { "sec-websocket-key" = "x" } }"#)
+                .check_rules()
+                .unwrap_err();
+        assert_eq!(err, "header `sec-websocket-key` is set by the WebSocket handshake");
     }
 
     #[test]

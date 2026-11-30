@@ -285,6 +285,8 @@ fn mqtt_fields(form: &MonitorForm) -> Markup {
 fn websocket_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("URL", "url", &form.url, Some("Such as wss://example.com/socket.")))
+        (textarea("Headers", "headers", &form.headers,
+            "One Name: value per line, sent with the upgrade request."))
         (text("Send", "send", &form.send, Some("A text message sent once connected; blank for none.")))
         (text("Expect", "expect", &form.expect,
             Some("Text the first message back must contain; blank to await no reply.")))
@@ -318,8 +320,8 @@ fn smtp_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The certificate policies, for the `tls` field of HTTP, SMTP, MQTT and
-/// WebSocket checks.
+/// The certificate policies, for the `tls` field of HTTP, SMTP, MQTT,
+/// WebSocket and Redis checks.
 fn certificate_choices() -> [(String, String); 2] {
     [
         (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
@@ -340,7 +342,7 @@ fn database_fields(form: &MonitorForm) -> Markup {
             "For connecting and the query together.",
         ),
         _ => (
-            "Such as redis://:password@host:6379/0. No TLS (rediss://) yet.",
+            "Such as redis://:password@host:6379/0, or rediss:// for TLS.",
             "For connecting, AUTH, SELECT and PING together.",
         ),
     };
@@ -350,6 +352,9 @@ fn database_fields(form: &MonitorForm) -> Markup {
             (textarea("Query", "query", &form.query, "Run once connected; blank for SELECT 1."))
         }
         (text("Timeout", "timeout", &form.timeout, Some(timeout)))
+        @if form.kind == Kind::Redis {
+            (select("TLS", "tls", &form.tls, &certificate_choices()))
+        }
     }
 }
 

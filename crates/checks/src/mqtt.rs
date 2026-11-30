@@ -129,7 +129,7 @@ async fn session(
     if !target.tls {
         return conversation(BufReader::new(tcp), target, check, progress).await;
     }
-    let stream = tls::handshake(tcp, &target.host, check.tls).await?;
+    let stream = tls::connect(tcp, &target.host, check.tls).await?;
     progress.cert_expires_at = tls::expiry(&stream);
     conversation(BufReader::new(stream), target, check, progress).await
 }
@@ -343,8 +343,8 @@ mod tests {
     use super::*;
     use crate::{
         container::{Container, until_up},
-        smtp::tests::{NOT_AFTER, acceptor},
         tests::reason,
+        tls::tests::{NOT_AFTER, acceptor},
     };
 
     const PASSWORD: &str = "s3cret-pw";

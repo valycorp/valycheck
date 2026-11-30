@@ -347,7 +347,7 @@ impl MonitorForm {
     fn show_http(&mut self, http: &HttpCheck) {
         self.url.clone_from(&http.url);
         self.method = variant_name(&http.method);
-        self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
+        self.headers = header_lines(&http.headers);
         self.timeout = http.timeout.to_string();
         self.tls = variant_name(&http.tls);
         self.assertions = http.assertions.iter().map(row_of).collect();
@@ -382,28 +382,34 @@ impl MonitorForm {
             Check::Redis(redis) => {
                 self.url.clone_from(&redis.url);
                 self.timeout = redis.timeout.to_string();
+                self.tls = variant_name(&redis.tls);
             }
             Check::Docker(docker) => {
                 self.container = docker.container.to_string();
                 self.docker_host = docker.host.to_string();
             }
-            Check::WebSocket(ws) => {
-                self.url.clone_from(&ws.url);
-                self.send = ws.send.clone().unwrap_or_default();
-                self.expect = ws.expect.clone().unwrap_or_default();
-                self.timeout = ws.timeout.to_string();
-                self.tls = variant_name(&ws.tls);
-            }
-            Check::Mqtt(mqtt) => {
-                self.url.clone_from(&mqtt.url);
-                self.topic = mqtt.topic.clone().unwrap_or_default();
-                self.contains = mqtt.contains.clone().unwrap_or_default();
-                self.timeout = mqtt.timeout.to_string();
-                self.tls = variant_name(&mqtt.tls);
-            }
+            Check::WebSocket(ws) => self.show_websocket(ws),
+            Check::Mqtt(mqtt) => self.show_mqtt(mqtt),
             Check::Snmp(snmp) => self.show_snmp(snmp),
             Check::Smtp(smtp) => self.show_smtp(smtp),
         }
+    }
+
+    fn show_websocket(&mut self, ws: &WebSocketCheck) {
+        self.url.clone_from(&ws.url);
+        self.headers = header_lines(&ws.headers);
+        self.send = ws.send.clone().unwrap_or_default();
+        self.expect = ws.expect.clone().unwrap_or_default();
+        self.timeout = ws.timeout.to_string();
+        self.tls = variant_name(&ws.tls);
+    }
+
+    fn show_mqtt(&mut self, mqtt: &MqttCheck) {
+        self.url.clone_from(&mqtt.url);
+        self.topic = mqtt.topic.clone().unwrap_or_default();
+        self.contains = mqtt.contains.clone().unwrap_or_default();
+        self.timeout = mqtt.timeout.to_string();
+        self.tls = variant_name(&mqtt.tls);
     }
 
     fn show_snmp(&mut self, snmp: &SnmpCheck) {
@@ -463,6 +469,7 @@ impl MonitorForm {
             Kind::Redis => Check::Redis(RedisCheck {
                 url: required("URL", &self.url)?.to_owned(),
                 timeout: self.database_timeout()?,
+                tls: variant("TLS", &self.tls)?,
             }),
             Kind::Docker => Check::Docker(self.docker()?),
             Kind::Mqtt => Check::Mqtt(self.mqtt()?),
@@ -548,6 +555,7 @@ impl MonitorForm {
         let text = |value: &str| optional(value).map(|_| value.to_owned());
         Ok(WebSocketCheck {
             url: required("URL", &self.url)?.to_owned(),
+            headers: pairs("Headers", &self.headers, ':')?,
             send: text(&self.send),
             expect: text(&self.expect),
             timeout: optional(&self.timeout)
@@ -717,6 +725,11 @@ fn lines(items: impl Iterator<Item = String>) -> String {
     items.collect::<Vec<_>>().join("\n")
 }
 
+/// `headers` as the form shows them: one `Name: value` per line.
+fn header_lines(headers: &BTreeMap<String, String>) -> String {
+    lines(headers.iter().map(|(k, v)| format!("{k}: {v}")))
+}
+
 /// One `key<separator>value` pair per line; a key may appear once.
 fn pairs(label: &str, text: &str, separator: char) -> Parsed<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
@@ -809,6 +822,7 @@ assert = [
             ),
             check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
             check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
+            check(r#"redis = { url = "rediss://cache", tls = "insecure" }"#),
             check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
             check(
                 r#"smtp = { host = "mail.example.com", port = 2525, tls = "tls", certificate = "insecure", min_cert_days = 14, timeout = "5s" }"#,
@@ -828,6 +842,9 @@ assert = [
             check(r#"mqtt = { url = "mqtts://broker", tls = "insecure" }"#),
             check(
                 r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
+            ),
+            check(
+                r#"websocket = { url = "ws://h/ws", headers = { Authorization = "Bearer t0k:en", "X-Probe" = "1" } }"#,
             ),
         ];
         checks.into_iter().map(monitor).collect()
@@ -969,6 +986,21 @@ assert = [
             parse(&ws).unwrap().check,
             check(r#"websocket = { url = "ws://h/ws", send = " ping ", expect = " pong " }"#)
         );
+
+        ws.send.clear();
+        ws.expect.clear();
+        ws.headers = "Authorization: Bearer a:b\nX-Probe: 1".to_owned();
+        assert_eq!(
+            parse(&ws).unwrap().check,
+            check(
+                r#"websocket = { url = "ws://h/ws", headers = { Authorization = "Bearer a:b", "X-Probe" = "1" } }"#
+            )
+        );
+        ws.headers = "Upgrade: h2c".to_owned();
+        let err = parse(&ws).unwrap_err().0;
+        assert!(err.ends_with("eader `Upgrade` is set by the WebSocket handshake."), "{err}");
+        ws.headers = "no separator".to_owned();
+        assert_eq!(parse(&ws).unwrap_err().0, "Headers: `no separator` needs the form key:value.");
     }
 
     #[test]
