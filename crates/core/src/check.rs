@@ -32,6 +32,8 @@ pub enum Check {
     Redis(RedisCheck),
     /// A Docker container's state, read from the Docker Engine API.
     Docker(DockerCheck),
+    /// An MQTT broker connection, and optionally a message on a topic.
+    Mqtt(MqttCheck),
     /// A WebSocket upgrade, then optionally a message sent and a reply
     /// expected.
     #[serde(rename = "websocket")]
@@ -40,8 +42,8 @@ pub enum Check {
 
 impl Check {
     /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
-    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"` or
-    /// `"websocket"`.
+    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"`, `"mqtt"`
+    /// or `"websocket"`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -54,12 +56,14 @@ impl Check {
             Self::Mysql(_) => "mysql",
             Self::Redis(_) => "redis",
             Self::Docker(_) => "docker",
+            Self::Mqtt(_) => "mqtt",
             Self::WebSocket(_) => "websocket",
         }
     }
 
     /// The rules a check's fields must meet beyond their types: a database
-    /// or WebSocket check's URL names its kind's scheme.
+    /// or WebSocket check's URL names its kind's scheme, and an MQTT check's
+    /// topic is a valid topic filter.
     ///
     /// # Errors
     ///
@@ -69,6 +73,10 @@ impl Check {
             Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
             Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
             Self::Redis(redis) => url_scheme(&redis.url, &["redis"]),
+            Self::Mqtt(mqtt) => {
+                url_scheme(&mqtt.url, &["mqtt"])?;
+                mqtt.topic_rules()
+            }
             Self::WebSocket(ws) => url_scheme(&ws.url, &["ws", "wss"]),
             _ => Ok(()),
         }
@@ -323,6 +331,82 @@ impl fmt::Debug for RedisCheck {
         let Self { url, timeout } = self;
         f.debug_struct("RedisCheck")
             .field("url", &redact_url(url))
+            .field("timeout", timeout)
+            .finish()
+    }
+}
+
+/// A connection to an MQTT broker that accepts it and, when `topic` is set,
+/// delivers a message on that topic (a retained one counts) within the
+/// timeout, whose payload holds `contains` when that is set too.
+///
+/// `url` is `mqtt://[username[:password]@]host[:port]`, so it may hold a
+/// password: [`fmt::Debug`] shows it as [`redact_url`] does.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MqttCheck {
+    /// The broker's URL.
+    pub url: String,
+    /// The topic filter to subscribe to (`+` and `#` wildcards allowed);
+    /// when left out the check only connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Text the message's payload must contain; any message on the topic will
+    /// do when left out. Needs `topic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+    /// How long connecting and waiting for the message may take together; 10
+    /// seconds when left out.
+    #[serde(default = "default_mqtt_timeout")]
+    pub timeout: Interval,
+}
+
+impl MqttCheck {
+    /// The timeout of a check that does not set one: 10 seconds.
+    pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+
+    /// The topic is a valid MQTT topic filter, and `contains` comes with one.
+    fn topic_rules(&self) -> Result<(), String> {
+        let Some(topic) = &self.topic else {
+            return match self.contains {
+                Some(_) => Err("`contains` needs a `topic` to read messages from".to_owned()),
+                None => Ok(()),
+            };
+        };
+        let err = |reason: &str| Err(format!("topic `{topic}` {reason}"));
+        if topic.is_empty() {
+            return Err("the topic must not be empty".to_owned());
+        }
+        if topic.len() > usize::from(u16::MAX) {
+            return err("is longer than 65535 bytes");
+        }
+        if topic.contains('\0') {
+            return err("must not contain a NUL character");
+        }
+        let mut levels = topic.split('/').peekable();
+        while let Some(level) = levels.next() {
+            if level.contains('#') && (level != "#" || levels.peek().is_some()) {
+                return err("may hold `#` only as its whole last level");
+            }
+            if level.contains('+') && level != "+" {
+                return err("may hold `+` only as a whole level");
+            }
+        }
+        Ok(())
+    }
+}
+
+const fn default_mqtt_timeout() -> Interval {
+    MqttCheck::DEFAULT_TIMEOUT
+}
+
+impl fmt::Debug for MqttCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, topic, contains, timeout } = self;
+        f.debug_struct("MqttCheck")
+            .field("url", &redact_url(url))
+            .field("topic", topic)
+            .field("contains", contains)
             .field("timeout", timeout)
             .finish()
     }
@@ -766,6 +850,70 @@ mod tests {
             assert!(!shown.contains("s3cret"), "{shown}");
             assert!(shown.contains(":***@"), "{shown}");
         }
+    }
+
+    #[test]
+    fn mqtt_checks_round_trip_with_their_defaults() {
+        let Check::Mqtt(plain) = check(r#"mqtt = { url = "mqtt://broker" }"#) else {
+            panic!("not mqtt");
+        };
+        assert_eq!((plain.topic, plain.contains), (None, None));
+        assert_eq!(plain.timeout, MqttCheck::DEFAULT_TIMEOUT);
+        let full = check(
+            r#"mqtt = { url = "mqtt://u:pw@broker:1884", topic = "a/+/status", contains = "online", timeout = "3s" }"#,
+        );
+        assert_eq!(full.kind(), "mqtt");
+        assert_eq!(check(&toml::to_string(&full).unwrap()), full);
+        assert!(toml::from_str::<Check>(r#"mqtt = { url = "mqtt://b", query = "x" }"#).is_err());
+    }
+
+    #[test]
+    fn mqtt_checks_follow_the_topic_rules() {
+        for ok in [
+            r#"mqtt = { url = "mqtt://broker" }"#,
+            r#"mqtt = { url = "mqtt://broker", topic = "a/b" }"#,
+            r#"mqtt = { url = "mqtt://broker", topic = "a/+/c", contains = "on" }"#,
+            r##"mqtt = { url = "mqtt://broker", topic = "#" }"##,
+            r#"mqtt = { url = "mqtt://broker", topic = "a/#" }"#,
+            r#"mqtt = { url = "mqtt://broker", topic = "/" }"#,
+        ] {
+            assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
+        }
+        for (bad, error) in [
+            (
+                r#"mqtt = { url = "mqtts://u:pw@broker" }"#,
+                "URL `mqtts://u:***@broker` must start with `mqtt://`",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", contains = "on" }"#,
+                "`contains` needs a `topic` to read messages from",
+            ),
+            (r#"mqtt = { url = "mqtt://b", topic = "" }"#, "the topic must not be empty"),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a/#/c" }"#,
+                "topic `a/#/c` may hold `#` only as its whole last level",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a#" }"#,
+                "topic `a#` may hold `#` only as its whole last level",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a/b+" }"#,
+                "topic `a/b+` may hold `+` only as a whole level",
+            ),
+            (
+                r#"mqtt = { url = "mqtt://b", topic = "a\u0000" }"#,
+                "topic `a\0` must not contain a NUL character",
+            ),
+        ] {
+            assert_eq!(check(bad).check_rules().unwrap_err(), error, "{bad}");
+        }
+    }
+
+    #[test]
+    fn mqtt_passwords_are_redacted_in_debug_output() {
+        let shown = format!("{:?}", check(r#"mqtt = { url = "mqtt://app:s3cret@broker" }"#));
+        assert!(!shown.contains("s3cret") && shown.contains("app:***@"), "{shown}");
     }
 
     #[test]

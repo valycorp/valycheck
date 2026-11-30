@@ -229,6 +229,93 @@ async fn answer_redis(mut stream: TcpStream, mode: Redis, calls: Arc<AtomicUsize
     }
 }
 
+/// How an [`mqtt_server`] answers `CONNECT`.
+#[derive(Clone, Copy)]
+pub enum Mqtt {
+    /// Accepted.
+    Up,
+    /// Accepted and refused (server unavailable) in turn.
+    Flapping,
+    /// Accepted after [`SLOW`].
+    Slow,
+}
+
+/// An MQTT broker speaking just enough MQTT 3.1.1: it answers `CONNECT` as
+/// `mode` says and every `SUBSCRIBE` with a `SUBACK` and one message,
+/// `online`, on the topic subscribed to.
+pub async fn mqtt_server(mode: Mqtt) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(answer_mqtt(stream, mode, Arc::clone(&calls)));
+        }
+    });
+    addr
+}
+
+async fn answer_mqtt(mut stream: TcpStream, mode: Mqtt, calls: Arc<AtomicUsize>) {
+    while let Some((first, body)) = read_mqtt(&mut stream).await {
+        let reply = match first & 0xF0 {
+            0x10 => {
+                let code = match mode {
+                    Mqtt::Up => 0,
+                    Mqtt::Flapping if flip(&calls) => 0,
+                    Mqtt::Flapping => 3,
+                    Mqtt::Slow => {
+                        sleep(SLOW).await;
+                        0
+                    }
+                };
+                vec![0x20, 0x02, 0x00, code]
+            }
+            0x80 => {
+                // The packet id, then the first topic filter after its length.
+                let (id, filter) = body.split_at(2);
+                let len = usize::from(u16::from_be_bytes([filter[0], filter[1]]));
+                let filter = std::str::from_utf8(&filter[2..len.checked_add(2).unwrap()]).unwrap();
+                // A topic the filter matches: wildcards are not allowed in one.
+                let topic = filter.split('/').map(|level| match level {
+                    "+" | "#" => "door",
+                    level => level,
+                });
+                let topic = topic.collect::<Vec<_>>().join("/");
+                // A PUBLISH body: the topic with its length, then the payload.
+                let mut publish = u16::try_from(topic.len()).unwrap().to_be_bytes().to_vec();
+                publish.extend_from_slice(topic.as_bytes());
+                publish.extend_from_slice(b"online");
+                let publish_len = u8::try_from(publish.len()).unwrap();
+                let mut reply = vec![0x90, 0x03, id[0], id[1], 0x00, 0x30, publish_len];
+                reply.extend(publish);
+                reply
+            }
+            _ => continue,
+        };
+        if stream.write_all(&reply).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One MQTT packet: its first byte and its body; `None` once the client
+/// has gone.
+async fn read_mqtt(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+    let first = stream.read_u8().await.ok()?;
+    let mut len = 0_usize;
+    for shift in [0, 7, 14, 21] {
+        let byte = stream.read_u8().await.ok()?;
+        len |= usize::from(byte & 0x7F).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).await.ok()?;
+    Some((first, body))
+}
+
 /// A mock Docker Engine API on a Unix socket in a new temporary directory,
 /// returned with the check's `host`. Container `up` is running and healthy,
 /// `down` has exited, `flap` is healthy and unhealthy in turn, `slow` is

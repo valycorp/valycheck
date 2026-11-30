@@ -222,6 +222,7 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                 }
                 Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
                 Kind::Docker => (docker_fields(form)),
+                Kind::Mqtt => (mqtt_fields(form)),
                 Kind::WebSocket => (websocket_fields(form)),
             }
         }
@@ -234,6 +235,21 @@ fn docker_fields(form: &MonitorForm) -> Markup {
         (text("Container", "container", &form.container, Some("Its name or id.")))
         (text("Docker host", "docker_host", &form.docker_host,
             Some("unix:///path/to/docker.sock or tcp://host:port; blank for unix:///var/run/docker.sock.")))
+    }
+}
+
+/// The fields of an MQTT check: the broker URL, the optional topic and
+/// payload text, and the timeout.
+fn mqtt_fields(form: &MonitorForm) -> Markup {
+    html! {
+        (text("Broker URL", "url", &form.url,
+            Some("Such as mqtt://user:password@host:1883. No TLS (mqtts://) yet.")))
+        (text("Topic", "topic", &form.topic,
+            Some("Wait for a message on this topic filter (a retained one counts); blank to only connect.")))
+        (text("Message contains", "contains", &form.contains,
+            Some("Text the message must contain; blank for any message. Needs a topic.")))
+        (text("Timeout", "timeout", &form.timeout,
+            Some("For connecting and waiting for the message together.")))
     }
 }
 
