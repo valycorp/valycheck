@@ -7,7 +7,8 @@
 //! `certificate = "insecure"`, and its expiry is recorded either way.
 
 use std::{
-    fmt,
+    fmt, io,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, LazyLock},
     time::Instant,
 };
@@ -30,8 +31,16 @@ use valycheck_core::{Outcome, SmtpCheck, SmtpTls, TlsPolicy, Verdict, cert_expir
 
 use crate::{down, not_after};
 
-/// What the check says in `EHLO`.
-const HELLO: &str = "EHLO localhost";
+/// The `EHLO` command for a connection from `local`. The client has no
+/// domain name of its own, so it gives its address as a literal, as RFC 5321
+/// asks; servers may reject a bare `localhost`.
+fn ehlo_command(local: io::Result<SocketAddr>) -> String {
+    match local.map(|addr| addr.ip().to_canonical()) {
+        Ok(IpAddr::V4(ip)) => format!("EHLO [{ip}]"),
+        Ok(IpAddr::V6(ip)) => format!("EHLO [IPv6:{ip}]"),
+        Err(_) => "EHLO localhost".to_owned(),
+    }
+}
 
 /// The longest reply line read; a longer one is cut there. SMTP allows 512.
 const MAX_LINE: u64 = 1024;
@@ -79,10 +88,11 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
     let tcp = TcpStream::connect((host, port))
         .await
         .map_err(|e| format!("connecting to {host}:{port} failed: {e}"))?;
+    let ehlo = ehlo_command(tcp.local_addr());
     match check.tls {
         SmtpTls::None => {
             let mut conn = BufReader::new(tcp);
-            hello(&mut conn).await?;
+            hello(&mut conn, &ehlo).await?;
             quit(&mut conn).await;
             Ok(None)
         }
@@ -90,14 +100,14 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             let tls = handshake(tcp, check).await?;
             let expires_at = expiry(&tls);
             let mut conn = BufReader::new(tls);
-            hello(&mut conn).await?;
+            hello(&mut conn, &ehlo).await?;
             quit(&mut conn).await;
             Ok(expires_at)
         }
         SmtpTls::Starttls => {
             let mut conn = BufReader::new(tcp);
-            let ehlo = hello(&mut conn).await?;
-            if !ehlo.offers("STARTTLS") {
+            let reply = hello(&mut conn, &ehlo).await?;
+            if !reply.offers("STARTTLS") {
                 return Err("the server does not offer STARTTLS".to_owned());
             }
             command(&mut conn, "STARTTLS", 220).await?;
@@ -106,7 +116,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             let tls = handshake(conn.into_inner(), check).await?;
             let expires_at = expiry(&tls);
             let mut conn = BufReader::new(tls);
-            command(&mut conn, HELLO, 250).await?;
+            command(&mut conn, &ehlo, 250).await?;
             quit(&mut conn).await;
             Ok(expires_at)
         }
@@ -117,11 +127,12 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
 /// `EHLO` reply.
 async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
+    ehlo: &str,
 ) -> Result<Reply, String> {
     expect(read_reply(conn, "greeting").await?, 220, "greeting")?;
     // A reply already sent would be read as the answer to `EHLO`.
     nothing_buffered(conn, "greeting")?;
-    command(conn, HELLO, 250).await
+    command(conn, ehlo, 250).await
 }
 
 /// Fails when the server sent more than the reply read last, `after`: a
@@ -371,13 +382,13 @@ mod tests {
     const IMPLICIT: Fixture = Fixture { implicit_tls: true, ..PLAIN };
 
     /// When the fixture's self-signed certificate expires.
-    const NOT_AFTER: &str = "2031-01-02T00:00:00Z";
+    const NOT_AFTER: &str = "2100-01-02T00:00:00Z";
 
     /// A TLS acceptor with a self-signed certificate for 127.0.0.1 that
     /// expires at [`NOT_AFTER`].
     fn acceptor() -> TlsAcceptor {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
-        params.not_after = rcgen::date_time_ymd(2031, 1, 2);
+        params.not_after = rcgen::date_time_ymd(2100, 1, 2);
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = params.self_signed(&key).unwrap();
         let config =
@@ -475,6 +486,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ehlo_gives_the_local_address_as_a_literal() {
+        let v4: SocketAddr = "192.0.2.7:4000".parse().unwrap();
+        assert_eq!(ehlo_command(Ok(v4)), "EHLO [192.0.2.7]");
+        let v6: SocketAddr = "[2001:db8::1]:4000".parse().unwrap();
+        assert_eq!(ehlo_command(Ok(v6)), "EHLO [IPv6:2001:db8::1]");
+        let mapped: SocketAddr = "[::ffff:192.0.2.7]:4000".parse().unwrap();
+        assert_eq!(ehlo_command(Ok(mapped)), "EHLO [192.0.2.7]");
+        assert_eq!(ehlo_command(Err(io::ErrorKind::Other.into())), "EHLO localhost");
+    }
+
     fn fixture_expiry() -> Timestamp {
         NOT_AFTER.parse().unwrap()
     }
@@ -486,7 +508,7 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert!(outcome.latency.is_some());
         assert_eq!(outcome.cert_expires_at, None);
-        assert_eq!(seen.await.unwrap(), ["EHLO localhost", "QUIT"]);
+        assert_eq!(seen.await.unwrap(), ["EHLO [127.0.0.1]", "QUIT"]);
     }
 
     #[tokio::test]
@@ -511,7 +533,10 @@ mod tests {
         let outcome = run(&check(port, SmtpTls::Starttls)).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
-        assert_eq!(seen.await.unwrap(), ["EHLO localhost", "STARTTLS", "EHLO localhost", "QUIT"]);
+        assert_eq!(
+            seen.await.unwrap(),
+            ["EHLO [127.0.0.1]", "STARTTLS", "EHLO [127.0.0.1]", "QUIT"]
+        );
     }
 
     #[tokio::test]
@@ -520,17 +545,17 @@ mod tests {
         let outcome = run(&check(port, SmtpTls::Tls)).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
-        assert_eq!(seen.await.unwrap(), ["EHLO localhost", "QUIT"]);
+        assert_eq!(seen.await.unwrap(), ["EHLO [127.0.0.1]", "QUIT"]);
     }
 
     #[tokio::test]
     async fn min_cert_days_fails_a_certificate_expiring_sooner() {
         let (port, _) = serve(STARTTLS).await;
         let outcome =
-            run(&SmtpCheck { min_cert_days: Some(10_000), ..check(port, SmtpTls::Starttls) }).await;
+            run(&SmtpCheck { min_cert_days: Some(40_000), ..check(port, SmtpTls::Starttls) }).await;
         assert_eq!(
             reason(&outcome),
-            "certificate expires at 2031-01-02T00:00:00Z, less than 10000 days away"
+            "certificate expires at 2100-01-02T00:00:00Z, less than 40000 days away"
         );
         assert_eq!(
             outcome.cert_expires_at,
@@ -543,10 +568,10 @@ mod tests {
     #[test]
     fn min_cert_days_measures_from_now() {
         let check = SmtpCheck { min_cert_days: Some(14), ..check(25, SmtpTls::Tls) };
-        let now: Timestamp = "2030-12-20T00:00:00Z".parse().unwrap();
+        let now: Timestamp = "2099-12-20T00:00:00Z".parse().unwrap();
         let outcome = judge(&check, Instant::now(), Some(fixture_expiry()), now);
         assert!(reason(&outcome).ends_with("less than 14 days away"), "{outcome:?}");
-        let earlier: Timestamp = "2030-12-01T00:00:00Z".parse().unwrap();
+        let earlier: Timestamp = "2099-12-01T00:00:00Z".parse().unwrap();
         assert_eq!(
             judge(&check, Instant::now(), Some(fixture_expiry()), earlier).verdict,
             Verdict::Up
@@ -572,7 +597,7 @@ mod tests {
         let (port, seen) = serve(PLAIN).await;
         let outcome = run(&check(port, SmtpTls::Starttls)).await;
         assert_eq!(reason(&outcome), "the server does not offer STARTTLS");
-        assert_eq!(seen.await.unwrap(), ["EHLO localhost"]);
+        assert_eq!(seen.await.unwrap(), ["EHLO [127.0.0.1]"]);
 
         let (port, _) =
             serve(Fixture { starttls: "454 4.7.0 TLS not available\r\n", ..STARTTLS }).await;
