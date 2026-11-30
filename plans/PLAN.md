@@ -443,15 +443,16 @@ own random token.
 
 ## Handoff: next session
 
-The GitHub repo `valycorp/valycheck` is defined in `~/projects/my-cloud/terraform/github/valycheck.tf`.
-It is created with `make plan && make apply` there (it needs `PG_CONN_STR`, `GITHUB_TOKEN` and 1Password).
-Then: `git remote add origin git@github.com:valycorp/valycheck.git`.
+State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker,
+Postgres, MySQL and Redis checks. `ops backlog` gives the overview of `.backlog/`.
 
-The work is in `.backlog/` (`ops backlog` for the overview). The tasks ready now are TASK-0009 (workspace scaffold)
-and TASK-0010 (docs). TASK-0013 (core types) is the bottleneck for phase 1.
+Open work, all ready to start:
 
-Next step is **phase 0**: scaffold this workspace from `~/projects/event0` conventions (Cargo workspace
-with edition 2024 + `[workspace.lints]`, `clippy.toml`, `rustfmt.toml`, `.ops.toml`, `mise.toml`,
-`.cargo/config.toml`, `.config/nextest.toml`, `deny.toml`, `backlog.config.yml`, `AGENTS.md` +
-`CLAUDE.md`, `.gitignore`, `LICENSE` Apache-2.0, `README.md`), with empty crates
-`core`, `checks`, `store`, `notify` and `web` plus the root binary, until `ops verify` and `ops qa` are green.
+- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044), SMTP server (TASK-0046) and SNMP (TASK-0047).
+  Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
+  monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
+  tests; the Docker and database checks are the most recent examples to follow.
+- **Phase 7** (by demand): chat receivers (TASK-0054), TOTP and API tokens (TASK-0055) and an optional Postgres
+  store (TASK-0056).
+
+Not decided yet: publishing the Docker image to GHCR.
