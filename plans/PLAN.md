@@ -395,6 +395,51 @@ own random token.
   the check runs `SET statement_timeout = <timeout ms>` on its connection before the query, because dropping the
   connection on a client-side timeout does not cancel the query on the server. The URL's `options` are not parsed
   to keep a `statement_timeout` of their own.
+- 2026-11-29: tags and groups on the monitor list (web only). Labels are the tags. `GET /` takes repeatable
+  `label=<matcher>` filters in the routes' matcher syntax (notify's `Matcher`; all must hold; an empty one is
+  ignored, an invalid one is a 400) and `group=<label name>`: one group per value of that label, monitors without it
+  last; absent or empty keeps the grouping by whole label set. Each group heading rolls its monitors up with the
+  status pages' `Overall` (paused and unchecked do not count) and shows how many are up; its labels link to the
+  view filtered by them. The view lives only in the URL (no saved views). The roll-up is rendered with the page and
+  is not live: rows update over SSE, the group pills on the next load.
+- 2026-11-29: SVG badges landed. The opt-in is a field on the core `Monitor`, `badges: bool` (default false), so a
+  file monitor sets `badges = true` in `valycheck.toml` and a UI monitor ticks "Public badges" in the form; the store
+  keeps it in a `monitors.badges` column (migration 0006). It is not tied to status pages: a monitor can have
+  badges without being on a page, and the reverse. Badges are addressed by monitor id (a file monitor's id is its
+  name; a UI monitor's id is random): `/badge/<id>/status.svg` (current health, labelled with the name; pending reads
+  "degraded"), `/badge/<id>/uptime/{24h,7d,30d,1y}.svg` and `/badge/<id>/response.svg` (average latency over 24h),
+  read from the rollups like the charts, so they lag as the charts do: 24h and response by a few minutes, 7d
+  and 30d by up to the newest hour, 1y by up to the newest day. A monitor without badges, an unknown id
+  and an unknown range all answer the same bare `404`, so badges enumerate nothing. Badges are shields.io's flat
+  style drawn by a maud view; text widths are estimated per character class of 11px Verdana and fitted with
+  `textLength`, so no font metrics are embedded. Responses carry `Cache-Control: max-age=60`,
+  `Content-Security-Policy: default-src 'none'` and `nosniff`.
+- 2026-11-29: maintenance windows landed (`valycheck_notify::Window`, store migration 0007). A window has a name,
+  label `matchers` (route syntax, matched against a monitor's alert labels, so `monitor = api` picks one monitor; none
+  covers every monitor) and a schedule: `once = { start, end }` (RFC 3339 with an offset) or `recurring = { at, duration,
+  timezone, weekdays }` (local time of day in an IANA zone, every day when `weekdays` is empty, at most a week long).
+  A recurring start follows DST: a start inside a spring-forward gap moves forward by the gap, one repeated by
+  fall-back is the first; the duration is elapsed time. jiff's `tzdb-bundle-always` embeds the time zone database
+  (one small crate, `jiff-tzdb`), so zones resolve the same in the slim image with no zoneinfo. The scheduler checks
+  the windows at each beat: a covered monitor moves to `Maintenance` (published as `Event::State`, which resolves its
+  open alert in `forward`), its beats emit no transition, and its first beat after the window starts again from Up;
+  so a window is entered or left at the monitor's next beat, not at its exact boundary. The dispatcher also mutes
+  (keeps open, groups nowhere) an alert that fires while a window covers it, which covers the race at a window's start.
+  `[[maintenance]]` tables live in `valycheck.toml` and reload on SIGHUP; the web UI (`/maintenance`) lists them
+  read-only and adds or deletes one-off windows only (local start and end in a chosen zone), stored and re-read
+  through `valycheck_web::MaintenanceControl`. Not done yet: recurring windows from the UI, editing a window, and
+  pruning ended UI windows.
+- 2026-11-29: Docker check landed (`check = { docker = { container = "web", host = "unix:///var/run/docker.sock" } }`).
+  No bollard: its tree (hyperlocal, serde_with, a generated API model) is far more than one `GET
+  /containers/{name}/json` needs. The check speaks HTTP/1.1 itself with hyper's one-connection client
+  (`hyper::client::conn::http1`, plus `hyper-util` for the tokio adapter and `http-body-util` for a 1 MiB body
+  limit); all three were already in the lock file through reqwest and axum, so no new crate is compiled. `host` is
+  written as Docker's `DOCKER_HOST`: `unix:///abs/path` (the default) or `tcp://host:port` as plain HTTP; TLS to the
+  daemon is not supported. The container is a `ContainerName` checked in core against Docker's name charset
+  (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`, at most 255), so it goes into the request path unescaped and cannot leave it. Up
+  means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
+  (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
+  10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
 
 ## Handoff: next session
 

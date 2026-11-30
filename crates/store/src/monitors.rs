@@ -41,6 +41,7 @@ fn decode(row: &SqliteRow) -> Result<Monitor> {
         retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
         labels: serde_json::from_str::<Labels>(&labels).map_err(|e| Error::corrupt("labels", e))?,
         source: source_from_db(&source)?,
+        badges: row.try_get("badges")?,
         check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
     })
 }
@@ -59,8 +60,8 @@ impl Store {
     pub async fn insert_monitor(&self, monitor: &Monitor) -> Result<()> {
         let enc = Encoded::new(monitor)?;
         sqlx::query(
-            "INSERT INTO monitors (id, name, interval, retries, labels, source, check_json) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO monitors (id, name, interval, retries, labels, source, badges, check_json) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(monitor.id.as_str())
         .bind(&monitor.name)
@@ -68,6 +69,7 @@ impl Store {
         .bind(i64::from(monitor.retries))
         .bind(enc.labels)
         .bind(source_to_db(monitor.source))
+        .bind(monitor.badges)
         .bind(enc.check)
         .execute(&self.pool)
         .await?;
@@ -84,13 +86,14 @@ impl Store {
         let enc = Encoded::new(monitor)?;
         let done = sqlx::query(
             "UPDATE monitors SET name = ?, interval = ?, retries = ?, labels = ?, source = ?, \
-             check_json = ? WHERE id = ?",
+             badges = ?, check_json = ? WHERE id = ?",
         )
         .bind(&monitor.name)
         .bind(enc.interval)
         .bind(i64::from(monitor.retries))
         .bind(enc.labels)
         .bind(source_to_db(monitor.source))
+        .bind(monitor.badges)
         .bind(enc.check)
         .bind(monitor.id.as_str())
         .execute(&self.pool)
@@ -113,10 +116,11 @@ impl Store {
         }
         let enc = Encoded::new(monitor)?;
         let done = sqlx::query(
-            "INSERT INTO monitors (id, name, interval, retries, labels, source, check_json) \
-             VALUES (?, ?, ?, ?, ?, 'file', ?) \
+            "INSERT INTO monitors (id, name, interval, retries, labels, source, badges, check_json) \
+             VALUES (?, ?, ?, ?, ?, 'file', ?, ?) \
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, interval = excluded.interval, \
-             retries = excluded.retries, labels = excluded.labels, check_json = excluded.check_json \
+             retries = excluded.retries, labels = excluded.labels, badges = excluded.badges, \
+             check_json = excluded.check_json \
              WHERE monitors.source = 'file'",
         )
         .bind(monitor.id.as_str())
@@ -124,6 +128,7 @@ impl Store {
         .bind(enc.interval)
         .bind(i64::from(monitor.retries))
         .bind(enc.labels)
+        .bind(monitor.badges)
         .bind(enc.check)
         .execute(&self.pool)
         .await;
@@ -141,7 +146,7 @@ impl Store {
     ///
     /// When the query fails or the stored monitor no longer decodes.
     pub async fn monitor(&self, id: &MonitorId) -> Result<Option<Monitor>> {
-        sqlx::query("SELECT id, name, interval, retries, labels, source, check_json FROM monitors WHERE id = ?")
+        sqlx::query("SELECT id, name, interval, retries, labels, source, badges, check_json FROM monitors WHERE id = ?")
             .bind(id.as_str())
             .fetch_optional(&self.pool)
             .await?
@@ -156,7 +161,7 @@ impl Store {
     ///
     /// When the query fails or a stored monitor no longer decodes.
     pub async fn monitors(&self) -> Result<Vec<Monitor>> {
-        sqlx::query("SELECT id, name, interval, retries, labels, source, check_json FROM monitors ORDER BY name")
+        sqlx::query("SELECT id, name, interval, retries, labels, source, badges, check_json FROM monitors ORDER BY name")
             .fetch_all(&self.pool)
             .await?
             .iter()
@@ -197,6 +202,7 @@ pub(crate) mod tests {
             retries: 2,
             labels: Labels::from([("env".to_owned(), "prod".to_owned())]),
             source: Source::File,
+            badges: false,
             check: Check::Tcp(TcpCheck { host: "db.internal".to_owned(), port: 5432 }),
         }
     }
@@ -209,6 +215,7 @@ pub(crate) mod tests {
             retries: 0,
             labels: Labels::new(),
             source: Source::Ui,
+            badges: false,
             check: Check::Http(HttpCheck {
                 url: "https://example.com".to_owned(),
                 method: Method::Head,
@@ -231,6 +238,7 @@ pub(crate) mod tests {
 
         b.name = "c".to_owned();
         b.retries = 5;
+        b.badges = true;
         assert!(store.update_monitor(&b).await.unwrap());
         assert_eq!(store.monitor(&b.id).await.unwrap(), Some(b.clone()));
         assert!(!store.update_monitor(&http_ui("missing", "m")).await.unwrap());
@@ -258,6 +266,7 @@ pub(crate) mod tests {
         assert_eq!(store.monitors().await.unwrap(), [api.clone()]);
 
         api.retries = 7;
+        api.badges = true;
         api.labels.insert("team".to_owned(), "core".to_owned());
         store.upsert_file_monitor(&api).await.unwrap();
         assert_eq!(store.monitors().await.unwrap(), [api]);

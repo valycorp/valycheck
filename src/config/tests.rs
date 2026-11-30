@@ -349,3 +349,24 @@ fn invalid_status_pages_get_a_pointed_error() {
     assert_invalid(&STATUS_PAGE.replace("matchers", "match"), &["unknown field `match`"]);
     assert_invalid(&STATUS_PAGE.replace("env = prod", "env =~ prod"), &["regular expressions"]);
 }
+
+#[test]
+fn maintenance_windows_parse_and_names_are_unique() {
+    let window = |name: &str| {
+        format!(
+            "[[maintenance]]\nname = \"{name}\"\nmatchers = [\"env = prod\"]\n\
+             recurring = {{ at = \"02:00\", duration = \"1h\", timezone = \"Europe/Lisbon\" }}\n\n"
+        )
+    };
+    let config = FileConfig::parse(&format!("{}{}", window("nightly"), window("weekly"))).unwrap();
+    let names: Vec<&str> = config.maintenance.iter().map(Window::name).collect();
+    assert_eq!(names, ["nightly", "weekly"]);
+    let summary = settings(&[]).summary(&config);
+    assert!(summary.contains("maintenance = nightly, weekly\n"), "{summary}");
+
+    let err =
+        FileConfig::parse(&format!("{}{}", window("nightly"), window("nightly"))).unwrap_err();
+    assert!(err.contains("maintenance window name `nightly` is used more than once"), "{err}");
+    let err = FileConfig::parse("[[maintenance]]\nname = \"x\"\n").unwrap_err();
+    assert!(err.contains("exactly one of"), "{err}");
+}

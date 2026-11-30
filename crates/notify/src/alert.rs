@@ -135,6 +135,7 @@ const fn check_kind(check: &Check) -> &'static str {
         Check::Postgres(_) => "postgres",
         Check::Mysql(_) => "mysql",
         Check::Redis(_) => "redis",
+        Check::Docker(_) => "docker",
     }
 }
 

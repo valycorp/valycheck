@@ -11,11 +11,15 @@
 # running config stays.
 
 # An HTTPS page: up when every assertion holds. Without `assert`, any 2xx is up.
+# `badges = true` serves its SVG badges to anyone (off by default):
+# /badge/website/status.svg, /badge/website/uptime/30d.svg (24h, 7d, 30d, 1y)
+# and /badge/website/response.svg.
 [[monitor]]
 name = "website"
 interval = "1m"
 retries = 2
 labels = { team = "web", env = "prod" }
+badges = true
 
 [monitor.check.http]
 url = "https://example.com/"
@@ -94,6 +98,17 @@ interval = "30s"
 labels = { team = "core", env = "prod" }
 check = { redis = { url = "redis://:secret@cache.example.com:6379/0" } }
 
+# A Docker container: up while it runs and, when it has a health check, is
+# healthy. `host` is the Docker Engine API, unix:///var/run/docker.sock when
+# left out, or tcp://host:port (plain HTTP, no TLS). valycheck needs
+# permission to connect to the socket, which takes write access (the docker
+# group; a socket mounted into its container must keep that for its user).
+[[monitor]]
+name = "app-container"
+interval = "1m"
+labels = { team = "infra", env = "prod" }
+check = { docker = { container = "app" } }
+
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.
@@ -124,3 +139,18 @@ continue = true
 match = { team = "infra" }
 receiver = "chat"
 group_wait = "1m"
+
+# Maintenance windows: while one covers a monitor (all its matchers match the
+# monitor's labels, or its name as `monitor`; none covers every monitor) the
+# monitor is in maintenance and alerts nobody. One-off windows take
+# RFC 3339 times with an offset; recurring ones a local time of day in an IANA
+# time zone (daylight saving time included), every day or on `weekdays`.
+[[maintenance]]
+name = "database upgrade"
+matchers = ["monitor = database"]
+once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00Z" }
+
+[[maintenance]]
+name = "weekend backups"
+matchers = ["team = infra"]
+recurring = { at = "03:00", duration = "1h", timezone = "Europe/Lisbon", weekdays = ["sat", "sun"] }

@@ -58,11 +58,15 @@ impl Overall {
     /// do not count.
     #[must_use]
     pub fn of(entries: &[Entry]) -> Self {
-        let healths: Vec<Health> = entries
-            .iter()
-            .filter_map(|entry| entry.health)
-            .filter(|health| *health != Health::Paused)
-            .collect();
+        Self::of_healths(entries.iter().map(|entry| entry.health))
+    }
+
+    /// The state of monitors with these healths together (`None`: never
+    /// checked). Paused and never-checked monitors do not count.
+    #[must_use]
+    pub fn of_healths(healths: impl IntoIterator<Item = Option<Health>>) -> Self {
+        let healths: Vec<Health> =
+            healths.into_iter().flatten().filter(|health| *health != Health::Paused).collect();
         let down = healths.iter().filter(|h| **h == Health::Down).count();
         if down > 0 {
             return if down == healths.len() { Self::MajorOutage } else { Self::PartialOutage };

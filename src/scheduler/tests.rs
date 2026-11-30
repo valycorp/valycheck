@@ -124,6 +124,7 @@ fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
         retries,
         labels: Labels::new(),
         source: Source::File,
+        badges: false,
         check: Check::Tcp(TcpCheck { host: host.to_owned(), port: 80 }),
     }
 }
@@ -594,4 +595,77 @@ async fn startup_pauses_monitors_gone_from_the_file_and_revives_returning_ones()
     assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
     assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
     assert_eq!(store.state(&MonitorId::new("c")).await.unwrap(), Some(Health::Paused));
+}
+
+/// Each of `monitor`'s events as its kind and the health it carries.
+fn healths(events: &[Event], monitor: &str) -> Vec<(&'static str, Health)> {
+    events
+        .iter()
+        .filter(|e| e.monitor().as_str() == monitor)
+        .map(|e| match e {
+            Event::State { health, .. } => ("state", *health),
+            Event::Beat(beat) => ("beat", beat.health),
+            Event::Transition { transition, .. } => ("transition", transition.to),
+        })
+        .collect()
+}
+
+/// A window over `team = db` from a day ago until a day from now.
+fn db_window() -> Windows {
+    let now = Timestamp::now();
+    let day = Duration::from_hours(24);
+    let matchers = vec!["team = db".parse().unwrap()];
+    let (start, end) = (now.checked_sub(day).unwrap(), now.checked_add(day).unwrap());
+    std::iter::once(valycheck_notify::Window::once("upgrade", matchers, start, end).unwrap())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_monitor_in_a_maintenance_window_never_transitions_and_resumes_after() {
+    let mut db = tcp("db", "db.test", 30, 0);
+    db.labels.insert("team".to_owned(), "db".to_owned());
+    let repo = Memory::with(&[db, tcp("api", "api.test", 30, 0)]);
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    // Down throughout: the first four checks of each monitor.
+    let outcomes = Mutex::new(vec![down(); 8].into());
+    let script = Script { outcomes, calls: calls_tx, hang: false, in_flight: Arc::default() };
+    let (windows, maintenance) = watch::channel(db_window());
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) = Scheduler::new(Arc::clone(&repo), script, shutdown.clone());
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.with_maintenance(maintenance).run());
+
+    // Two beats each in the window; under the paused clock each call's beat
+    // is stored and published before the call is seen here.
+    for _ in 0..4 {
+        within(calls.recv()).await.unwrap();
+    }
+    // The window is gone: two more each.
+    windows.send_replace(Windows::default());
+    for _ in 0..4 {
+        within(calls.recv()).await.unwrap();
+    }
+    tokio::task::yield_now().await;
+    shutdown.cancel();
+    within(supervisor).await.unwrap();
+    let seen = drain(&mut events);
+
+    let db = healths(&seen, "db");
+    assert_eq!(
+        db[..7],
+        [
+            ("state", Health::Up),
+            ("state", Health::Maintenance),
+            ("beat", Health::Maintenance),
+            ("beat", Health::Maintenance),
+            // Out of the window: from Up, and down at once.
+            ("state", Health::Up),
+            ("beat", Health::Down),
+            ("transition", Health::Down),
+        ],
+        "{db:?}"
+    );
+    // Not covered, the other monitor went down at its first beat.
+    let api = healths(&seen, "api");
+    assert_eq!(api[1..3], [("beat", Health::Down), ("transition", Health::Down)], "{api:?}");
 }

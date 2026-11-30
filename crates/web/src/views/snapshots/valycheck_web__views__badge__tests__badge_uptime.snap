@@ -1,0 +1,31 @@
+---
+source: crates/web/src/views/badge.rs
+expression: "svg(\"uptime 30d\", \"99.95%\", Color::BrightGreen)"
+---
+<svg xmlns="http://www.w3.org/2000/svg" width="125" height="20" role="img" aria-label="uptime 30d: 99.95%">
+<title>uptime 30d: 99.95%</title>
+<linearGradient id="s" x2="0" y2="100%">
+<stop offset="0" stop-color="#bbb" stop-opacity=".1">
+</stop>
+<stop offset="1" stop-opacity=".1">
+</stop>
+</linearGradient>
+<clipPath id="r">
+<rect width="125" height="20" rx="3" fill="#fff">
+</rect>
+</clipPath>
+<g clip-path="url(#r)">
+<rect width="73" height="20" fill="#555">
+</rect>
+<rect x="73" width="52" height="20" fill="#4c1">
+</rect>
+<rect width="125" height="20" fill="url(#s)">
+</rect>
+</g>
+<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+<text aria-hidden="true" x="365" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="630">uptime 30d</text>
+<text x="365" y="140" transform="scale(.1)" textLength="630">uptime 30d</text>
+<text aria-hidden="true" x="990" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="420">99.95%</text>
+<text x="990" y="140" transform="scale(.1)" textLength="420">99.95%</text>
+</g>
+</svg>

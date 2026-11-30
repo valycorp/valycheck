@@ -2,8 +2,10 @@
 
 pub(crate) mod alerts;
 pub mod auth;
+pub mod badge;
 pub mod charts;
 pub mod layout;
+pub(crate) mod maintenance;
 pub(crate) mod monitor_detail;
 pub(crate) mod monitor_form;
 pub mod monitors;

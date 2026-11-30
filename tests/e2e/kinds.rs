@@ -218,3 +218,35 @@ async fn database_monitors() {
     }
     app.stop().await;
 }
+
+fn docker(host: &str, container: &str) -> String {
+    format!("{{ docker = {{ container = \"{container}\", host = \"{host}\" }} }}")
+}
+
+/// Docker monitors against a mock Docker Engine API on a Unix socket. A
+/// slow answer within the check's timeout is up, and its latency shows the
+/// wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn docker_monitors() {
+    let (_dir, host) = fixtures::docker_server();
+    let config = [
+        monitor("docker-up", 0, &docker(&host, "up")),
+        monitor("docker-down", 0, &docker(&host, "down")),
+        monitor("docker-flapping", 0, &docker(&host, "flap")),
+        monitor("docker-slow", 0, &docker(&host, "slow")),
+        monitor("docker-retries", 2, &docker(&host, "gone")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    app.expect(&store, "docker-up", UP, &[]).await;
+    let down = app.expect(&store, "docker-down", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&down[0]), "container down is exited");
+    app.expect(&store, "docker-flapping", FLAPPING, FLAPS).await;
+    let slow = app.expect(&store, "docker-slow", UP, &[]).await;
+    assert!(slow.iter().all(|beat| beat.outcome.latency >= Some(SLOW)), "{slow:?}");
+    let retries = app.expect(&store, "docker-retries", RETRIES, RETRIED).await;
+    assert!(reason(&retries[0]).starts_with("no container gone"), "{retries:?}");
+    app.stop().await;
+}

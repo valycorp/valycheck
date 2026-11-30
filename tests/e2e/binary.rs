@@ -22,8 +22,7 @@ fn the_example_config_passes_check_config() {
         sandbox.command().arg("--check-config").arg("--config").arg(example()).output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let monitors =
-        "monitors = website, api, database, dns, gateway, nightly-backup, postgres, mysql, cache\n";
+    let monitors = "monitors = website, api, database, dns, gateway, nightly-backup, postgres, mysql, cache, app-container\n";
     assert!(stdout.contains(monitors), "{stdout}");
     assert!(stdout.contains("receivers = chat, oncall-mail\n"), "{stdout}");
 }
@@ -35,7 +34,8 @@ async fn the_example_config_runs_and_serves_metrics_monitors() {
     assert_eq!(get(app.addr, "/healthz", &[]).await.body, "ok");
     let response = get(app.addr, "/metrics/monitors", &[]).await;
     assert_eq!(response.status, 200, "{response:?}");
-    for name in ["website", "api", "database", "dns", "gateway", "nightly-backup"] {
+    for name in ["website", "api", "database", "dns", "gateway", "nightly-backup", "app-container"]
+    {
         let series = format!("valycheck_monitor_health{{monitor=\"{name}\",");
         assert!(response.body.contains(&series), "no {series} in:\n{}", response.body);
     }

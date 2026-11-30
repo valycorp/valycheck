@@ -129,12 +129,22 @@ struct Harness {
 
 impl Harness {
     fn start(routes: RouteTree, store: Arc<Memory>, origin: Timestamp) -> Self {
+        Self::muting(routes, store, origin, watch::channel(Windows::default()).1)
+    }
+
+    /// As [`Harness::start`], muting by the windows `maintenance` holds.
+    fn muting(
+        routes: RouteTree,
+        store: Arc<Memory>,
+        origin: Timestamp,
+        maintenance: watch::Receiver<Windows>,
+    ) -> Self {
         let recorder = Arc::new(Recorder::default());
         let clock = Clock::starting_at(origin);
         let cancel = CancellationToken::new();
         let (dispatcher, handle) =
             Dispatcher::new(routes, store.clone(), recorder.clone(), clock, cancel.clone());
-        let task = tokio::spawn(dispatcher.run());
+        let task = tokio::spawn(dispatcher.with_maintenance(maintenance).run());
         Self { handle, cancel, task, recorder, store, clock, start: Instant::now() }
     }
 
@@ -421,4 +431,97 @@ async fn the_store_keeps_what_the_dispatcher_restores() {
     };
     AlertStore::record_send(&store, &send).await.unwrap();
     assert_eq!(AlertStore::last_sends(&store).await.unwrap(), [send]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_alert_firing_in_a_maintenance_window_is_muted() {
+    let recorder = Arc::new(Recorder::default());
+    let clock = Clock::starting_at(origin());
+    let cancel = CancellationToken::new();
+    let end = later(origin(), Duration::from_secs(600));
+    let window =
+        crate::Window::once("db upgrade", vec!["team = db".parse().unwrap()], origin(), end)
+            .unwrap();
+    let (windows, maintenance) = watch::channel(std::iter::once(window).collect::<Windows>());
+    let (dispatcher, handle) = Dispatcher::new(
+        route("group_wait = \"10s\""),
+        Arc::new(Memory::default()),
+        recorder.clone(),
+        clock,
+        cancel.clone(),
+    );
+    let task = tokio::spawn(dispatcher.with_maintenance(maintenance).run());
+    let start = Instant::now();
+    let until =
+        |secs| tokio::time::sleep_until(start.checked_add(Duration::from_secs(secs)).unwrap());
+    let go = async |monitor: &Monitor, from, to| {
+        handle.transition(monitor, Transition { from, to, at: clock.now() }).await.unwrap();
+    };
+    let (db, api) = (monitor("db", "db"), monitor("api", "core"));
+
+    // In the window: the db alert is muted, the api one (not covered) is not.
+    go(&db, Health::Up, Health::Down).await;
+    go(&api, Health::Up, Health::Down).await;
+    until(60).await;
+    let sent = |recorder: &Recorder| -> Vec<(AlertState, String)> {
+        let sent = recorder.sent.lock().unwrap();
+        sent.iter()
+            .flat_map(|(_, n)| n.alerts.iter().map(|a| (a.state(), a.labels()["monitor"].clone())))
+            .collect()
+    };
+    assert_eq!(sent(&recorder), [(Firing, "api".to_owned())]);
+    // Its resolution tells nobody: nobody heard it fire.
+    go(&db, Health::Down, Health::Up).await;
+    until(900).await;
+    assert_eq!(sent(&recorder), [(Firing, "api".to_owned())]);
+
+    // After the window, the same alert notifies again.
+    go(&db, Health::Up, Health::Down).await;
+    until(1000).await;
+    assert_eq!(sent(&recorder).last(), Some(&(Firing, "db".to_owned())));
+    drop(windows);
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+/// Windows of one window covering team `db` for the first `secs` after
+/// [`origin`].
+fn db_window(secs: u64) -> Windows {
+    let end = later(origin(), Duration::from_secs(secs));
+    let matchers = vec!["team = db".parse().unwrap()];
+    std::iter::once(crate::Window::once("db upgrade", matchers, origin(), end).unwrap()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_muted_alert_still_firing_after_the_window_notifies() {
+    let (windows, maintenance) = watch::channel(db_window(600));
+    let h = Harness::muting(route("group_wait = \"10s\""), Arc::default(), origin(), maintenance);
+    let db = monitor("db", "db");
+    h.down(&db).await;
+    h.until(599).await;
+    assert_eq!(h.sent(), []);
+    // Still down, with no transition: grouped once the window is over.
+    h.until(661).await;
+    assert_eq!(h.sent(), [(600, Firing, names(&["db"]))]);
+    drop(windows);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_muted_resolution_stays_out_of_a_shared_group() {
+    let (windows, maintenance) = watch::channel(db_window(600));
+    let tree = route("group_by = [\"alertname\"]\ngroup_wait = \"10s\"\ngroup_interval = \"1m\"");
+    let h = Harness::muting(tree, Arc::default(), origin(), maintenance);
+    let (db, api) = (monitor("db", "db"), monitor("api", "core"));
+    h.down(&api).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    // db fires and resolves in the window: api's group never hears of it.
+    h.down(&db).await;
+    h.until(30).await;
+    h.up(&db).await;
+    h.until(900).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    drop(windows);
+    h.stop().await;
 }

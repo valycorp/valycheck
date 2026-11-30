@@ -20,6 +20,7 @@ use valycheck_core::{
     Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
     MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
 };
+use valycheck_core::{ContainerName, DockerCheck, DockerHost};
 
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,11 +42,13 @@ pub(crate) enum Kind {
     Mysql,
     /// [`Check::Redis`].
     Redis,
+    /// [`Check::Docker`].
+    Docker,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -54,6 +57,7 @@ impl Kind {
         Self::Postgres,
         Self::Mysql,
         Self::Redis,
+        Self::Docker,
     ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
@@ -67,6 +71,7 @@ impl Kind {
             Self::Postgres => "postgres",
             Self::Mysql => "mysql",
             Self::Redis => "redis",
+            Self::Docker => "docker",
         }
     }
 
@@ -81,6 +86,7 @@ impl Kind {
             Self::Postgres => "PostgreSQL",
             Self::Mysql => "MySQL",
             Self::Redis => "Redis",
+            Self::Docker => "Docker",
         }
     }
 
@@ -100,6 +106,7 @@ impl Kind {
             Check::Postgres(_) => Self::Postgres,
             Check::Mysql(_) => Self::Mysql,
             Check::Redis(_) => Self::Redis,
+            Check::Docker(_) => Self::Docker,
         }
     }
 }
@@ -138,6 +145,8 @@ pub(crate) struct MonitorForm {
     pub retries: String,
     /// `key=value`, one per line.
     pub labels: String,
+    /// Whether the badges are public: the checkbox was sent.
+    pub badges: bool,
     pub url: String,
     pub method: String,
     /// `Name: value`, one per line.
@@ -156,6 +165,10 @@ pub(crate) struct MonitorForm {
     pub grace: String,
     /// The SQL a database check runs.
     pub query: String,
+    /// A Docker container name or id.
+    pub container: String,
+    /// A Docker host; blank for the default socket.
+    pub docker_host: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -210,6 +223,7 @@ impl MonitorForm {
                 ("interval", _) => form.interval = value,
                 ("retries", _) => form.retries = value,
                 ("labels", _) => form.labels = value,
+                ("badges", _) => form.badges = true,
                 ("url", _) => form.url = value,
                 ("method", _) => form.method = value,
                 ("headers", _) => form.headers = value,
@@ -224,6 +238,8 @@ impl MonitorForm {
                 ("expected", _) => form.expected = value,
                 ("grace", _) => form.grace = value,
                 ("query", _) => form.query = value,
+                ("container", _) => form.container = value,
+                ("docker_host", _) => form.docker_host = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
@@ -252,6 +268,7 @@ impl MonitorForm {
             interval: monitor.interval.to_string(),
             retries: monitor.retries.to_string(),
             labels: lines(monitor.labels.iter().map(|(k, v)| format!("{k}={v}"))),
+            badges: monitor.badges,
             ..Self::new(kind)
         };
         match &monitor.check {
@@ -288,6 +305,10 @@ impl MonitorForm {
             Check::Redis(redis) => {
                 form.url.clone_from(&redis.url);
                 form.timeout = redis.timeout.to_string();
+            }
+            Check::Docker(docker) => {
+                form.container = docker.container.to_string();
+                form.docker_host = docker.host.to_string();
             }
         }
         form
@@ -331,8 +352,20 @@ impl MonitorForm {
                 url: required("URL", &self.url)?.to_owned(),
                 timeout: self.database_timeout()?,
             }),
+            Kind::Docker => Check::Docker(DockerCheck {
+                container: parsed::<ContainerName>(
+                    "Container",
+                    required("Container", &self.container)?,
+                )?,
+                host: optional(&self.docker_host)
+                    .map(|h| parsed::<DockerHost>("Docker host", h))
+                    .transpose()?
+                    .unwrap_or_default(),
+            }),
         };
-        let monitor = Monitor { id, name, interval, retries, labels, source: Source::Ui, check };
+        let badges = self.badges;
+        let monitor =
+            Monitor { id, name, interval, retries, labels, source: Source::Ui, badges, check };
         monitor.check_rules().map_err(|rule| FormError(sentence(&rule)))?;
         Ok(monitor)
     }
@@ -450,6 +483,11 @@ fn duration(label: &str, value: &str) -> Parsed<Interval> {
     value.trim().parse().map_err(|e| FormError(format!("{label}: {e}")))
 }
 
+/// `value` parsed by `T`'s own `FromStr`, whose error says what is wrong.
+fn parsed<T: FromStr<Err: fmt::Display>>(label: &str, value: &str) -> Parsed<T> {
+    value.trim().parse().map_err(|e| FormError(format!("{label}: {e}")))
+}
+
 fn number<T: FromStr>(label: &str, value: &str, expected: &str) -> Parsed<T> {
     let value = value.trim();
     value.parse().or_else(|_| error(format!("{label}: `{value}` is not {expected}.")))
@@ -523,6 +561,7 @@ mod tests {
             retries: 2,
             labels: Labels::from([("env".to_owned(), "prod".to_owned())]),
             source: Source::Ui,
+            badges: true,
             check,
         }
     }
@@ -565,6 +604,7 @@ assert = [
             ),
             check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
             check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
+            check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -632,6 +672,25 @@ assert = [
                 },
             ]
         );
+    }
+
+    #[test]
+    fn badges_are_public_only_when_the_checkbox_is_sent() {
+        let fields = || {
+            let pairs = [
+                ("kind", "tcp"),
+                ("name", "db"),
+                ("interval", "30s"),
+                ("host", "db"),
+                ("port", "1"),
+            ];
+            pairs.map(|(key, value)| pair(key, value)).to_vec()
+        };
+        let off = MonitorForm::from_pairs(fields()).unwrap();
+        assert!(!parse(&off).unwrap().badges);
+        let mut checked = fields();
+        checked.push(pair("badges", "on"));
+        assert!(parse(&MonitorForm::from_pairs(checked).unwrap()).unwrap().badges);
     }
 
     #[test]
@@ -706,5 +765,17 @@ assert = [
         push.name = "cron".to_owned();
         push.grace = "0s".to_owned();
         assert!(parse(&push).unwrap_err().0.starts_with("Grace: invalid duration `0s`"));
+
+        let mut docker = MonitorForm::new(Kind::Docker);
+        docker.name = "c".to_owned();
+        docker.container = "a/b".to_owned();
+        let err = parse(&docker).unwrap_err().0;
+        assert!(err.starts_with("Container: invalid container name `a/b`"), "{err}");
+        docker.container = "web".to_owned();
+        docker.docker_host = "/var/run/docker.sock".to_owned();
+        let err = parse(&docker).unwrap_err().0;
+        assert!(err.starts_with("Docker host: invalid Docker host"), "{err}");
+        docker.docker_host = String::new();
+        assert_eq!(parse(&docker).unwrap().check, check(r#"docker = { container = "web" }"#));
     }
 }

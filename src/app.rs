@@ -1,8 +1,9 @@
 //! The running monitor: store, scheduler, alerting, web server and upkeep
 //! job, wired together and stopped together.
 //!
-//! [`run`] opens the store, syncs the file monitors into it, builds the
-//! receivers, binds the listener, then starts the alert dispatcher, the
+//! [`run`] opens the store, syncs the file monitors into it, loads the
+//! maintenance windows, builds the receivers, binds the listener, then
+//! starts the alert dispatcher, the
 //! scheduler with its transitions forwarded to the dispatcher, the web server
 //! over both, the transition log, the rollup and retention job, and the
 //! SIGHUP reloader. It returns after SIGINT or SIGTERM, or when the web
@@ -15,6 +16,7 @@ use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::{
     net::TcpListener,
     signal::unix::{Signal, SignalKind, signal},
+    task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 use valycheck_store::Store;
@@ -25,6 +27,7 @@ use crate::{
     config::{self, FileConfig, Settings},
     control::Control,
     jobs,
+    maintenance::Maintenance,
     scheduler::{self, Checks, Handle, Scheduler},
 };
 
@@ -50,15 +53,8 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
     let shutdown = CancellationToken::new();
-    let metrics = Metrics::default();
-    let base_url = settings.base_url.clone().unwrap_or_default();
-    let (alerts, dispatcher) =
-        Alerts::start(&file, store.clone(), metrics.clone(), &base_url, shutdown.clone())?;
-    let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
-    let scheduler = scheduler.with_metrics(metrics.clone());
-    let control = Control::new(handle.clone(), alerts.handle());
-    let state = web_state(&settings, &file, store.clone(), control, metrics.clone());
-    let state = alerts.wire_web(state);
+    let Parts { metrics, maintenance, alerts, dispatcher, scheduler, handle, state } =
+        Parts::build(&settings, &file, &store, &shutdown).await?;
 
     tokio::spawn(scheduler::log_transitions(handle.subscribe()));
     let events = handle.subscribe();
@@ -68,8 +64,14 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     let retention = settings.retention.as_duration();
     let upkeep = tokio::spawn(jobs::upkeep(store.clone(), retention, metrics, shutdown.clone()));
     crate::backup::spawn(&settings, &store, &shutdown);
-    let reloader =
-        Reloader { path: settings.config, current: file, store: store.clone(), handle, alerts };
+    let reloader = Reloader {
+        path: settings.config,
+        current: file,
+        store: store.clone(),
+        handle,
+        alerts,
+        maintenance,
+    };
     let reloader = tokio::spawn(reloader.run(hangup, shutdown.clone()));
     let mut web = tokio::spawn(valycheck_web::serve(listener, state, shutdown.clone()));
     tracing::info!("valycheck started");
@@ -92,6 +94,49 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     store.close().await;
     served?.map_err(|e| format!("web server failed: {e}"))?;
     Ok(())
+}
+
+/// What [`run`] builds before it starts the tasks around them.
+struct Parts {
+    metrics: Metrics,
+    maintenance: Maintenance,
+    alerts: Alerts,
+    /// The dispatcher's task, already running.
+    dispatcher: JoinHandle<()>,
+    scheduler: Scheduler<Store, Checks>,
+    handle: Handle,
+    state: AppState,
+}
+
+impl Parts {
+    /// The shared metrics, the maintenance windows, alerting (its dispatcher
+    /// spawned), the scheduler and the web server's state, all stopping on
+    /// `shutdown`.
+    async fn build(
+        settings: &Settings,
+        file: &FileConfig,
+        store: &Store,
+        shutdown: &CancellationToken,
+    ) -> Result<Self, String> {
+        let metrics = Metrics::default();
+        let base_url = settings.base_url.clone().unwrap_or_default();
+        let maintenance = Maintenance::start(store.clone(), file.maintenance.clone()).await;
+        let (alerts, dispatcher) = Alerts::start(
+            file,
+            store.clone(),
+            metrics.clone(),
+            &base_url,
+            maintenance.subscribe(),
+            shutdown.clone(),
+        )?;
+        let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
+        let scheduler =
+            scheduler.with_metrics(metrics.clone()).with_maintenance(maintenance.subscribe());
+        let control = Control::new(handle.clone(), alerts.handle());
+        let state = web_state(settings, file, store.clone(), control, metrics.clone());
+        let state = alerts.wire_web(state).with_maintenance(Arc::new(maintenance.clone()));
+        Ok(Self { metrics, maintenance, alerts, dispatcher, scheduler, handle, state })
+    }
 }
 
 /// The web server's state: the scheduler's events, push inboxes and, through
@@ -124,13 +169,15 @@ fn web_state(
 }
 
 /// What a SIGHUP reloads: the config file into the running config, its
-/// monitors into the scheduler and its receivers and routes into alerting.
+/// monitors into the scheduler, its receivers and routes into alerting and
+/// its maintenance windows into [`Maintenance`].
 struct Reloader {
     path: Option<PathBuf>,
     current: FileConfig,
     store: Store,
     handle: Handle,
     alerts: Alerts,
+    maintenance: Maintenance,
 }
 
 impl Reloader {
@@ -148,6 +195,7 @@ impl Reloader {
                 let removed = config::diff(&before, &self.current.monitors).removed;
                 self.alerts.resolve_removed(removed).await;
                 self.alerts.reload(&self.current).await;
+                self.maintenance.set_file(self.current.maintenance.clone()).await;
             } else {
                 tracing::warn!("SIGHUP: no config file to reload");
             }

@@ -208,6 +208,7 @@ fn expected_http(id: MonitorId, name: &str) -> Monitor {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .into(),
         source: Source::Ui,
+        badges: false,
         check: def.check,
     }
 }
@@ -224,6 +225,7 @@ async fn the_new_page_has_a_form_per_kind() {
         ("postgres", "name=\"query\""),
         ("mysql", "name=\"query\""),
         ("redis", "name=\"url\""),
+        ("docker", "name=\"container\""),
     ] {
         let response = app.get(&format!("/monitors/new?kind={kind}")).await;
         assert_eq!(response.status(), StatusCode::OK, "{kind}");
