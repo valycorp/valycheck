@@ -440,18 +440,34 @@ own random token.
   means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
   (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
   10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
+- 2026-11-30: MQTT check landed (`check = { mqtt = { url = "mqtt://user:pw@host:1883", topic = "a/+/state",
+  contains = "online", timeout = "10s" } }`). No rumqttc: with TLS off it still brings an event loop, a second
+  `flume` and `tokio-stream`, far more than one connect-and-read needs. Like Redis, the check speaks the few MQTT
+  3.1.1 packets it needs itself (`CONNECT`/`CONNACK`, `SUBSCRIBE`/`SUBACK`, reading `PUBLISH`, `DISCONNECT`), so
+  no new crate entered the tree. Up means the broker accepts the connection (clean session, a fresh
+  `valycheck-<12 hex>` client id, the URL's username and password) and, when `topic` is set, delivers a message
+  on it within `timeout` (default 10s, over the whole session) whose payload contains `contains` (any message when
+  that is left out). The subscription is at QoS 0, so a retained message counts: that is how status topics such as
+  `zigbee2mqtt/bridge/state` are meant to be read. `topic` is a filter (`+` and `#` allowed) checked in core
+  (`Check::check_rules`: not empty, no NUL, wildcards only as whole levels, `#` last); `contains` without
+  `topic` is rejected. A refused `CONNACK` is the reason with its meaning ("not authorized"); a timeout after
+  subscribing reads "no message on `<topic>` [containing `<text>`] within <timeout>". Latency is the whole
+  session, so with a topic it includes the wait for the message. No TLS (`mqtts://` is rejected) and no MQTT 5
+  until someone needs them. The URL is redacted in `Debug` and errors like the database URLs. Tests: a scripted
+  broker in the unit tests, an in-process fixture broker in the e2e kinds test, and an `#[ignore]`d
+  `eclipse-mosquitto:2` container test (password auth, retained message, wildcards) run by `ops qa`.
 
 ## Handoff: next session
 
 State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker,
-Postgres, MySQL and Redis checks. `ops backlog` gives the overview of `.backlog/`.
+Postgres, MySQL, Redis and MQTT checks. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044), SMTP server (TASK-0046) and SNMP (TASK-0047).
+- **Phase 4**: WebSocket (TASK-0045), SMTP server (TASK-0046) and SNMP (TASK-0047).
   Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
   monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
-  tests; the Docker and database checks are the most recent examples to follow.
+  tests; the MQTT, Docker and database checks are the most recent examples to follow.
 - **Phase 7** (by demand): chat receivers (TASK-0054), TOTP and API tokens (TASK-0055) and an optional Postgres
   store (TASK-0056).
 
