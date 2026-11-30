@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use valycheck_core::{
     Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
     MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
+    WebSocketCheck,
 };
 use valycheck_core::{ContainerName, DockerCheck, DockerHost, MqttCheck};
 
@@ -46,11 +47,13 @@ pub(crate) enum Kind {
     Docker,
     /// [`Check::Mqtt`].
     Mqtt,
+    /// [`Check::WebSocket`].
+    WebSocket,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -61,6 +64,7 @@ impl Kind {
         Self::Redis,
         Self::Docker,
         Self::Mqtt,
+        Self::WebSocket,
     ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
@@ -76,6 +80,7 @@ impl Kind {
             Self::Redis => "redis",
             Self::Docker => "docker",
             Self::Mqtt => "mqtt",
+            Self::WebSocket => "websocket",
         }
     }
 
@@ -92,6 +97,7 @@ impl Kind {
             Self::Redis => "Redis",
             Self::Docker => "Docker",
             Self::Mqtt => "MQTT",
+            Self::WebSocket => "WebSocket",
         }
     }
 
@@ -113,6 +119,7 @@ impl Kind {
             Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
             Check::Mqtt(_) => Self::Mqtt,
+            Check::WebSocket(_) => Self::WebSocket,
         }
     }
 }
@@ -179,6 +186,10 @@ pub(crate) struct MonitorForm {
     pub topic: String,
     /// Text an MQTT message must contain; blank for any.
     pub contains: String,
+    /// The message a WebSocket check sends; blank for none.
+    pub send: String,
+    /// The text a WebSocket check's reply must contain; blank to await none.
+    pub expect: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -252,6 +263,8 @@ impl MonitorForm {
                 ("docker_host", _) => form.docker_host = value,
                 ("topic", _) => form.topic = value,
                 ("contains", _) => form.contains = value,
+                ("send", _) => form.send = value,
+                ("expect", _) => form.expect = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
@@ -287,53 +300,62 @@ impl MonitorForm {
         form
     }
 
+    /// Fills the fields of an HTTP check from it.
+    fn show_http(&mut self, http: &HttpCheck) {
+        self.url.clone_from(&http.url);
+        self.method = variant_name(&http.method);
+        self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
+        self.timeout = http.timeout.to_string();
+        self.tls = variant_name(&http.tls);
+        self.assertions = http.assertions.iter().map(row_of).collect();
+    }
+
     /// Fills the fields of `check`'s kind from it.
     fn show_check(&mut self, check: &Check) {
-        let form = self;
         match check {
-            Check::Http(http) => {
-                form.url.clone_from(&http.url);
-                form.method = variant_name(&http.method);
-                form.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
-                form.timeout = http.timeout.to_string();
-                form.tls = variant_name(&http.tls);
-                form.assertions = http.assertions.iter().map(row_of).collect();
-            }
+            Check::Http(http) => self.show_http(http),
             Check::Tcp(tcp) => {
-                form.host.clone_from(&tcp.host);
-                form.port = tcp.port.to_string();
+                self.host.clone_from(&tcp.host);
+                self.port = tcp.port.to_string();
             }
             Check::Dns(dns) => {
-                form.dns_name.clone_from(&dns.name);
-                form.record = variant_name(&dns.record);
-                form.resolver = dns.resolver.map_or_default(|r| r.to_string());
-                form.expected = lines(dns.expected.iter().cloned());
+                self.dns_name.clone_from(&dns.name);
+                self.record = variant_name(&dns.record);
+                self.resolver = dns.resolver.map_or_default(|r| r.to_string());
+                self.expected = lines(dns.expected.iter().cloned());
             }
             Check::Ping(ping) => {
-                form.host.clone_from(&ping.host);
-                form.count = ping.count.to_string();
+                self.host.clone_from(&ping.host);
+                self.count = ping.count.to_string();
             }
             Check::Push(push) => {
-                form.grace = push.grace.map_or_default(|g| g.to_string());
+                self.grace = push.grace.map_or_default(|g| g.to_string());
             }
             Check::Postgres(db) | Check::Mysql(db) => {
-                form.url.clone_from(&db.url);
-                form.query.clone_from(&db.query);
-                form.timeout = db.timeout.to_string();
+                self.url.clone_from(&db.url);
+                self.query.clone_from(&db.query);
+                self.timeout = db.timeout.to_string();
             }
             Check::Redis(redis) => {
-                form.url.clone_from(&redis.url);
-                form.timeout = redis.timeout.to_string();
+                self.url.clone_from(&redis.url);
+                self.timeout = redis.timeout.to_string();
             }
             Check::Docker(docker) => {
-                form.container = docker.container.to_string();
-                form.docker_host = docker.host.to_string();
+                self.container = docker.container.to_string();
+                self.docker_host = docker.host.to_string();
+            }
+            Check::WebSocket(ws) => {
+                self.url.clone_from(&ws.url);
+                self.send = ws.send.clone().unwrap_or_default();
+                self.expect = ws.expect.clone().unwrap_or_default();
+                self.timeout = ws.timeout.to_string();
+                self.tls = variant_name(&ws.tls);
             }
             Check::Mqtt(mqtt) => {
-                form.url.clone_from(&mqtt.url);
-                form.topic = mqtt.topic.clone().unwrap_or_default();
-                form.contains = mqtt.contains.clone().unwrap_or_default();
-                form.timeout = mqtt.timeout.to_string();
+                self.url.clone_from(&mqtt.url);
+                self.topic = mqtt.topic.clone().unwrap_or_default();
+                self.contains = mqtt.contains.clone().unwrap_or_default();
+                self.timeout = mqtt.timeout.to_string();
             }
         }
     }
@@ -378,6 +400,7 @@ impl MonitorForm {
             }),
             Kind::Docker => Check::Docker(self.docker()?),
             Kind::Mqtt => Check::Mqtt(self.mqtt()?),
+            Kind::WebSocket => Check::WebSocket(self.websocket()?),
         };
         let badges = self.badges;
         let monitor =
@@ -426,6 +449,19 @@ impl MonitorForm {
             contains: verbatim(&self.contains),
             timeout: optional(&self.timeout)
                 .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+        })
+    }
+
+    fn websocket(&self) -> Parsed<WebSocketCheck> {
+        // Blank is absent; anything else is kept as typed, spaces included.
+        let text = |value: &str| optional(value).map(|_| value.to_owned());
+        Ok(WebSocketCheck {
+            url: required("URL", &self.url)?.to_owned(),
+            send: text(&self.send),
+            expect: text(&self.expect),
+            timeout: optional(&self.timeout)
+                .map_or(Ok(WebSocketCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
+            tls: variant("TLS", &self.tls)?,
         })
     }
 
@@ -654,6 +690,9 @@ assert = [
                 r#"mqtt = { url = "mqtt://u:p@broker", topic = "a/+", contains = "on", timeout = "2s" }"#,
             ),
             check(r#"mqtt = { url = "mqtt://broker" }"#),
+            check(
+                r#"websocket = { url = "wss://h/ws", send = "ping", expect = "pong", timeout = "3s", tls = "insecure" }"#,
+            ),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -776,6 +815,24 @@ assert = [
             let err = parse(&form).unwrap_err();
             assert!(err.0.starts_with(message), "{message:?} vs {err}");
         }
+    }
+
+    #[test]
+    fn websocket_fields_need_a_ws_url_and_keep_text_as_typed() {
+        let mut ws = MonitorForm::new(Kind::WebSocket);
+        ws.name = "socket".to_owned();
+        ws.url = "https://h/ws".to_owned();
+        let err = parse(&ws).unwrap_err().0;
+        assert!(err.ends_with("must start with `ws://` or `wss://`."), "{err}");
+        ws.url = "ws://h/ws".to_owned();
+        ws.send = "  ".to_owned();
+        assert_eq!(parse(&ws).unwrap().check, check(r#"websocket = { url = "ws://h/ws" }"#));
+        ws.send = " ping ".to_owned();
+        ws.expect = " pong ".to_owned();
+        assert_eq!(
+            parse(&ws).unwrap().check,
+            check(r#"websocket = { url = "ws://h/ws", send = " ping ", expect = " pong " }"#)
+        );
     }
 
     #[test]

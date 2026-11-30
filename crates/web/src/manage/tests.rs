@@ -227,6 +227,7 @@ async fn the_new_page_has_a_form_per_kind() {
         ("redis", "name=\"url\""),
         ("docker", "name=\"container\""),
         ("mqtt", "name=\"topic\""),
+        ("websocket", "name=\"expect\""),
     ] {
         let response = app.get(&format!("/monitors/new?kind={kind}")).await;
         assert_eq!(response.status(), StatusCode::OK, "{kind}");

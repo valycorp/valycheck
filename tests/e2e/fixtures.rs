@@ -9,6 +9,13 @@ use std::{
     time::Duration,
 };
 
+use axum::{
+    Router,
+    extract::ws::{self, WebSocket, WebSocketUpgrade},
+    http::StatusCode,
+    response::IntoResponse,
+    routing,
+};
 use hickory_resolver::proto::{
     op::{Message, Metadata, ResponseCode},
     rr::{RData, Record, rdata::A},
@@ -357,4 +364,47 @@ async fn answer_docker(mut stream: UnixStream, calls: Arc<AtomicUsize>) {
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
+}
+
+/// A WebSocket server: `/up` upgrades and echoes text, `/flap` upgrades
+/// and answers 503 in turn, `/slow` upgrades after [`SLOW`]; any other
+/// path is a 404.
+pub async fn websocket_server() -> SocketAddr {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route("/up", routing::get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(echo) }))
+        .route(
+            "/flap",
+            routing::get(move |ws: WebSocketUpgrade| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    if flip(&calls) {
+                        ws.on_upgrade(echo).into_response()
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/slow",
+            routing::get(|ws: WebSocketUpgrade| async move {
+                sleep(SLOW).await;
+                ws.on_upgrade(echo)
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+async fn echo(mut socket: WebSocket) {
+    while let Some(Ok(message)) = socket.recv().await {
+        if let ws::Message::Text(_) = message
+            && socket.send(message).await.is_err()
+        {
+            return;
+        }
+    }
 }
