@@ -65,6 +65,7 @@ valycheck-web = { path = "crates/web", version = "0.1.0", default-features = fal
 # Third-party dependencies, in alphabetical order. Features are enabled here
 # only when every consumer needs them; a member adds its own on top.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }
+async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 data-encoding = "2.11.1"

@@ -118,6 +118,31 @@ fn the_metrics_token_is_kept_out_of_debug_and_summary() {
 }
 
 #[test]
+fn the_database_is_sqlite_in_the_data_dir_unless_a_postgres_url_is_set() {
+    let s = settings(&["--data-dir=/d"]);
+    assert_eq!(s.database(), Database::Sqlite(PathBuf::from("/d/valycheck.db")));
+    let summary = s.summary(&FileConfig::default());
+    assert!(summary.contains("database = SQLite at /d/valycheck.db\n"), "{summary}");
+
+    let s = settings(&["--database-url=postgres://valycheck:s3cret@db/valycheck"]);
+    assert!(matches!(s.database(), Database::Postgres(_)));
+    assert!(!format!("{s:?}").contains("s3cret"));
+    let summary = s.summary(&FileConfig::default());
+    let want = "database = Postgres at postgres://valycheck:***@db/valycheck\n";
+    assert!(summary.contains(want), "{summary}");
+    assert!(!summary.contains("s3cret"), "{summary}");
+}
+
+#[test]
+fn a_bad_database_url_is_refused_without_repeating_it() {
+    for bad in ["mysql://u:s3cret@db/x", "postgres://u:s3cret@db:port/x"] {
+        let flag = format!("--database-url={bad}");
+        let err = Settings::try_parse_from(["valycheck", flag.as_str()]).unwrap_err().to_string();
+        assert!(err.contains("--database-url") && !err.contains("s3cret"), "{err}");
+    }
+}
+
+#[test]
 fn admin_set_password_is_a_subcommand() {
     let s = settings(&["--data-dir=/d", "admin", "set-password", "--username=root"]);
     let want = AdminCommand::SetPassword { username: Some("root".to_owned()) };

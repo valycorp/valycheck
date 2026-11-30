@@ -5,21 +5,26 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "valycheck store: sQLite storage"
+description = "valycheck store: SQLite (default) or Postgres storage"
 publish = false
 
 [dependencies]
+# tower-sessions' `SessionStore` is an async-trait trait, so `Sessions`, the
+# one session store over either backend, implements it through the macro.
+async-trait.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
 # `macros` only for `migrate!`, which embeds the migrations; queries are
-# runtime-checked, so no DATABASE_URL or offline query data is needed.
-sqlx = { workspace = true, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
-tower-sessions-sqlx-store.workspace = true
+# runtime-checked, so no DATABASE_URL or offline query data is needed. TLS to
+# Postgres is rustls/ring with the system roots, as the database checks have it.
+sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio", "sqlite-bundled", "tls-rustls-ring-native-roots"] }
+tower-sessions.workspace = true
+tower-sessions-sqlx-store = { workspace = true, features = ["postgres"] }
 valycheck-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true

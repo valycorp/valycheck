@@ -21,17 +21,27 @@ use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
+use valycheck_store::{Database, PostgresUrl};
 use valycheck_web::StatusPage;
 
-use crate::backup::BackupSettings;
+use crate::{app, backup::BackupSettings};
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
 pub struct Settings {
-    /// Directory holding the database file.
+    /// Directory holding the SQLite database file (and scheduled backups).
     #[arg(long, env = "VALYCHECK_DATA_DIR", default_value = "data")]
     pub data_dir: PathBuf,
+    /// A Postgres URL (`postgres://user:password@host/db`) to keep the
+    /// store in instead of the SQLite file in the data directory.
+    #[arg(
+        long,
+        env = "VALYCHECK_DATABASE_URL",
+        hide_env_values = true,
+        value_parser = PostgresUrlParser,
+    )]
+    pub database_url: Option<PostgresUrl>,
     /// Address the web server listens on.
     #[arg(long, env = "VALYCHECK_LISTEN", default_value = "127.0.0.1:3001")]
     pub listen: SocketAddr,
@@ -136,7 +146,39 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Parses `--database-url` without repeating it in the error, as clap's
+/// own message would: the URL may hold a password.
+#[derive(Debug, Clone, Copy)]
+struct PostgresUrlParser;
+
+impl clap::builder::TypedValueParser for PostgresUrlParser {
+    type Value = PostgresUrl;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<PostgresUrl, clap::Error> {
+        let name = arg.map_or_else(|| "--database-url".to_owned(), ToString::to_string);
+        value.to_str().ok_or_else(|| "is not UTF-8".to_owned()).and_then(str::parse).map_err(
+            |why: String| {
+                let message = format!("invalid value for {name}: {why}\n");
+                clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd)
+            },
+        )
+    }
+}
+
 impl Settings {
+    /// The database the store lives in: Postgres when a URL is set, else
+    /// the SQLite file in the data directory.
+    pub fn database(&self) -> Database {
+        self.database_url
+            .clone()
+            .map_or_else(|| Database::Sqlite(self.data_dir.join(app::DB_FILE)), Database::Postgres)
+    }
+
     /// Loads the file named by [`Settings::config`], or an empty config when
     /// none is named.
     pub fn load_file(&self) -> Result<FileConfig, ConfigError> {
@@ -153,6 +195,7 @@ impl Settings {
         let mut out = String::new();
         for (key, value) in [
             ("data_dir", self.data_dir.display().to_string()),
+            ("database", self.database().to_string()),
             ("listen", self.listen.to_string()),
             ("log", self.log.clone()),
             ("base_url", self.base_url.clone().unwrap_or_else(none)),

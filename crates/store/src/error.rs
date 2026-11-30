@@ -28,6 +28,9 @@ pub enum Error {
     NameTaken(String),
     /// A monitor passed as file-sourced is not.
     NotFromFile(MonitorId),
+    /// The backend in use cannot do this, such as a `VACUUM INTO` backup
+    /// on Postgres; the text says what to do instead.
+    Unsupported(&'static str),
     /// A backup could not be written to `path`.
     Backup {
         /// The backup file asked for.
@@ -61,6 +64,7 @@ impl fmt::Display for Error {
             Self::Backup { path, source } => {
                 write!(f, "cannot back up to {}: {source}", path.display())
             }
+            Self::Unsupported(what) => f.write_str(what),
         }
     }
 }
@@ -74,7 +78,8 @@ impl std::error::Error for Error {
             Self::Corrupt { .. }
             | Self::Encode { .. }
             | Self::NameTaken(_)
-            | Self::NotFromFile(_) => None,
+            | Self::NotFromFile(_)
+            | Self::Unsupported(_) => None,
         }
     }
 }

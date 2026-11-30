@@ -4,6 +4,9 @@
 //! monitor. Scheduled backups are off unless `VALYCHECK_BACKUP_INTERVAL` is
 //! set; they go to `<data_dir>/backups` as `valycheck-<UTC time>.db`, and
 //! after each one only the newest `VALYCHECK_BACKUP_KEEP` are kept.
+//!
+//! Both are for the SQLite store only: a Postgres store is backed up with
+//! Postgres's own tools (`pg_dump`), so both refuse one up front.
 
 use std::{
     error::Error,
@@ -17,12 +20,13 @@ use std::{
 use jiff::Timestamp;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
-use valycheck_store::Store;
+use valycheck_store::{Database, Store};
 
-use crate::{
-    app,
-    config::{Retention, Settings},
-};
+use crate::config::{Retention, Settings};
+
+/// Why backups are refused with a Postgres store.
+const NOT_POSTGRES: &str = "backups are made of the SQLite store only; \
+                            back up a Postgres store with pg_dump";
 
 /// The scheduled backups' directory, inside the data directory.
 pub const DIR: &str = "backups";
@@ -80,23 +84,40 @@ impl fmt::Display for Every {
     }
 }
 
-/// Runs `valycheck backup <dest>`: copies the database in `data_dir` to
-/// `dest`, which must not exist.
+/// Runs `valycheck backup <dest>`: copies the SQLite database to `dest`,
+/// which must not exist.
 ///
 /// # Errors
 ///
-/// When there is no database in `data_dir`, it cannot be opened, or the
-/// backup fails.
+/// When the store is Postgres, there is no SQLite database, it cannot be
+/// opened, or the backup fails.
 #[tokio::main(flavor = "current_thread")]
-pub async fn once(data_dir: &Path, dest: &Path) -> Result<(), Box<dyn Error>> {
-    let db = data_dir.join(app::DB_FILE);
+pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>> {
+    let Database::Sqlite(db) = database else {
+        return Err(NOT_POSTGRES.into());
+    };
     if !db.try_exists()? {
         return Err(format!("no database at {}", db.display()).into());
     }
-    let store = Store::open(&db).await?;
+    let store = Store::open(db).await?;
     let result = store.backup(dest).await;
     store.close().await;
     Ok(result?)
+}
+
+/// Refuses scheduled backups of a Postgres store, at startup rather than
+/// as a failure every interval.
+///
+/// # Errors
+///
+/// When `VALYCHECK_BACKUP_INTERVAL` is set with a Postgres store.
+pub fn check(settings: &Settings) -> Result<(), String> {
+    match (&settings.backup.backup_interval, settings.database()) {
+        (Some(_), Database::Postgres(_)) => {
+            Err(format!("VALYCHECK_BACKUP_INTERVAL: {NOT_POSTGRES}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Starts the scheduled backups when `settings` asks for them; they stop
@@ -201,6 +222,11 @@ fn expired(mut names: Vec<String>, keep: NonZeroUsize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app;
+
+    fn sqlite(data: &tempfile::TempDir) -> Database {
+        Database::Sqlite(data.path().join(app::DB_FILE))
+    }
 
     fn keep(n: usize) -> NonZeroUsize {
         NonZeroUsize::new(n).unwrap()
@@ -284,7 +310,7 @@ mod tests {
     fn backing_up_without_a_database_fails_and_creates_nothing() {
         let data = tempfile::tempdir().unwrap();
         let dest = data.path().join("copy.db");
-        let err = once(data.path(), &dest).unwrap_err();
+        let err = once(&sqlite(&data), &dest).unwrap_err();
         assert!(err.to_string().contains("no database"), "{err}");
         assert!(!data.path().join(app::DB_FILE).exists());
         assert!(!dest.exists());
@@ -299,8 +325,23 @@ mod tests {
             let store = Store::open(&data.path().join(app::DB_FILE)).await.unwrap();
             store.close().await;
         });
-        once(data.path(), &dest).unwrap();
+        once(&sqlite(&data), &dest).unwrap();
         assert!(dest.exists());
-        assert!(once(data.path(), &dest).is_err(), "an existing file is not overwritten");
+        assert!(once(&sqlite(&data), &dest).is_err(), "an existing file is not overwritten");
+    }
+
+    #[test]
+    fn a_postgres_store_is_not_backed_up() {
+        let url = "postgres://u:s3cret@db/valycheck".parse().unwrap();
+        let dest = std::env::temp_dir().join("valycheck-never-written.db");
+        let err = once(&Database::Postgres(url), &dest).unwrap_err().to_string();
+        assert!(err.contains("pg_dump") && !err.contains("s3cret"), "{err}");
+        assert!(!dest.exists());
+
+        let flags = ["valycheck", "--backup-interval=1d", "--database-url=postgres://db/v"];
+        let settings = <Settings as clap::Parser>::try_parse_from(flags).unwrap();
+        assert!(check(&settings).unwrap_err().contains("pg_dump"));
+        let settings = <Settings as clap::Parser>::try_parse_from(&flags[..2]).unwrap();
+        assert_eq!(check(&settings), Ok(()));
     }
 }

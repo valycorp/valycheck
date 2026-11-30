@@ -3433,11 +3433,13 @@ dependencies = [
 name = "valycheck-store"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "jiff",
  "serde_json",
  "sqlx",
  "tempfile",
  "tokio",
+ "tower-sessions",
  "tower-sessions-sqlx-store",
  "valycheck-core",
 ]

@@ -6,12 +6,11 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use sqlx::{Row, sqlite::SqliteRow};
 use valycheck_core::{Labels, MonitorId};
 
 use crate::{
     Error, Result, Store,
-    codec::{time_from_db, time_to_db},
+    codec::{Columns, time_from_db, time_to_db},
 };
 
 /// One alert episode: a monitor down from `started_at` until `ended_at`.
@@ -48,35 +47,35 @@ pub struct SendRecord {
     pub error: Option<String>,
 }
 
-fn decode_alert(row: &SqliteRow) -> Result<StoredAlert> {
-    let labels: String = row.try_get("labels")?;
-    let annotations: String = row.try_get("annotations")?;
-    let ended_at: Option<i64> = row.try_get("ended_at")?;
+fn decode_alert(row: &impl Columns) -> Result<StoredAlert> {
+    let labels: String = row.col("labels")?;
+    let annotations: String = row.col("annotations")?;
+    let ended_at: Option<i64> = row.col("ended_at")?;
     Ok(StoredAlert {
-        monitor: MonitorId::new(row.try_get::<String, _>("monitor_id")?),
-        fingerprint: row.try_get::<i64, _>("fingerprint")?.cast_unsigned(),
+        monitor: MonitorId::new(row.col::<String>("monitor_id")?),
+        fingerprint: row.col::<i64>("fingerprint")?.cast_unsigned(),
         labels: serde_json::from_str(&labels).map_err(|e| Error::corrupt("labels", e))?,
         annotations: serde_json::from_str(&annotations)
             .map_err(|e| Error::corrupt("annotations", e))?,
-        started_at: time_from_db("started_at", row.try_get("started_at")?)?,
+        started_at: time_from_db("started_at", row.col("started_at")?)?,
         ended_at: ended_at.map(|us| time_from_db("ended_at", us)).transpose()?,
     })
 }
 
-fn decode_send(row: &SqliteRow) -> Result<SendRecord> {
+fn decode_send(row: &impl Columns) -> Result<SendRecord> {
     let fingerprints = |column: &'static str| -> Result<Vec<u64>> {
-        let json: String = row.try_get(column)?;
+        let json: String = row.col(column)?;
         let signed: Vec<i64> =
             serde_json::from_str(&json).map_err(|e| Error::corrupt(column, e))?;
         Ok(signed.into_iter().map(i64::cast_unsigned).collect())
     };
     Ok(SendRecord {
-        receiver: row.try_get("receiver")?,
-        group_key: row.try_get("group_key")?,
-        at: time_from_db("at", row.try_get("at")?)?,
+        receiver: row.col("receiver")?,
+        group_key: row.col("group_key")?,
+        at: time_from_db("at", row.col("at")?)?,
         firing: fingerprints("firing")?,
         resolved: fingerprints("resolved")?,
-        error: row.try_get("error")?,
+        error: row.col("error")?,
     })
 }
 
@@ -97,18 +96,25 @@ impl Store {
         let json = |what, value: Result<String, serde_json::Error>| {
             value.map_err(|e| Error::encode(what, e))
         };
-        sqlx::query("INSERT INTO alerts (monitor_id, fingerprint, labels, annotations, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (fingerprint, started_at) DO UPDATE SET \
-             ended_at = coalesce(alerts.ended_at, excluded.ended_at), \
-             annotations = excluded.annotations")
-        .bind(alert.monitor.as_str())
-        .bind(alert.fingerprint.cast_signed())
-        .bind(json("labels", serde_json::to_string(&alert.labels))?)
-        .bind(json("annotations", serde_json::to_string(&alert.annotations))?)
-        .bind(time_to_db(alert.started_at))
-        .bind(alert.ended_at.map(time_to_db))
-        .execute(&self.pool)
-        .await?;
+        let labels = json("labels", serde_json::to_string(&alert.labels))?;
+        let annotations = json("annotations", serde_json::to_string(&alert.annotations))?;
+        let sql = "INSERT INTO alerts \
+                   (monitor_id, fingerprint, labels, annotations, started_at, ended_at) \
+                   VALUES ($1, $2, $3, $4, $5, $6) \
+                   ON CONFLICT (fingerprint, started_at) DO UPDATE SET \
+                   ended_at = coalesce(alerts.ended_at, excluded.ended_at), \
+                   annotations = excluded.annotations";
+        with_pool!(self, pool => {
+            sqlx::query(sql)
+                .bind(alert.monitor.as_str())
+                .bind(alert.fingerprint.cast_signed())
+                .bind(&labels)
+                .bind(&annotations)
+                .bind(time_to_db(alert.started_at))
+                .bind(alert.ended_at.map(time_to_db))
+                .execute(pool)
+                .await?;
+        });
         Ok(())
     }
 
@@ -118,12 +124,11 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn open_alerts(&self) -> Result<Vec<StoredAlert>> {
-        sqlx::query("SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts WHERE ended_at IS NULL ORDER BY started_at, id")
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(decode_alert)
-        .collect()
+        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
+                   FROM alerts WHERE ended_at IS NULL ORDER BY started_at, id";
+        with_pool!(self, pool => {
+            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_alert).collect()
+        })
     }
 
     /// The latest episode of each of `fingerprints` that has one, in the
@@ -133,15 +138,20 @@ impl Store {
     ///
     /// When a query fails or a stored alert no longer decodes.
     pub async fn latest_alerts(&self, fingerprints: &[u64]) -> Result<Vec<StoredAlert>> {
+        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
+                   FROM alerts WHERE fingerprint = $1 ORDER BY started_at DESC, id DESC LIMIT 1";
         let mut out = Vec::with_capacity(fingerprints.len());
         for fp in fingerprints {
-            let row = sqlx::query(
-                "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts \
-                 WHERE fingerprint = ? ORDER BY started_at DESC, id DESC LIMIT 1",
-            ).bind(fp.cast_signed()).fetch_optional(&self.pool).await?;
-            if let Some(row) = row {
-                out.push(decode_alert(&row)?);
-            }
+            let alert = with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(fp.cast_signed())
+                    .fetch_optional(pool)
+                    .await?
+                    .as_ref()
+                    .map(decode_alert)
+                    .transpose()?
+            });
+            out.extend(alert);
         }
         Ok(out)
     }
@@ -152,15 +162,21 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn record_send(&self, send: &SendRecord) -> Result<()> {
-        sqlx::query("INSERT INTO notifications (receiver, group_key, at, firing, resolved, error) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(&send.receiver)
-        .bind(&send.group_key)
-        .bind(time_to_db(send.at))
-        .bind(fingerprints_to_db("firing", &send.firing)?)
-        .bind(fingerprints_to_db("resolved", &send.resolved)?)
-        .bind(send.error.as_deref())
-        .execute(&self.pool)
-        .await?;
+        let firing = fingerprints_to_db("firing", &send.firing)?;
+        let resolved = fingerprints_to_db("resolved", &send.resolved)?;
+        let sql = "INSERT INTO notifications (receiver, group_key, at, firing, resolved, error) \
+                   VALUES ($1, $2, $3, $4, $5, $6)";
+        with_pool!(self, pool => {
+            sqlx::query(sql)
+                .bind(&send.receiver)
+                .bind(&send.group_key)
+                .bind(time_to_db(send.at))
+                .bind(&firing)
+                .bind(&resolved)
+                .bind(send.error.as_deref())
+                .execute(pool)
+                .await?;
+        });
         Ok(())
     }
 
@@ -174,14 +190,14 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn last_sends(&self) -> Result<Vec<SendRecord>> {
-        sqlx::query("SELECT receiver, group_key, at, firing, resolved, error FROM notifications WHERE id IN \
-             (SELECT max(id) FROM notifications WHERE error IS NULL GROUP BY receiver, group_key) \
-             AND json_array_length(firing) > 0 ORDER BY id")
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(decode_send)
-        .collect()
+        // `firing` is always written by `fingerprints_to_db`, so an empty list
+        // is exactly `[]` on either backend.
+        let sql = "SELECT receiver, group_key, at, firing, resolved, error FROM notifications \
+                   WHERE id IN (SELECT max(id) FROM notifications WHERE error IS NULL \
+                   GROUP BY receiver, group_key) AND firing <> '[]' ORDER BY id";
+        with_pool!(self, pool => {
+            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_send).collect()
+        })
     }
     /// The latest `limit` alert episodes, firing or resolved, the latest
     /// started first: the alert history.
@@ -190,16 +206,17 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn alert_history(&self, limit: u32) -> Result<Vec<StoredAlert>> {
-        sqlx::query(
-            "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts \
-             ORDER BY started_at DESC, id DESC LIMIT ?",
-        )
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(decode_alert)
-        .collect()
+        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
+                   FROM alerts ORDER BY started_at DESC, id DESC LIMIT $1";
+        with_pool!(self, pool => {
+            sqlx::query(sql)
+                .bind(i64::from(limit))
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(decode_alert)
+                .collect()
+        })
     }
 
     /// The latest `limit` resolved alert episodes, the latest resolved
@@ -209,16 +226,17 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn resolved_alerts(&self, limit: u32) -> Result<Vec<StoredAlert>> {
-        sqlx::query(
-            "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts \
-             WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT ?",
-        )
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(decode_alert)
-        .collect()
+        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
+                   FROM alerts WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT $1";
+        with_pool!(self, pool => {
+            sqlx::query(sql)
+                .bind(i64::from(limit))
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(decode_alert)
+                .collect()
+        })
     }
 
     /// The latest `limit` send attempts to `receiver`, successful or not,
@@ -228,33 +246,34 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn sends_to(&self, receiver: &str, limit: u32) -> Result<Vec<SendRecord>> {
-        sqlx::query(
-            "SELECT receiver, group_key, at, firing, resolved, error FROM notifications \
-             WHERE receiver = ? ORDER BY id DESC LIMIT ?",
-        )
-        .bind(receiver)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(decode_send)
-        .collect()
+        let sql = "SELECT receiver, group_key, at, firing, resolved, error FROM notifications \
+                   WHERE receiver = $1 ORDER BY id DESC LIMIT $2";
+        with_pool!(self, pool => {
+            sqlx::query(sql)
+                .bind(receiver)
+                .bind(i64::from(limit))
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(decode_send)
+                .collect()
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use valycheck_core::{Monitor, TcpCheck};
 
     use super::*;
-    use crate::test_support::fresh;
+    use crate::test_support::TestDb;
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
     }
 
-    async fn with_monitor() -> (Store, tempfile::TempDir) {
-        let (store, dir) = fresh().await;
+    async fn with_monitor(db: &TestDb) -> Store {
+        let store = db.fresh().await;
         let monitor = Monitor {
             id: MonitorId::new("api"),
             name: "api".into(),
@@ -266,7 +285,7 @@ mod tests {
             check: valycheck_core::Check::Tcp(TcpCheck { host: "api".into(), port: 443 }),
         };
         store.insert_monitor(&monitor).await.unwrap();
-        (store, dir)
+        store
     }
 
     fn alert(fingerprint: u64, started: i64) -> StoredAlert {
@@ -280,35 +299,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_alert_opens_resolves_once_and_reopens_as_a_new_episode() {
-        let (store, _dir) = with_monitor().await;
-        // Above i64::MAX, to check the two's-complement round trip.
-        let fp = u64::MAX - 7;
-        let first = alert(fp, 0);
-        store.save_alert(&first).await.unwrap();
-        store.save_alert(&first).await.unwrap();
-        assert_eq!(store.open_alerts().await.unwrap(), std::slice::from_ref(&first));
-
-        let resolved = StoredAlert { ended_at: Some(at(60)), ..first.clone() };
-        store.save_alert(&resolved).await.unwrap();
-        store.save_alert(&StoredAlert { ended_at: Some(at(90)), ..first }).await.unwrap();
-        assert_eq!(store.open_alerts().await.unwrap(), []);
-        assert_eq!(store.latest_alerts(&[fp, 1]).await.unwrap(), [resolved]);
-
-        let second = alert(fp, 120);
-        store.save_alert(&second).await.unwrap();
-        assert_eq!(store.open_alerts().await.unwrap(), std::slice::from_ref(&second));
-        assert_eq!(store.latest_alerts(&[fp]).await.unwrap(), [second]);
-    }
-
-    #[tokio::test]
-    async fn two_open_episodes_of_one_fingerprint_are_refused() {
-        let (store, _dir) = with_monitor().await;
-        store.save_alert(&alert(1, 0)).await.unwrap();
-        assert!(store.save_alert(&alert(1, 30)).await.is_err());
-    }
-
     fn send(group: &str, at_secs: i64, firing: &[u64], error: Option<&str>) -> SendRecord {
         SendRecord {
             receiver: "pager".into(),
@@ -320,43 +310,70 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn last_sends_are_the_latest_successes_still_firing() {
-        let (store, _dir) = fresh().await;
-        let sent = send("a", 0, &[1, u64::MAX], None);
-        store.record_send(&sent).await.unwrap();
-        store.record_send(&send("a", 10, &[1, 2], Some("timeout"))).await.unwrap();
-        store.record_send(&send("b", 20, &[3], None)).await.unwrap();
-        store.record_send(&send("b", 30, &[], None)).await.unwrap();
-        assert_eq!(store.last_sends().await.unwrap(), [sent]);
-    }
-    #[tokio::test]
-    async fn history_lists_episodes_newest_first_and_resolved_by_end() {
-        let (store, _dir) = with_monitor().await;
-        let old = StoredAlert { ended_at: Some(at(100)), ..alert(1, 0) };
-        let later = StoredAlert { ended_at: Some(at(50)), ..alert(2, 10) };
-        let open = alert(3, 200);
-        for a in [&old, &later, &open] {
-            store.save_alert(a).await.unwrap();
-        }
-        assert_eq!(
-            store.alert_history(10).await.unwrap(),
-            [open.clone(), later.clone(), old.clone()]
-        );
-        assert_eq!(store.alert_history(1).await.unwrap(), [open]);
-        assert_eq!(store.resolved_alerts(10).await.unwrap(), [old, later]);
-    }
+    store_tests! {
+        async fn an_alert_opens_resolves_once_and_reopens_as_a_new_episode(db) {
+            let store = with_monitor(db).await;
+            // Above i64::MAX, to check the two's-complement round trip.
+            let fp = u64::MAX - 7;
+            let first = alert(fp, 0);
+            store.save_alert(&first).await.unwrap();
+            store.save_alert(&first).await.unwrap();
+            assert_eq!(store.open_alerts().await.unwrap(), std::slice::from_ref(&first));
 
-    #[tokio::test]
-    async fn sends_to_is_one_receivers_log_newest_first() {
-        let (store, _dir) = fresh().await;
-        let first = send("a", 0, &[1], None);
-        let failed = send("a", 10, &[1], Some("timeout"));
-        store.record_send(&first).await.unwrap();
-        store.record_send(&failed).await.unwrap();
-        store.record_send(&SendRecord { receiver: "mail".into(), ..first.clone() }).await.unwrap();
-        assert_eq!(store.sends_to("pager", 10).await.unwrap(), [failed.clone(), first]);
-        assert_eq!(store.sends_to("pager", 1).await.unwrap(), [failed]);
-        assert_eq!(store.sends_to("nobody", 10).await.unwrap(), []);
+            let resolved = StoredAlert { ended_at: Some(at(60)), ..first.clone() };
+            store.save_alert(&resolved).await.unwrap();
+            store.save_alert(&StoredAlert { ended_at: Some(at(90)), ..first }).await.unwrap();
+            assert_eq!(store.open_alerts().await.unwrap(), []);
+            assert_eq!(store.latest_alerts(&[fp, 1]).await.unwrap(), [resolved]);
+
+            let second = alert(fp, 120);
+            store.save_alert(&second).await.unwrap();
+            assert_eq!(store.open_alerts().await.unwrap(), std::slice::from_ref(&second));
+            assert_eq!(store.latest_alerts(&[fp]).await.unwrap(), [second]);
+        }
+
+        async fn two_open_episodes_of_one_fingerprint_are_refused(db) {
+            let store = with_monitor(db).await;
+            store.save_alert(&alert(1, 0)).await.unwrap();
+            assert!(store.save_alert(&alert(1, 30)).await.is_err());
+        }
+
+        async fn last_sends_are_the_latest_successes_still_firing(db) {
+            let store = db.fresh().await;
+            let sent = send("a", 0, &[1, u64::MAX], None);
+            store.record_send(&sent).await.unwrap();
+            store.record_send(&send("a", 10, &[1, 2], Some("timeout"))).await.unwrap();
+            store.record_send(&send("b", 20, &[3], None)).await.unwrap();
+            store.record_send(&send("b", 30, &[], None)).await.unwrap();
+            assert_eq!(store.last_sends().await.unwrap(), [sent]);
+        }
+
+        async fn history_lists_episodes_newest_first_and_resolved_by_end(db) {
+            let store = with_monitor(db).await;
+            let old = StoredAlert { ended_at: Some(at(100)), ..alert(1, 0) };
+            let later = StoredAlert { ended_at: Some(at(50)), ..alert(2, 10) };
+            let open = alert(3, 200);
+            for a in [&old, &later, &open] {
+                store.save_alert(a).await.unwrap();
+            }
+            assert_eq!(
+                store.alert_history(10).await.unwrap(),
+                [open.clone(), later.clone(), old.clone()]
+            );
+            assert_eq!(store.alert_history(1).await.unwrap(), [open]);
+            assert_eq!(store.resolved_alerts(10).await.unwrap(), [old, later]);
+        }
+
+        async fn sends_to_is_one_receivers_log_newest_first(db) {
+            let store = db.fresh().await;
+            let first = send("a", 0, &[1], None);
+            let failed = send("a", 10, &[1], Some("timeout"));
+            store.record_send(&first).await.unwrap();
+            store.record_send(&failed).await.unwrap();
+            store.record_send(&SendRecord { receiver: "mail".into(), ..first.clone() }).await.unwrap();
+            assert_eq!(store.sends_to("pager", 10).await.unwrap(), [failed.clone(), first]);
+            assert_eq!(store.sends_to("pager", 1).await.unwrap(), [failed]);
+            assert_eq!(store.sends_to("nobody", 10).await.unwrap(), []);
+        }
     }
 }

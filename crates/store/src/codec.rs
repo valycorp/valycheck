@@ -3,9 +3,41 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
+use sqlx::{Decode, Postgres, Row as _, Sqlite, Type, postgres::PgRow, sqlite::SqliteRow};
 use valycheck_core::{Health, Source};
 
 use crate::{Error, Result};
+
+/// A column value both drivers decode, such as `String`, `i64`, `bool` or
+/// an `Option` of one.
+pub trait Value:
+    for<'r> Decode<'r, Sqlite> + Type<Sqlite> + for<'r> Decode<'r, Postgres> + Type<Postgres>
+{
+}
+
+impl<T> Value for T where
+    T: for<'r> Decode<'r, Sqlite> + Type<Sqlite> + for<'r> Decode<'r, Postgres> + Type<Postgres>
+{
+}
+
+/// A result row of either backend, read by column name, so one decoder
+/// serves both.
+pub trait Columns {
+    /// The value of `column`.
+    fn col<T: Value>(&self, column: &str) -> Result<T>;
+}
+
+impl Columns for SqliteRow {
+    fn col<T: Value>(&self, column: &str) -> Result<T> {
+        Ok(self.try_get(column)?)
+    }
+}
+
+impl Columns for PgRow {
+    fn col<T: Value>(&self, column: &str) -> Result<T> {
+        Ok(self.try_get(column)?)
+    }
+}
 
 /// A health as its `health` and `attempt` columns.
 pub fn health_to_db(health: Health) -> (&'static str, i64) {

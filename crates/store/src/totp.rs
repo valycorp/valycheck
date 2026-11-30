@@ -2,9 +2,7 @@
 
 use std::fmt;
 
-use sqlx::Row;
-
-use crate::{Result, Store};
+use crate::{Result, Store, codec::Columns};
 
 /// The admin's TOTP key, as stored.
 #[derive(Clone, PartialEq, Eq)]
@@ -32,16 +30,13 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn totp(&self) -> Result<Option<StoredTotp>> {
-        let row = sqlx::query("SELECT secret, last_step FROM admin_totp WHERE id = 1")
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(StoredTotp {
-            secret: row.try_get("secret")?,
-            last_step: row.try_get("last_step")?,
-        }))
+        let sql = "SELECT secret, last_step FROM admin_totp WHERE id = 1";
+        with_pool!(self, pool => {
+            let Some(row) = sqlx::query(sql).fetch_optional(pool).await? else {
+                return Ok(None);
+            };
+            Ok(Some(StoredTotp { secret: row.col("secret")?, last_step: row.col("last_step")? }))
+        })
     }
 
     /// Turns the second factor on with `secret`, the code for `step`
@@ -60,49 +55,45 @@ impl Store {
         step: i64,
         recovery_hashes: &[String],
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let done = sqlx::query(
-            "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, ?, ?) \
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(secret)
-        .bind(step)
-        .execute(&mut *tx)
-        .await?;
-        if done.rows_affected() != 1 {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
-        for hash in recovery_hashes {
-            sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES (?)")
-                .bind(hash)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
+        let enable = "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, $1, $2) \
+                      ON CONFLICT (id) DO NOTHING";
+        with_pool!(self, pool => {
+            let mut tx = pool.begin().await?;
+            let done = sqlx::query(enable).bind(secret).bind(step).execute(&mut *tx).await?;
+            if done.rows_affected() != 1 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
+            for hash in recovery_hashes {
+                sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
+                    .bind(hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        });
         Ok(true)
     }
 
     /// Records that a code for `step` from the key `secret` was accepted;
     /// false when a code for it or a later step already was (a replay), or
     /// the stored key is no longer `secret` (turned off, or replaced since
-    /// the code was checked). One statement, so two requests racing with one
-    /// code cannot both pass.
+    /// the code was checked). One conditional statement, so two requests
+    /// racing with one code cannot both pass: SQLite runs writes one at a
+    /// time, and Postgres re-checks the `WHERE` against the row a concurrent
+    /// update left before updating it.
     ///
     /// # Errors
     ///
     /// When the query fails.
     pub async fn accept_totp_step(&self, secret: &[u8], step: i64) -> Result<bool> {
-        let done = sqlx::query(
-            "UPDATE admin_totp SET last_step = ? WHERE id = 1 AND secret = ? AND last_step < ?",
-        )
-        .bind(step)
-        .bind(secret)
-        .bind(step)
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected() == 1)
+        let sql =
+            "UPDATE admin_totp SET last_step = $1 WHERE id = 1 AND secret = $2 AND last_step < $3";
+        let done = with_pool!(self, pool => {
+            sqlx::query(sql).bind(step).bind(secret).bind(step).execute(pool).await?.rows_affected()
+        });
+        Ok(done == 1)
     }
 
     /// Uses up the recovery code hashing to `hash`; false when there is no
@@ -112,11 +103,11 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn use_recovery_code(&self, hash: &str) -> Result<bool> {
-        let done = sqlx::query("DELETE FROM totp_recovery_codes WHERE hash = ?")
-            .bind(hash)
-            .execute(&self.pool)
-            .await?;
-        Ok(done.rows_affected() == 1)
+        let sql = "DELETE FROM totp_recovery_codes WHERE hash = $1";
+        let done = with_pool!(self, pool => {
+            sqlx::query(sql).bind(hash).execute(pool).await?.rows_affected()
+        });
+        Ok(done == 1)
     }
 
     /// How many recovery codes are left unused.
@@ -125,9 +116,8 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn recovery_codes_left(&self) -> Result<u64> {
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM totp_recovery_codes")
-            .fetch_one(&self.pool)
-            .await?;
+        let sql = "SELECT count(*) FROM totp_recovery_codes";
+        let count: i64 = with_pool!(self, pool => sqlx::query_scalar(sql).fetch_one(pool).await?);
         Ok(u64::try_from(count).unwrap_or_default())
     }
 
@@ -138,19 +128,22 @@ impl Store {
     ///
     /// When a query fails; then nothing changes.
     pub async fn disable_totp(&self) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let done = sqlx::query("DELETE FROM admin_totp").execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(done.rows_affected() == 1)
+        let done = with_pool!(self, pool => {
+            let mut tx = pool.begin().await?;
+            let done = sqlx::query("DELETE FROM admin_totp").execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
+            tx.commit().await?;
+            done.rows_affected()
+        });
+        Ok(done == 1)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::StoredTotp;
-    use crate::Admin;
-    use crate::test_support::fresh;
+    use crate::test_support::TestDb;
+    use crate::{Admin, Store};
 
     const SECRET: &[u8] = b"12345678901234567890";
 
@@ -158,61 +151,61 @@ mod tests {
         c.to_string().repeat(64)
     }
 
-    async fn with_admin() -> (crate::Store, tempfile::TempDir) {
-        let (store, dir) = fresh().await;
+    async fn with_admin(db: &TestDb) -> Store {
+        let store = db.fresh().await;
         let admin = Admin {
             username: "root".to_owned(),
             password_hash: "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaA".to_owned(),
         };
         assert!(store.create_admin(&admin).await.unwrap());
-        (store, dir)
+        store
     }
 
-    #[tokio::test]
-    async fn totp_needs_an_admin_and_a_long_enough_key() {
-        let (store, _dir) = fresh().await;
-        assert!(store.enable_totp(SECRET, 0, &[]).await.is_err());
-        let (store, _dir) = with_admin().await;
-        assert!(store.enable_totp(b"short", 0, &[]).await.is_err());
-        assert!(store.enable_totp(SECRET, 0, &["abc".to_owned()]).await.is_err());
-        assert_eq!(store.totp().await.unwrap(), None);
-        assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
-    }
+    store_tests! {
+        async fn totp_needs_an_admin_and_a_long_enough_key(db) {
+            let store = db.fresh().await;
+            assert!(store.enable_totp(SECRET, 0, &[]).await.is_err());
+            let store = with_admin(db).await;
+            assert!(store.enable_totp(b"short", 0, &[]).await.is_err());
+            assert!(store.enable_totp(SECRET, 0, &["abc".to_owned()]).await.is_err());
+            assert_eq!(store.totp().await.unwrap(), None);
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
+        }
 
-    #[tokio::test]
-    async fn enable_accept_and_disable() {
-        let (store, _dir) = with_admin().await;
-        assert_eq!(store.totp().await.unwrap(), None);
-        assert!(store.enable_totp(SECRET, 10, &[hash('a'), hash('b')]).await.unwrap());
-        assert_eq!(
-            store.totp().await.unwrap(),
-            Some(StoredTotp { secret: SECRET.to_vec(), last_step: 10 })
-        );
-        assert_eq!(store.recovery_codes_left().await.unwrap(), 2);
+        async fn enable_accept_and_disable(db) {
+            let store = with_admin(db).await;
+            assert_eq!(store.totp().await.unwrap(), None);
+            assert!(store.enable_totp(SECRET, 10, &[hash('a'), hash('b')]).await.unwrap());
+            assert_eq!(
+                store.totp().await.unwrap(),
+                Some(StoredTotp { secret: SECRET.to_vec(), last_step: 10 })
+            );
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 2);
 
-        assert!(!store.accept_totp_step(SECRET, 10).await.unwrap(), "the confirming code's step");
-        assert!(!store.accept_totp_step(SECRET, 9).await.unwrap());
-        assert!(store.accept_totp_step(SECRET, 11).await.unwrap());
-        assert!(!store.accept_totp_step(SECRET, 11).await.unwrap(), "a replay");
-        assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
+            assert!(!store.accept_totp_step(SECRET, 10).await.unwrap(), "the confirming code's step");
+            assert!(!store.accept_totp_step(SECRET, 9).await.unwrap());
+            assert!(store.accept_totp_step(SECRET, 11).await.unwrap());
+            assert!(!store.accept_totp_step(SECRET, 11).await.unwrap(), "a replay");
+            assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
 
-        assert!(store.use_recovery_code(&hash('a')).await.unwrap());
-        assert!(!store.use_recovery_code(&hash('a')).await.unwrap(), "used once only");
-        assert!(!store.use_recovery_code(&hash('c')).await.unwrap());
-        assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
+            assert!(store.use_recovery_code(&hash('a')).await.unwrap());
+            assert!(!store.use_recovery_code(&hash('a')).await.unwrap(), "used once only");
+            assert!(!store.use_recovery_code(&hash('c')).await.unwrap());
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
 
-        // Enabling again is refused and changes nothing.
-        assert!(!store.enable_totp(b"another key, 20 byte", 3, &[hash('c')]).await.unwrap());
-        assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
-        assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
-        // A code checked against another key is not accepted.
-        assert!(!store.accept_totp_step(b"another key, 20 byte", 12).await.unwrap());
+            // Enabling again is refused and changes nothing.
+            assert!(!store.enable_totp(b"another key, 20 byte", 3, &[hash('c')]).await.unwrap());
+            assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
+            // A code checked against another key is not accepted.
+            assert!(!store.accept_totp_step(b"another key, 20 byte", 12).await.unwrap());
 
-        assert!(store.disable_totp().await.unwrap());
-        assert!(!store.disable_totp().await.unwrap());
-        assert_eq!(store.totp().await.unwrap(), None);
-        assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
-        assert!(!store.accept_totp_step(SECRET, 100).await.unwrap(), "off: nothing to accept");
+            assert!(store.disable_totp().await.unwrap());
+            assert!(!store.disable_totp().await.unwrap());
+            assert_eq!(store.totp().await.unwrap(), None);
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
+            assert!(!store.accept_totp_step(SECRET, 100).await.unwrap(), "off: nothing to accept");
+        }
     }
 
     #[test]

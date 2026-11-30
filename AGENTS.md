@@ -37,7 +37,7 @@ that mode is for formal reviews only.
 |---|---|---|
 | `crates/core` | Domain types (`Monitor`, `Check`, `Assertion`, `Health`), the pure `step` state machine, rollup maths. No I/O | nothing |
 | `crates/checks` | `async fn run(&Check) -> Outcome` per check kind | `core` |
-| `crates/store` | sqlx SQLite: migrations, repositories, retention and rollups | `core` |
+| `crates/store` | sqlx on SQLite (default) or Postgres: migrations, repositories, retention and rollups | `core` |
 | `crates/notify` | Alertmanager-style alerting: routes, receivers (email, webhook, alertmanager), grouping, repeat, templates | `core`, `store` (alert state and send history, TASK-0036) |
 | `crates/web` | axum routes, maud views, SSE, auth, status pages, `/metrics` | `core`, `store`, `notify` (label matchers for status pages, TASK-0048) |
 | `valycheck` (root) | The binary: config, wiring, scheduler supervisor, graceful shutdown | all of the above |

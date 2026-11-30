@@ -7,11 +7,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use jiff::Timestamp;
-use sqlx::{Row, sqlite::SqliteRow};
-
-use crate::codec::{time_from_db, time_to_db};
+use crate::codec::{Columns, time_from_db, time_to_db};
 use crate::{Error, Result, Store};
+use jiff::Timestamp;
 
 /// What a token may be used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -117,21 +115,24 @@ fn scopes_to_db(scopes: &[Scope]) -> Result<String> {
     serde_json::to_string(&names).map_err(|e| Error::encode("scopes", e))
 }
 
-fn decode(row: &SqliteRow) -> Result<ApiToken> {
-    let scopes: String = row.try_get("scopes")?;
-    let names: Vec<String> =
-        serde_json::from_str(&scopes).map_err(|e| Error::corrupt("scopes", e))?;
+/// The scope names in a stored `scopes` column.
+fn scope_names(scopes: &str) -> Result<Vec<String>> {
+    serde_json::from_str(scopes).map_err(|e| Error::corrupt("scopes", e))
+}
+
+fn decode(row: &impl Columns) -> Result<ApiToken> {
+    let names = scope_names(&row.col::<String>("scopes")?)?;
     let scopes = names
         .iter()
         .map(|name| name.parse::<Scope>())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| Error::corrupt("scopes", e))?;
-    let last_used_at: Option<i64> = row.try_get("last_used_at")?;
+    let last_used_at: Option<i64> = row.col("last_used_at")?;
     Ok(ApiToken {
-        id: row.try_get("id")?,
-        name: row.try_get("name")?,
+        id: row.col("id")?,
+        name: row.col("name")?,
         scopes,
-        created_at: time_from_db("created_at", row.try_get("created_at")?)?,
+        created_at: time_from_db("created_at", row.col("created_at")?)?,
         last_used_at: last_used_at.map(|us| time_from_db("last_used_at", us)).transpose()?,
     })
 }
@@ -144,16 +145,19 @@ impl Store {
     /// When the name is blank, the hash is not 64 lowercase hex digits or
     /// is already stored, or the insert fails.
     pub async fn insert_token(&self, token: &NewToken) -> Result<i64> {
-        let done = sqlx::query(
-            "INSERT INTO api_tokens (name, hash, scopes, created_at) VALUES (?, ?, ?, ?)",
-        )
-        .bind(&token.name)
-        .bind(&token.hash)
-        .bind(scopes_to_db(&token.scopes)?)
-        .bind(time_to_db(token.created_at))
-        .execute(&self.pool)
-        .await?;
-        Ok(done.last_insert_rowid())
+        let scopes = scopes_to_db(&token.scopes)?;
+        let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
+                   VALUES ($1, $2, $3, $4) RETURNING id";
+        let id = with_pool!(self, pool => {
+            sqlx::query_scalar(sql)
+                .bind(&token.name)
+                .bind(&token.hash)
+                .bind(&scopes)
+                .bind(time_to_db(token.created_at))
+                .fetch_one(pool)
+                .await?
+        });
+        Ok(id)
     }
 
     /// Every token, the newest first.
@@ -162,13 +166,9 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn tokens(&self) -> Result<Vec<ApiToken>> {
-        let rows = sqlx::query(
-            "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens \
-             ORDER BY created_at DESC, id DESC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(decode).collect()
+        let sql = "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens \
+                   ORDER BY created_at DESC, id DESC";
+        with_pool!(self, pool => sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect())
     }
 
     /// The token whose hash is `hash`, if any.
@@ -177,13 +177,11 @@ impl Store {
     ///
     /// When the query fails or the row no longer decodes.
     pub async fn token_by_hash(&self, hash: &str) -> Result<Option<ApiToken>> {
-        let row = sqlx::query(
-            "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens WHERE hash = ?",
-        )
-        .bind(hash)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(decode).transpose()
+        let sql =
+            "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens WHERE hash = $1";
+        with_pool!(self, pool => {
+            sqlx::query(sql).bind(hash).fetch_optional(pool).await?.as_ref().map(decode).transpose()
+        })
     }
 
     /// Records that the token `id` authenticated a request `at`.
@@ -192,11 +190,10 @@ impl Store {
     ///
     /// When the update fails.
     pub async fn touch_token(&self, id: i64, at: Timestamp) -> Result<()> {
-        sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?")
-            .bind(time_to_db(at))
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        let sql = "UPDATE api_tokens SET last_used_at = $1 WHERE id = $2";
+        with_pool!(self, pool => {
+            sqlx::query(sql).bind(time_to_db(at)).bind(id).execute(pool).await?;
+        });
         Ok(())
     }
 
@@ -206,14 +203,17 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn any_token_allows(&self, scope: Scope) -> Result<bool> {
-        let found: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM api_tokens, json_each(api_tokens.scopes) \
-             WHERE json_each.value = ?)",
-        )
-        .bind(scope.as_str())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(found)
+        // Read in Rust: the two backends take a JSON array apart differently,
+        // and the table holds a handful of rows.
+        let sql = "SELECT scopes FROM api_tokens";
+        let stored: Vec<String> =
+            with_pool!(self, pool => sqlx::query_scalar(sql).fetch_all(pool).await?);
+        for scopes in &stored {
+            if scope_names(scopes)?.iter().any(|name| name == scope.as_str()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Deletes the token `id`, so it no longer authenticates; whether there
@@ -223,16 +223,17 @@ impl Store {
     ///
     /// When the delete fails.
     pub async fn delete_token(&self, id: i64) -> Result<bool> {
-        let done =
-            sqlx::query("DELETE FROM api_tokens WHERE id = ?").bind(id).execute(&self.pool).await?;
-        Ok(done.rows_affected() > 0)
+        let sql = "DELETE FROM api_tokens WHERE id = $1";
+        let done = with_pool!(self, pool => {
+            sqlx::query(sql).bind(id).execute(pool).await?.rows_affected()
+        });
+        Ok(done > 0)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::test_support::fresh;
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -255,59 +256,58 @@ mod tests {
         assert_eq!("admin".parse::<Scope>(), Err(UnknownScope("admin".to_owned())));
     }
 
-    #[tokio::test]
-    async fn tokens_are_stored_listed_found_by_hash_touched_and_deleted() {
-        let (store, _dir) = fresh().await;
-        let ci = store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
-        let prom = store
-            .insert_token(&new("prom", 'b', &[Scope::Metrics, Scope::Read], 10))
-            .await
-            .unwrap();
+    store_tests! {
+        async fn tokens_are_stored_listed_found_by_hash_touched_and_deleted(db) {
+            let store = db.fresh().await;
+            let ci = store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
+            let prom = store
+                .insert_token(&new("prom", 'b', &[Scope::Metrics, Scope::Read], 10))
+                .await
+                .unwrap();
 
-        let listed = store.tokens().await.unwrap();
-        let names: Vec<&str> = listed.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["prom", "ci"], "newest first");
-        assert_eq!(listed[0].scopes, [Scope::Metrics, Scope::Read]);
-        assert_eq!(listed[1].last_used_at, None);
+            let listed = store.tokens().await.unwrap();
+            let names: Vec<&str> = listed.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["prom", "ci"], "newest first");
+            assert_eq!(listed[0].scopes, [Scope::Metrics, Scope::Read]);
+            assert_eq!(listed[1].last_used_at, None);
 
-        let found = store.token_by_hash(&"a".repeat(64)).await.unwrap().unwrap();
-        assert_eq!((found.id, found.created_at), (ci, at(0)));
-        assert!(found.allows(Scope::Read) && !found.allows(Scope::Metrics));
-        assert_eq!(store.token_by_hash(&"c".repeat(64)).await.unwrap(), None);
+            let found = store.token_by_hash(&"a".repeat(64)).await.unwrap().unwrap();
+            assert_eq!((found.id, found.created_at), (ci, at(0)));
+            assert!(found.allows(Scope::Read) && !found.allows(Scope::Metrics));
+            assert_eq!(store.token_by_hash(&"c".repeat(64)).await.unwrap(), None);
 
-        store.touch_token(ci, at(99)).await.unwrap();
-        let found = store.token_by_hash(&"a".repeat(64)).await.unwrap().unwrap();
-        assert_eq!(found.last_used_at, Some(at(99)));
+            store.touch_token(ci, at(99)).await.unwrap();
+            let found = store.token_by_hash(&"a".repeat(64)).await.unwrap().unwrap();
+            assert_eq!(found.last_used_at, Some(at(99)));
 
-        assert!(store.delete_token(prom).await.unwrap());
-        assert!(!store.delete_token(prom).await.unwrap());
-        assert_eq!(store.token_by_hash(&"b".repeat(64)).await.unwrap(), None);
-    }
+            assert!(store.delete_token(prom).await.unwrap());
+            assert!(!store.delete_token(prom).await.unwrap());
+            assert_eq!(store.token_by_hash(&"b".repeat(64)).await.unwrap(), None);
+        }
 
-    #[tokio::test]
-    async fn any_token_allows_looks_at_every_token() {
-        let (store, _dir) = fresh().await;
-        assert!(!store.any_token_allows(Scope::Metrics).await.unwrap());
-        store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
-        assert!(!store.any_token_allows(Scope::Metrics).await.unwrap());
-        assert!(store.any_token_allows(Scope::Read).await.unwrap());
-        let prom = store.insert_token(&new("prom", 'b', &[Scope::Metrics], 0)).await.unwrap();
-        assert!(store.any_token_allows(Scope::Metrics).await.unwrap());
-        store.delete_token(prom).await.unwrap();
-        assert!(!store.any_token_allows(Scope::Metrics).await.unwrap());
-    }
+        async fn any_token_allows_looks_at_every_token(db) {
+            let store = db.fresh().await;
+            assert!(!store.any_token_allows(Scope::Metrics).await.unwrap());
+            store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
+            assert!(!store.any_token_allows(Scope::Metrics).await.unwrap());
+            assert!(store.any_token_allows(Scope::Read).await.unwrap());
+            let prom = store.insert_token(&new("prom", 'b', &[Scope::Metrics], 0)).await.unwrap();
+            assert!(store.any_token_allows(Scope::Metrics).await.unwrap());
+            store.delete_token(prom).await.unwrap();
+            assert!(!store.any_token_allows(Scope::Metrics).await.unwrap());
+        }
 
-    #[tokio::test]
-    async fn the_table_checks_refuse_bad_tokens() {
-        let (store, _dir) = fresh().await;
-        assert!(store.insert_token(&new(" ", 'a', &[Scope::Read], 0)).await.is_err());
-        let short = NewToken { hash: "ab".to_owned(), ..new("ci", 'a', &[Scope::Read], 0) };
-        assert!(store.insert_token(&short).await.is_err());
-        let upper = new("ci", 'A', &[Scope::Read], 0);
-        assert!(store.insert_token(&upper).await.is_err());
-        store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
-        assert!(store.insert_token(&new("dup", 'a', &[Scope::Read], 0)).await.is_err());
-        assert_eq!(store.tokens().await.unwrap().len(), 1);
+        async fn the_table_checks_refuse_bad_tokens(db) {
+            let store = db.fresh().await;
+            assert!(store.insert_token(&new(" ", 'a', &[Scope::Read], 0)).await.is_err());
+            let short = NewToken { hash: "ab".to_owned(), ..new("ci", 'a', &[Scope::Read], 0) };
+            assert!(store.insert_token(&short).await.is_err());
+            let upper = new("ci", 'A', &[Scope::Read], 0);
+            assert!(store.insert_token(&upper).await.is_err());
+            store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
+            assert!(store.insert_token(&new("dup", 'a', &[Scope::Read], 0)).await.is_err());
+            assert_eq!(store.tokens().await.unwrap().len(), 1);
+        }
     }
 
     #[test]
