@@ -440,18 +440,34 @@ own random token.
   means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
   (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
   10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
+- 2026-11-30: SMTP check landed (`check = { smtp = { host = "mail.example.com", port = 25, min_cert_days = 14 } }`).
+  `tls` is `starttls` (default), `tls` (SMTPS) or `none`, with the `[smtp]` table's port defaults (587, 465, 25);
+  `certificate = "verify" | "insecure"` is the HTTP check's `TlsPolicy` under another key, since `tls` already says
+  how the connection is secured. Up means a `220` greeting and a `250` to `EHLO localhost`; with STARTTLS the server
+  must offer it, answer `220`, and send nothing more before the handshake (CVE-2011-0411), and `EHLO` is said again
+  over TLS. `QUIT` is sent and its reply read but not judged. One `timeout` (default 10s) covers the whole
+  conversation, and latency is all of it. Over TLS the leaf certificate's expiry is always recorded
+  (`cert_expires_at`, so `valycheck_monitor_cert_expiry_timestamp_seconds`); `min_cert_days` turns it into a
+  verdict through the same rule as the HTTP `cert_expires_after` assertion, now `core::cert_expires_after`, and is
+  rejected by `check_rules` without TLS. Certificate expiry is a field rather than an assertion list, since none of
+  the other HTTP assertions applies. The check speaks SMTP itself (no lettre on the check side: it hides the reply
+  text and the certificate) over `tokio-rustls` on ring, verifying with `rustls-platform-verifier` as reqwest and
+  lettre do; both were already in the lock file, so no new crate is compiled. `insecure` accepts any certificate
+  but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
+  server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
+  plain-text fixture.
 
 ## Handoff: next session
 
 State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker,
-Postgres, MySQL and Redis checks. `ops backlog` gives the overview of `.backlog/`.
+Postgres, MySQL, Redis and SMTP checks. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044), SMTP server (TASK-0046) and SNMP (TASK-0047).
+- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044) and SNMP (TASK-0047).
   Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
   monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
-  tests; the Docker and database checks are the most recent examples to follow.
+  tests; the SMTP, Docker and database checks are the most recent examples to follow.
 - **Phase 7** (by demand): chat receivers (TASK-0054), TOTP and API tokens (TASK-0055) and an optional Postgres
   store (TASK-0056).
 
