@@ -91,7 +91,8 @@ labels = { team = "core", env = "prod" }
 check = { mysql = { url = "mysql://monitor:secret@mysql.example.com:3306/app", query = "SELECT 1", timeout = "5s" } }
 
 # Redis: AUTH when the URL has a password, SELECT when it has a database.
-# rediss:// (TLS) is not supported yet.
+# rediss:// connects over TLS: the certificate is verified (tls = "insecure"
+# accepts any) and its expiry recorded.
 [[monitor]]
 name = "cache"
 interval = "30s"

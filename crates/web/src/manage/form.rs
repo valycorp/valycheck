@@ -382,6 +382,7 @@ impl MonitorForm {
             Check::Redis(redis) => {
                 self.url.clone_from(&redis.url);
                 self.timeout = redis.timeout.to_string();
+                self.tls = variant_name(&redis.tls);
             }
             Check::Docker(docker) => {
                 self.container = docker.container.to_string();
@@ -463,6 +464,7 @@ impl MonitorForm {
             Kind::Redis => Check::Redis(RedisCheck {
                 url: required("URL", &self.url)?.to_owned(),
                 timeout: self.database_timeout()?,
+                tls: variant("TLS", &self.tls)?,
             }),
             Kind::Docker => Check::Docker(self.docker()?),
             Kind::Mqtt => Check::Mqtt(self.mqtt()?),
@@ -814,6 +816,7 @@ assert = [
             ),
             check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
             check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
+            check(r#"redis = { url = "rediss://cache", tls = "insecure" }"#),
             check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
             check(
                 r#"smtp = { host = "mail.example.com", port = 2525, tls = "tls", certificate = "insecure", min_cert_days = 14, timeout = "5s" }"#,

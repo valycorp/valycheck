@@ -233,6 +233,31 @@ async fn answer_redis(mut stream: TcpStream, mode: Redis, calls: Arc<AtomicUsize
     }
 }
 
+/// A Redis server behind TLS that answers each `PING` with `+PONG`, with the
+/// self-signed certificate of [`smtp_tls_server`] (expiring at
+/// [`SMTP_CERT_EXPIRY`]).
+pub async fn redis_tls_server() -> SocketAddr {
+    let acceptor = tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(stream).await else { return };
+                let mut buf = [0_u8; 512];
+                while let Ok(1..) = tls.read(&mut buf).await {
+                    if tls.write_all(b"+PONG\r\n").await.is_err() || tls.flush().await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 /// How an [`mqtt_server`] answers `CONNECT`.
 #[derive(Clone, Copy)]
 pub enum Mqtt {

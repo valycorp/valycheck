@@ -319,7 +319,8 @@ fn smtp_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The certificate policies, for HTTP's and SMTP's `tls` field.
+/// The certificate policies, for the `tls` field of HTTP, SMTP, WebSocket and
+/// Redis checks.
 fn certificate_choices() -> [(String, String); 2] {
     [
         (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
@@ -340,7 +341,7 @@ fn database_fields(form: &MonitorForm) -> Markup {
             "For connecting and the query together.",
         ),
         _ => (
-            "Such as redis://:password@host:6379/0. No TLS (rediss://) yet.",
+            "Such as redis://:password@host:6379/0, or rediss:// for TLS.",
             "For connecting, AUTH, SELECT and PING together.",
         ),
     };
@@ -350,6 +351,9 @@ fn database_fields(form: &MonitorForm) -> Markup {
             (textarea("Query", "query", &form.query, "Run once connected; blank for SELECT 1."))
         }
         (text("Timeout", "timeout", &form.timeout, Some(timeout)))
+        @if form.kind == Kind::Redis {
+            (select("TLS", "tls", &form.tls, &certificate_choices()))
+        }
     }
 }
 
