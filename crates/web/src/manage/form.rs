@@ -21,7 +21,9 @@ use valycheck_core::{
     MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
     WebSocketCheck,
 };
-use valycheck_core::{ContainerName, DockerCheck, DockerHost, MqttCheck};
+use valycheck_core::{
+    ContainerName, DockerCheck, DockerHost, MqttCheck, Oid, SnmpCheck, SnmpExpect,
+};
 
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,6 +47,8 @@ pub(crate) enum Kind {
     Redis,
     /// [`Check::Docker`].
     Docker,
+    /// [`Check::Snmp`].
+    Snmp,
     /// [`Check::Mqtt`].
     Mqtt,
     /// [`Check::WebSocket`].
@@ -53,7 +57,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -63,6 +67,7 @@ impl Kind {
         Self::Mysql,
         Self::Redis,
         Self::Docker,
+        Self::Snmp,
         Self::Mqtt,
         Self::WebSocket,
     ];
@@ -79,6 +84,7 @@ impl Kind {
             Self::Mysql => "mysql",
             Self::Redis => "redis",
             Self::Docker => "docker",
+            Self::Snmp => "snmp",
             Self::Mqtt => "mqtt",
             Self::WebSocket => "websocket",
         }
@@ -96,6 +102,7 @@ impl Kind {
             Self::Mysql => "MySQL",
             Self::Redis => "Redis",
             Self::Docker => "Docker",
+            Self::Snmp => "SNMP",
             Self::Mqtt => "MQTT",
             Self::WebSocket => "WebSocket",
         }
@@ -118,6 +125,7 @@ impl Kind {
             Check::Mysql(_) => Self::Mysql,
             Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
+            Check::Snmp(_) => Self::Snmp,
             Check::Mqtt(_) => Self::Mqtt,
             Check::WebSocket(_) => Self::WebSocket,
         }
@@ -182,6 +190,14 @@ pub(crate) struct MonitorForm {
     pub container: String,
     /// A Docker host; blank for the default socket.
     pub docker_host: String,
+    /// An SNMP community string.
+    pub community: String,
+    /// An SNMP object identifier, dotted.
+    pub oid: String,
+    /// How an SNMP value compares with [`Self::snmp_value`].
+    pub snmp_op: String,
+    /// The value an SNMP value is compared with; blank accepts any value.
+    pub snmp_value: String,
     /// An MQTT topic filter; blank to only connect.
     pub topic: String,
     /// Text an MQTT message must contain; blank for any.
@@ -222,6 +238,8 @@ impl MonitorForm {
             count: NonZeroU8::MIN.to_string(),
             record: "A".to_owned(),
             query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
+            community: SnmpCheck::DEFAULT_COMMUNITY.to_owned(),
+            snmp_op: variant_name(&Cmp::default()),
             ..Self::default()
         }
     }
@@ -240,38 +258,14 @@ impl MonitorForm {
             let row = form.assertions.last_mut();
             match (key.as_str(), row) {
                 ("kind", _) => kind = Some(value),
-                ("name", _) => form.name = value,
-                ("interval", _) => form.interval = value,
-                ("retries", _) => form.retries = value,
-                ("labels", _) => form.labels = value,
                 ("badges", _) => form.badges = true,
-                ("url", _) => form.url = value,
-                ("method", _) => form.method = value,
-                ("headers", _) => form.headers = value,
-                ("timeout", _) => form.timeout = value,
-                ("tls", _) => form.tls = value,
-                ("host", _) => form.host = value,
-                ("port", _) => form.port = value,
-                ("count", _) => form.count = value,
-                ("dns_name", _) => form.dns_name = value,
-                ("record", _) => form.record = value,
-                ("resolver", _) => form.resolver = value,
-                ("expected", _) => form.expected = value,
-                ("grace", _) => form.grace = value,
-                ("query", _) => form.query = value,
-                ("container", _) => form.container = value,
-                ("docker_host", _) => form.docker_host = value,
-                ("topic", _) => form.topic = value,
-                ("contains", _) => form.contains = value,
-                ("send", _) => form.send = value,
-                ("expect", _) => form.expect = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
                 ("assert_pointer", Some(row)) => row.pointer = value,
                 ("assert_op", Some(row)) => row.op = value,
                 ("assert_value", Some(row)) => row.value = value,
-                _ => {}
+                (key, _) => form.set(key, value),
             }
         }
         form.kind = match kind.as_deref().map(Kind::parse) {
@@ -283,6 +277,42 @@ impl MonitorForm {
             None => return error("Kind: the form did not say which check it is."),
         };
         Ok(form)
+    }
+
+    /// Sets the text field named `key`; an unknown key is ignored.
+    fn set(&mut self, key: &str, value: String) {
+        let field = match key {
+            "name" => &mut self.name,
+            "interval" => &mut self.interval,
+            "retries" => &mut self.retries,
+            "labels" => &mut self.labels,
+            "url" => &mut self.url,
+            "method" => &mut self.method,
+            "headers" => &mut self.headers,
+            "timeout" => &mut self.timeout,
+            "tls" => &mut self.tls,
+            "host" => &mut self.host,
+            "port" => &mut self.port,
+            "count" => &mut self.count,
+            "dns_name" => &mut self.dns_name,
+            "record" => &mut self.record,
+            "resolver" => &mut self.resolver,
+            "expected" => &mut self.expected,
+            "grace" => &mut self.grace,
+            "query" => &mut self.query,
+            "container" => &mut self.container,
+            "docker_host" => &mut self.docker_host,
+            "community" => &mut self.community,
+            "oid" => &mut self.oid,
+            "snmp_op" => &mut self.snmp_op,
+            "snmp_value" => &mut self.snmp_value,
+            "topic" => &mut self.topic,
+            "contains" => &mut self.contains,
+            "send" => &mut self.send,
+            "expect" => &mut self.expect,
+            _ => return,
+        };
+        *field = value;
     }
 
     /// The form showing `monitor`.
@@ -357,6 +387,18 @@ impl MonitorForm {
                 self.contains = mqtt.contains.clone().unwrap_or_default();
                 self.timeout = mqtt.timeout.to_string();
             }
+            Check::Snmp(snmp) => self.show_snmp(snmp),
+        }
+    }
+
+    fn show_snmp(&mut self, snmp: &SnmpCheck) {
+        self.host.clone_from(&snmp.host);
+        self.port = snmp.port.to_string();
+        self.community.clone_from(&snmp.community);
+        self.oid = snmp.oid.to_string();
+        if let Some(expect) = &snmp.expect {
+            self.snmp_op = variant_name(&expect.op);
+            self.snmp_value = expect.value.to_string();
         }
     }
 
@@ -401,6 +443,7 @@ impl MonitorForm {
             Kind::Docker => Check::Docker(self.docker()?),
             Kind::Mqtt => Check::Mqtt(self.mqtt()?),
             Kind::WebSocket => Check::WebSocket(self.websocket()?),
+            Kind::Snmp => Check::Snmp(self.snmp()?),
         };
         let badges = self.badges;
         let monitor =
@@ -478,6 +521,32 @@ impl MonitorForm {
             .map_or(Ok(DatabaseCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))
     }
 
+    fn snmp(&self) -> Parsed<SnmpCheck> {
+        Ok(SnmpCheck {
+            host: required("Host", &self.host)?.to_owned(),
+            port: optional(&self.port).map_or(Ok(SnmpCheck::DEFAULT_PORT), |port| {
+                number("Port", port, "a number from 0 to 65535")
+            })?,
+            // Spaces are part of an SNMP community, so it is kept as typed.
+            community: {
+                required("Community", &self.community)?;
+                self.community.clone()
+            },
+            oid: parsed::<Oid>("OID", required("OID", &self.oid)?)?,
+            expect: optional(&self.snmp_value)
+                .map(|value| {
+                    Ok(SnmpExpect {
+                        op: match self.snmp_op.trim() {
+                            "" => Cmp::default(),
+                            op => variant("Comparison", op)?,
+                        },
+                        value: json_or_text(value),
+                    })
+                })
+                .transpose()?,
+        })
+    }
+
     fn dns(&self) -> Parsed<DnsCheck> {
         Ok(DnsCheck {
             name: required("Name to look up", &self.dns_name)?.to_owned(),
@@ -530,9 +599,7 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
                 "" => Cmp::default(),
                 op => variant(&label, op)?,
             },
-            // JSON when it parses (`3`, `true`, `"ok"`), else the text as a string.
-            value: serde_json::from_str(value)
-                .unwrap_or_else(|_| serde_json::Value::String(value.to_owned())),
+            value: json_or_text(value),
         },
         "response_time" => Assertion::ResponseTime { max: duration(&label, value)? },
         "cert_expires_after" => {
@@ -540,6 +607,11 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
         }
         other => return error(format!("{label}: `{other}` is not an assertion kind.")),
     })
+}
+
+/// JSON when it parses (`3`, `true`, `"ok"`), else the text as a string.
+fn json_or_text(value: &str) -> serde_json::Value {
+    serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::String(value.to_owned()))
 }
 
 /// `value` trimmed, or an error naming `label` when it is blank.
@@ -686,6 +758,13 @@ assert = [
             check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
             check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
             check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
+            check(
+                r#"snmp = { host = "switch", port = 1161, community = "c0mm", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { op = "le", value = 2 } }"#,
+            ),
+            check(
+                r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.5.0", expect = { value = "core-sw1" } }"#,
+            ),
+            check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#),
             check(
                 r#"mqtt = { url = "mqtt://u:p@broker", topic = "a/+", contains = "on", timeout = "2s" }"#,
             ),
@@ -883,6 +962,43 @@ assert = [
         assert!(err.starts_with("Docker host: invalid Docker host"), "{err}");
         docker.docker_host = String::new();
         assert_eq!(parse(&docker).unwrap().check, check(r#"docker = { container = "web" }"#));
+    }
+
+    #[test]
+    fn invalid_snmp_fields_name_the_field() {
+        let mut snmp = MonitorForm::new(Kind::Snmp);
+        snmp.name = "sw".to_owned();
+        snmp.host = "switch".to_owned();
+        snmp.oid = "3.6.1".to_owned();
+        let err = parse(&snmp).unwrap_err().0;
+        assert!(err.starts_with("OID: invalid OID `3.6.1`"), "{err}");
+        snmp.oid = "1.3.6.1.2.1.1.3.0".to_owned();
+        snmp.port = "x".to_owned();
+        assert_eq!(parse(&snmp).unwrap_err().0, "Port: `x` is not a number from 0 to 65535.");
+        snmp.port = String::new();
+        snmp.snmp_op = "ge".to_owned();
+        assert_eq!(
+            parse(&snmp).unwrap().check,
+            check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#)
+        );
+        snmp.snmp_value = "100".to_owned();
+        assert_eq!(
+            parse(&snmp).unwrap().check,
+            check(
+                r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0", expect = { op = "ge", value = 100 } }"#
+            )
+        );
+        snmp.snmp_op = "around".to_owned();
+        let err = parse(&snmp).unwrap_err().0;
+        assert!(err.starts_with("Comparison: `around` is not one of the choices"), "{err}");
+        snmp.community = " ".to_owned();
+        assert_eq!(parse(&snmp).unwrap_err().0, "Community is required.");
+        snmp.snmp_op = "eq".to_owned();
+        snmp.community = " s3cret ".to_owned();
+        let monitor = parse(&snmp).unwrap();
+        let Check::Snmp(parsed) = &monitor.check else { panic!("not snmp") };
+        assert_eq!(parsed.community, " s3cret ");
+        assert_eq!(parse(&MonitorForm::from_monitor(&monitor)), Ok(monitor));
     }
 
     #[test]

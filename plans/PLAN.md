@@ -440,45 +440,31 @@ own random token.
   means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
   (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
   10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
-- 2026-11-30: MQTT check landed (`check = { mqtt = { url = "mqtt://user:pw@host:1883", topic = "a/+/state",
-  contains = "online", timeout = "10s" } }`). No rumqttc: with TLS off it still brings an event loop, a second
-  `flume` and `tokio-stream`, far more than one connect-and-read needs. Like Redis, the check speaks the few MQTT
-  3.1.1 packets it needs itself (`CONNECT`/`CONNACK`, `SUBSCRIBE`/`SUBACK`, reading `PUBLISH`, `DISCONNECT`), so
-  no new crate entered the tree. Up means the broker accepts the connection (clean session, a fresh
-  `valycheck<12 hex>` client id (letters and digits only, as every broker must accept), the URL's username and password) and, when `topic` is set, delivers a message
-  on it within `timeout` (default 10s, over the whole session) whose payload contains `contains` (any message when
-  that is left out). The subscription is at QoS 0, so a retained message counts: that is how status topics such as
-  `zigbee2mqtt/bridge/state` are meant to be read. `topic` is a filter (`+` and `#` allowed) checked in core
-  (`Check::check_rules`: not empty, no NUL, wildcards only as whole levels, `#` last); `contains` without
-  `topic` is rejected. A refused `CONNACK` is the reason with its meaning ("not authorized"); a timeout after
-  subscribing reads "no message on `<topic>` [containing `<text>`] within <timeout>". Latency is the whole
-  session, so with a topic it includes the wait for the message. No TLS (`mqtts://` is rejected) and no MQTT 5
-  until someone needs them. The URL is redacted in `Debug` and errors like the database URLs. Tests: a scripted
-  broker in the unit tests, an in-process fixture broker in the e2e kinds test, and an `#[ignore]`d
-  `eclipse-mosquitto:2` container test (password auth, retained message, wildcards) run by `ops qa`.
-- 2026-11-30: WebSocket check landed (`check = { websocket = { url, send, expect, timeout, tls } }`). `url` is
-  `ws://` or `wss://` (`Check::check_rules` requires one); the upgrade handshake on a fresh connection is the whole
-  check unless `send` (one text message sent once connected) or `expect` (text the first text or binary message
-  back must contain; pings and pongs are skipped, `""` accepts any message, binary is read as lossy UTF-8) is set.
-  A non-101 answer is down with its status; a close before the reply is down with its code and reason; a reply that
-  misses is down quoting its first 100 characters. `timeout` (default 10s) covers connect, TLS, handshake and
-  exchange; `tls` is the HTTP check's `verify` | `insecure`. tokio-tungstenite runs with only its `handshake`
-  feature: valycheck opens the TCP connection and does TLS itself with tokio-rustls on ring, verifying with
-  `rustls-platform-verifier` as reqwest does (`insecure` accepts any certificate but still checks handshake
-  signatures), so a `wss://` beat records the certificate's expiry as the HTTP check does; ALPN offers
-  `http/1.1`. Messages and frames are capped at 1 MiB. The version is 0.29, not the newest 0.30, because axum's
-  `ws` feature (used by the test fixtures) is on 0.29, so the tree has one copy; tungstenite brings `sha1` and the
-  0.10 `digest` family. No headers or subprotocols yet. The URL's `Debug` goes through `redact_url` and down reasons
-  never include it. Tests use axum WebSocket fixtures (unit tests in the checks crate, `wss://` included, and an
-  e2e `websocket_monitors` for up, down, flapping, slow and retries).
+- 2026-11-30: SNMP check landed (`check = { snmp = { host = "sw", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { value = 1 } } }`),
+  v2c `GET` of one OID only (no v1, no v3, no walk). No SNMP crate. Evaluated: `snmp2` (maintained, MIT/Apache, ~1.5M
+  downloads) parses through `asn1-rs` 0.6, a second copy beside the 0.7 already locked, with nom, `rusticata-macros`,
+  `thiserror` 1 and proc-macro crates even without its v3 crypto; `csnmp` (CC0) has had no release since January 2024
+  and needs `derivative`, `from-to-repr` and `simple_asn1`; `rasn-snmp` is message types for the large `rasn` codec
+  with no transport. One request shape and the RFC 3416 value types are ~400 lines (with docs) of BER in `crates/checks/src/snmp.rs`,
+  so the check encodes and decodes them itself (lengths in short or long form up to four bytes; the indefinite form is
+  refused), over a tokio `UdpSocket` connected to the agent, so an ICMP port unreachable fails it at once. One datagram is
+  sent per run and not repeated: the monitor's `retries` cover a lost one; the call shares the 10 s `DEFAULT_TIMEOUT`.
+  An answer to another request-id is ignored; an error-status, a varbind for another OID or `noSuchObject` /
+  `noSuchInstance` / `endOfMibView` is down. `port` defaults to 161 and `community` to `public`; the community is
+  shown as `***` in `Debug`, but the form shows it as it shows database URLs. The OID is a core `Oid` (dotted, at least
+  two arcs, BER-encodable). The optional `expect = { op, value }` reuses `Cmp` and the JSON pointer comparison (same
+  messages): integers, counters, gauges and time ticks become JSON numbers, an octet string text (`0x` and hex when it
+  is not UTF-8), an OID or IP address its dotted form; with no `expect` any value is up. A wrong community is a
+  timeout (agents drop such requests), which the down reason says. Tests use a UDP responder (unit and e2e), not an
+  `snmpd` container.
 
 ## Handoff: next session
 
-State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker, Postgres, MySQL, Redis, WebSocket and MQTT checks. `ops backlog` gives the overview of `.backlog/`.
+State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker, Postgres, MySQL, Redis, WebSocket, MQTT and SNMP checks. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: SMTP server (TASK-0046) and SNMP (TASK-0047).
+- **Phase 4**: SMTP server (TASK-0046).
   Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
   monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
   tests; the most recent checks are the examples to follow.

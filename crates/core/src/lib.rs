@@ -23,8 +23,8 @@ pub use assert::{AssertionFailure, HttpResponse, first_failure};
 pub use assertion::{Assertion, Cmp, StatusRange};
 pub use check::{
     Check, ContainerName, DatabaseCheck, DnsCheck, DockerCheck, DockerHost, HttpCheck, Method,
-    MqttCheck, PingCheck, PushCheck, RecordType, RedisCheck, TcpCheck, TlsPolicy, WebSocketCheck,
-    redact_url,
+    MqttCheck, Oid, PingCheck, PushCheck, RecordType, RedisCheck, SnmpCheck, SnmpExpect, TcpCheck,
+    TlsPolicy, WebSocketCheck, redact_url,
 };
 pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};
