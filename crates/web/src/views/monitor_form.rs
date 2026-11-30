@@ -270,13 +270,14 @@ fn snmp_fields(form: &MonitorForm) -> Markup {
 fn mqtt_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("Broker URL", "url", &form.url,
-            Some("Such as mqtt://user:password@host:1883. No TLS (mqtts://) yet.")))
+            Some("Such as mqtt://user:password@host:1883, or mqtts:// for TLS (port 8883 by default).")))
         (text("Topic", "topic", &form.topic,
             Some("Wait for a message on this topic filter (a retained one counts); blank to only connect.")))
         (text("Message contains", "contains", &form.contains,
             Some("Text the message must contain; blank for any message. Needs a topic.")))
         (text("Timeout", "timeout", &form.timeout,
             Some("For connecting and waiting for the message together.")))
+        (select("TLS", "tls", &form.tls, &certificate_choices()))
     }
 }
 
@@ -284,6 +285,8 @@ fn mqtt_fields(form: &MonitorForm) -> Markup {
 fn websocket_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("URL", "url", &form.url, Some("Such as wss://example.com/socket.")))
+        (textarea("Headers", "headers", &form.headers,
+            "One Name: value per line, sent with the upgrade request."))
         (text("Send", "send", &form.send, Some("A text message sent once connected; blank for none.")))
         (text("Expect", "expect", &form.expect,
             Some("Text the first message back must contain; blank to await no reply.")))
@@ -317,7 +320,8 @@ fn smtp_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The certificate policies, for HTTP's and SMTP's `tls` field.
+/// The certificate policies, for the `tls` field of HTTP, SMTP, MQTT,
+/// WebSocket and Redis checks.
 fn certificate_choices() -> [(String, String); 2] {
     [
         (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
@@ -338,7 +342,7 @@ fn database_fields(form: &MonitorForm) -> Markup {
             "For connecting and the query together.",
         ),
         _ => (
-            "Such as redis://:password@host:6379/0. No TLS (rediss://) yet.",
+            "Such as redis://:password@host:6379/0, or rediss:// for TLS.",
             "For connecting, AUTH, SELECT and PING together.",
         ),
     };
@@ -348,6 +352,9 @@ fn database_fields(form: &MonitorForm) -> Markup {
             (textarea("Query", "query", &form.query, "Run once connected; blank for SELECT 1."))
         }
         (text("Timeout", "timeout", &form.timeout, Some(timeout)))
+        @if form.kind == Kind::Redis {
+            (select("TLS", "tls", &form.tls, &certificate_choices()))
+        }
     }
 }
 

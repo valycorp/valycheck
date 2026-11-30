@@ -1,9 +1,10 @@
 ---
 id: TASK-0060
 title: 'checks: TLS for Redis (rediss://)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-30 21:02'
+updated_date: '2026-11-30 21:11'
 labels:
   - checks
   - tls
@@ -23,5 +24,12 @@ Accept `rediss://` in the Redis check: TLS with a verify/insecure policy, the ce
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Fixture or redis TLS container test: verify, insecure, expiry recorded
+- [x] #1 Fixture or redis TLS container test: verify, insecure, expiry recorded
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+rediss:// with tls = verify|insecure and certificate expiry; shared TLS plumbing moved from smtp.rs to crates/checks/src/tls.rs. Fixture tests in crates/checks/src/redis.rs (insecure up + expiry, failed AUTH keeps expiry, verify rejects self-signed) and e2e database_monitors (rediss-up, rediss-verified).
+<!-- SECTION:NOTES:END -->

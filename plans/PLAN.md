@@ -472,6 +472,34 @@ own random token.
   known password buys no extra guesses. Turning TOTP off from `/account` takes a code or a recovery code (same
   limiter); `valycheck admin disable-totp` turns it off for a locked-out admin. `set-password` leaves TOTP as it is.
   Not done: regenerating recovery codes without turning TOTP off and on, and ending other sessions on enrolment.
+- 2026-11-30: MQTT over TLS landed: an MQTT check's URL may be `mqtts://` (port 8883 by default), with `tls =
+  "verify" | "insecure"` (the HTTP check's `TlsPolicy`, default verify) on `MqttCheck`; `check_rules` accepts
+  `mqtt://` and `mqtts://`, and `tls` is ignored for plain `mqtt://` as it is for `ws://`. The leaf certificate's
+  expiry is recorded on every beat that got through the handshake, down ones included (a refused `CONNECT`, a
+  timeout waiting for the message), as the WebSocket check does; there is no `min_cert_days` (the expiry metric and
+  alert rules cover it). The TLS plumbing the SMTP check had (one cached rustls config per policy on ring, the
+  platform verifier, the any-certificate verifier for `insecure`, the expiry read) moved to `checks::tls` and is
+  shared by SMTP and MQTT; the WebSocket check keeps its own copy for now, since it also sets ALPN `http/1.1`, and
+  can move onto it later. No ALPN is sent for MQTT. No new crate. Tests run a fixture TLS broker with an rcgen
+  certificate (verify refused, insecure up, expiry recorded, kept on a refusal), and the e2e kinds test has an
+  `mqtts://` pair; the Mosquitto container test stays plain.
+- 2026-11-30: Redis over TLS landed: a `rediss://` URL connects over TLS (same default port, 6379), with
+  `tls = "verify" | "insecure"` (the HTTP check's `TlsPolicy`, verified when left out, ignored for `redis://`
+  as WebSocket ignores it for `ws://`). The certificate's expiry is recorded once TLS is up, so a check that fails
+  after the handshake (a wrong password, say) still reports it, as the WebSocket check does; there is no
+  `min_cert_days` here, the expiry metric and alert rules cover it. The TLS plumbing the SMTP check had (one
+  config per policy on ring, the platform verifier, the `insecure` verifier that still checks handshake
+  signatures, the expiry of the leaf) moved to `crates/checks/src/tls.rs` and both checks use it; WebSocket keeps
+  its own because it sets ALPN. No new crate. Tests run a TLS RESP fixture with an rcgen certificate (the test
+  acceptor moved to `tls::tests` too); the e2e kinds test adds a TLS fixture. No TLS client certificates.
+- 2026-11-30: the WebSocket check takes optional `headers` (`websocket = { url, headers = { Authorization = "Bearer ..." } }`),
+  the HTTP check's shape (a name to value table; one `Name: value` per line in the form) and parsing: the checks
+  crate's `header_map` builds both, so an invalid name or value is a down reason at run time that names the header
+  but never quotes its value. They are added to tungstenite's upgrade request and replace what it already has, so
+  `Host` and `Sec-WebSocket-Protocol` may be set; the headers the handshake owns (`Connection`, `Upgrade`,
+  `Sec-WebSocket-Key`, `Sec-WebSocket-Version`) are refused by `check_rules`, compared without case. The
+  check's `Debug` shows header names with `***` for every value; the form and the stored JSON hold the values, as
+  they hold URL passwords. No new crate.
 
 ## Handoff: next session
 
