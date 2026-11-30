@@ -440,15 +440,30 @@ own random token.
   means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
   (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
   10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
+- 2026-11-30: WebSocket check landed (`check = { websocket = { url, send, expect, timeout, tls } }`). `url` is
+  `ws://` or `wss://` (`Check::check_rules` requires one); the upgrade handshake on a fresh connection is the whole
+  check unless `send` (one text message sent once connected) or `expect` (text the first text or binary message
+  back must contain; pings and pongs are skipped, `""` accepts any message, binary is read as lossy UTF-8) is set.
+  A non-101 answer is down with its status; a close before the reply is down with its code and reason; a reply that
+  misses is down quoting its first 100 characters. `timeout` (default 10s) covers connect, TLS, handshake and
+  exchange; `tls` is the HTTP check's `verify` | `insecure`. tokio-tungstenite runs with only its `handshake`
+  feature: valycheck opens the TCP connection and does TLS itself with tokio-rustls on ring, verifying with
+  `rustls-platform-verifier` as reqwest does (`insecure` accepts any certificate but still checks handshake
+  signatures), so a `wss://` beat records the certificate's expiry as the HTTP check does; ALPN offers
+  `http/1.1`. Messages and frames are capped at 1 MiB. The version is 0.29, not the newest 0.30, because axum's
+  `ws` feature (used by the test fixtures) is on 0.29, so the tree has one copy; tungstenite brings `sha1` and the
+  0.10 `digest` family. No headers or subprotocols yet. The URL's `Debug` goes through `redact_url` and down reasons
+  never include it. Tests use axum WebSocket fixtures (unit tests in the checks crate, `wss://` included, and an
+  e2e `websocket_monitors` for up, down, flapping, slow and retries).
 
 ## Handoff: next session
 
 State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker,
-Postgres, MySQL and Redis checks. `ops backlog` gives the overview of `.backlog/`.
+Postgres, MySQL, Redis and WebSocket checks. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044), SMTP server (TASK-0046) and SNMP (TASK-0047).
+- **Phase 4**: MQTT (TASK-0044), SMTP server (TASK-0046) and SNMP (TASK-0047).
   Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
   monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
   tests; the Docker and database checks are the most recent examples to follow.

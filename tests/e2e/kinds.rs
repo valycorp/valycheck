@@ -250,3 +250,39 @@ async fn docker_monitors() {
     assert!(reason(&retries[0]).starts_with("no container gone"), "{retries:?}");
     app.stop().await;
 }
+
+fn websocket(server: std::net::SocketAddr, path: &str) -> String {
+    format!(
+        "{{ websocket = {{ url = \"ws://{server}{path}\", send = \"ping\", expect = \"ping\" }} }}"
+    )
+}
+
+/// WebSocket monitors against an axum fixture that echoes. A slow upgrade
+/// within the check's timeout is up, and its latency shows the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_monitors() {
+    let server = fixtures::websocket_server().await;
+    let config = [
+        monitor("ws-up", 0, &websocket(server, "/up")),
+        monitor("ws-down", 0, &websocket(server, "/down")),
+        monitor("ws-flapping", 0, &websocket(server, "/flap")),
+        monitor("ws-slow", 0, &websocket(server, "/slow")),
+        monitor("ws-retries", 2, &websocket(server, "/down")),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    app.expect(&store, "ws-up", UP, &[]).await;
+    let down = app.expect(&store, "ws-down", DOWN, TO_DOWN).await;
+    assert_eq!(
+        reason(&down[0]),
+        "the server answered 404 Not Found instead of switching protocols"
+    );
+    let flaps = app.expect(&store, "ws-flapping", FLAPPING, FLAPS).await;
+    assert!(reason(&flaps[1]).contains("503"), "{flaps:?}");
+    let slow = app.expect(&store, "ws-slow", UP, &[]).await;
+    assert!(slow.iter().all(|beat| beat.outcome.latency >= Some(SLOW)), "{slow:?}");
+    app.expect(&store, "ws-retries", RETRIES, RETRIED).await;
+    app.stop().await;
+}
