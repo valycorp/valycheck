@@ -220,6 +220,11 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                     (text("Grace", "grace", &form.grace,
                         Some("Extra time after the interval before a missing push counts; blank for none.")))
                 }
+                Kind::Docker => {
+                    (text("Container", "container", &form.container, Some("Its name or id.")))
+                    (text("Docker host", "docker_host", &form.docker_host,
+                        Some("unix:///path/to/docker.sock or tcp://host:port; blank for unix:///var/run/docker.sock.")))
+                }
             }
         }
     }

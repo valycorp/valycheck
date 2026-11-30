@@ -22,7 +22,8 @@ mod step;
 pub use assert::{AssertionFailure, HttpResponse, first_failure};
 pub use assertion::{Assertion, Cmp, StatusRange};
 pub use check::{
-    Check, DnsCheck, HttpCheck, Method, PingCheck, PushCheck, RecordType, TcpCheck, TlsPolicy,
+    Check, ContainerName, DnsCheck, DockerCheck, DockerHost, HttpCheck, Method, PingCheck,
+    PushCheck, RecordType, TcpCheck, TlsPolicy,
 };
 pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};

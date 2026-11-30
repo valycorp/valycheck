@@ -15,7 +15,7 @@ use hickory_resolver::proto::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream},
     task::JoinHandle,
     time::sleep,
 };
@@ -177,4 +177,54 @@ pub fn pusher(
             sleep(Duration::from_millis(300)).await;
         }
     })
+}
+
+/// A mock Docker Engine API on a Unix socket in a new temporary directory,
+/// returned with the check's `host`. Container `up` is running and healthy,
+/// `down` has exited, `flap` is healthy and unhealthy in turn, `slow` is
+/// healthy after [`SLOW`]; any other name is not found.
+pub fn docker_server() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("docker.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(answer_docker(stream, Arc::clone(&calls)));
+        }
+    });
+    (dir, format!("unix://{}", socket.display()))
+}
+
+async fn answer_docker(mut stream: UnixStream, calls: Arc<AtomicUsize>) {
+    let mut request = Vec::new();
+    let mut buf = [0_u8; 1024];
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => request.extend_from_slice(&buf[..n]),
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    let path = request.split_whitespace().nth(1).unwrap_or_default();
+    let healthy = r#"{"State":{"Status":"running","Running":true,"Health":{"Status":"healthy"}}}"#;
+    let unhealthy =
+        r#"{"State":{"Status":"running","Running":true,"Health":{"Status":"unhealthy"}}}"#;
+    let (status, body) = match path {
+        "/containers/up/json" => ("200 OK", healthy),
+        "/containers/down/json" => ("200 OK", r#"{"State":{"Status":"exited","Running":false}}"#),
+        "/containers/flap/json" if flip(&calls) => ("200 OK", healthy),
+        "/containers/flap/json" => ("200 OK", unhealthy),
+        "/containers/slow/json" => {
+            sleep(SLOW).await;
+            ("200 OK", healthy)
+        }
+        _ => ("404 Not Found", r#"{"message":"No such container"}"#),
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
 }

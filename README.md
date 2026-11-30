@@ -116,6 +116,16 @@ docker run --sysctl net.ipv4.ping_group_range="0 2147483647" ...
 
 In Kubernetes it is a safe sysctl, set in the pod's `securityContext.sysctls`.
 
+**Docker checks** read the Docker Engine API. Mount the socket and give uid 10001 its
+group, which owns it on the host (`stat -c %g /var/run/docker.sock`):
+
+```sh
+docker run -v /var/run/docker.sock:/var/run/docker.sock:ro --group-add "$(stat -c %g /var/run/docker.sock)" ...
+```
+
+Access to that socket is root on the host in all but name, so prefer a read-only
+socket proxy (one that allows only `GET /containers`) and `host = "tcp://proxy:2375"`.
+
 ## Development
 
 The toolchain and gate tools are pinned in `mise.toml`:

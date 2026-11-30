@@ -290,6 +290,11 @@ check = { ping = { host = "10.0.0.1", count = 3 } }
 name = "cron"
 interval = "1h"
 check = { push = { token = "s3cret", grace = "5m" } }
+
+[[monitor]]
+name = "container"
+interval = "1m"
+check = { docker = { container = "web", host = "tcp://127.0.0.1:2375" } }
 "#;
 
     #[test]
@@ -302,6 +307,7 @@ check = { push = { token = "s3cret", grace = "5m" } }
             Check::Dns(dns),
             Check::Ping(ping),
             Check::Push(push),
+            Check::Docker(docker),
         ] = checks.as_slice()
         else {
             panic!("unexpected checks: {checks:?}");
@@ -327,6 +333,25 @@ check = { push = { token = "s3cret", grace = "5m" } }
         assert_eq!(dns.resolver, Some("1.1.1.1:53".parse().unwrap()));
         assert_eq!(ping.count.get(), 3);
         assert_eq!(push.grace, Some("5m".parse().unwrap()));
+        assert_eq!(docker.container.as_str(), "web");
+        assert_eq!(docker.host, crate::DockerHost::Tcp("127.0.0.1:2375".to_owned()));
+    }
+
+    #[test]
+    fn docker_checks_default_the_host_and_reject_bad_names() {
+        let monitor = parse_one(
+            "[[monitor]]\nname = \"c\"\ninterval = \"1m\"\ncheck = { docker = { container = \"web\" } }",
+        );
+        let Check::Docker(docker) = monitor.check else { panic!("not docker: {monitor:?}") };
+        assert_eq!(docker.host, crate::DockerHost::default());
+        assert_rejected(
+            "[[monitor]]\nname = \"c\"\ninterval = \"1m\"\ncheck = { docker = { container = \"../x\" } }",
+            &["invalid container name `../x`"],
+        );
+        assert_rejected(
+            "[[monitor]]\nname = \"c\"\ninterval = \"1m\"\ncheck = { docker = { container = \"w\", host = \"/run/docker.sock\" } }",
+            &["invalid Docker host"],
+        );
     }
 
     #[test]
