@@ -20,7 +20,7 @@ use valycheck_core::{
     Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
     MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, Source, StatusRange, TcpCheck,
 };
-use valycheck_core::{ContainerName, DockerCheck, DockerHost};
+use valycheck_core::{ContainerName, DockerCheck, DockerHost, Oid, SnmpCheck, SnmpExpect};
 
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,11 +44,13 @@ pub(crate) enum Kind {
     Redis,
     /// [`Check::Docker`].
     Docker,
+    /// [`Check::Snmp`].
+    Snmp,
 }
 
 impl Kind {
     /// Every kind, in the order the form offers them.
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Http,
         Self::Tcp,
         Self::Dns,
@@ -58,6 +60,7 @@ impl Kind {
         Self::Mysql,
         Self::Redis,
         Self::Docker,
+        Self::Snmp,
     ];
 
     /// The name in URLs and forms, as in `valycheck.toml` (`http`).
@@ -72,6 +75,7 @@ impl Kind {
             Self::Mysql => "mysql",
             Self::Redis => "redis",
             Self::Docker => "docker",
+            Self::Snmp => "snmp",
         }
     }
 
@@ -87,6 +91,7 @@ impl Kind {
             Self::Mysql => "MySQL",
             Self::Redis => "Redis",
             Self::Docker => "Docker",
+            Self::Snmp => "SNMP",
         }
     }
 
@@ -107,6 +112,7 @@ impl Kind {
             Check::Mysql(_) => Self::Mysql,
             Check::Redis(_) => Self::Redis,
             Check::Docker(_) => Self::Docker,
+            Check::Snmp(_) => Self::Snmp,
         }
     }
 }
@@ -169,6 +175,14 @@ pub(crate) struct MonitorForm {
     pub container: String,
     /// A Docker host; blank for the default socket.
     pub docker_host: String,
+    /// An SNMP community string.
+    pub community: String,
+    /// An SNMP object identifier, dotted.
+    pub oid: String,
+    /// How an SNMP value compares with [`Self::snmp_value`].
+    pub snmp_op: String,
+    /// The value an SNMP value is compared with; blank accepts any value.
+    pub snmp_value: String,
 }
 
 /// Why a form did not parse: one sentence naming the field.
@@ -201,6 +215,8 @@ impl MonitorForm {
             count: NonZeroU8::MIN.to_string(),
             record: "A".to_owned(),
             query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
+            community: SnmpCheck::DEFAULT_COMMUNITY.to_owned(),
+            snmp_op: variant_name(&Cmp::default()),
             ..Self::default()
         }
     }
@@ -240,6 +256,10 @@ impl MonitorForm {
                 ("query", _) => form.query = value,
                 ("container", _) => form.container = value,
                 ("docker_host", _) => form.docker_host = value,
+                ("community", _) => form.community = value,
+                ("oid", _) => form.oid = value,
+                ("snmp_op", _) => form.snmp_op = value,
+                ("snmp_value", _) => form.snmp_value = value,
                 ("assert_kind", _) => {
                     form.assertions.push(AssertionRow { kind: value, ..AssertionRow::default() });
                 }
@@ -271,47 +291,64 @@ impl MonitorForm {
             badges: monitor.badges,
             ..Self::new(kind)
         };
-        match &monitor.check {
+        form.show_check(&monitor.check);
+        form
+    }
+
+    /// Fills the fields of `check`'s kind from it.
+    fn show_check(&mut self, check: &Check) {
+        match check {
             Check::Http(http) => {
-                form.url.clone_from(&http.url);
-                form.method = variant_name(&http.method);
-                form.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
-                form.timeout = http.timeout.to_string();
-                form.tls = variant_name(&http.tls);
-                form.assertions = http.assertions.iter().map(row_of).collect();
+                self.url.clone_from(&http.url);
+                self.method = variant_name(&http.method);
+                self.headers = lines(http.headers.iter().map(|(k, v)| format!("{k}: {v}")));
+                self.timeout = http.timeout.to_string();
+                self.tls = variant_name(&http.tls);
+                self.assertions = http.assertions.iter().map(row_of).collect();
             }
             Check::Tcp(tcp) => {
-                form.host.clone_from(&tcp.host);
-                form.port = tcp.port.to_string();
+                self.host.clone_from(&tcp.host);
+                self.port = tcp.port.to_string();
             }
             Check::Dns(dns) => {
-                form.dns_name.clone_from(&dns.name);
-                form.record = variant_name(&dns.record);
-                form.resolver = dns.resolver.map_or_default(|r| r.to_string());
-                form.expected = lines(dns.expected.iter().cloned());
+                self.dns_name.clone_from(&dns.name);
+                self.record = variant_name(&dns.record);
+                self.resolver = dns.resolver.map_or_default(|r| r.to_string());
+                self.expected = lines(dns.expected.iter().cloned());
             }
             Check::Ping(ping) => {
-                form.host.clone_from(&ping.host);
-                form.count = ping.count.to_string();
+                self.host.clone_from(&ping.host);
+                self.count = ping.count.to_string();
             }
             Check::Push(push) => {
-                form.grace = push.grace.map_or_default(|g| g.to_string());
+                self.grace = push.grace.map_or_default(|g| g.to_string());
             }
             Check::Postgres(db) | Check::Mysql(db) => {
-                form.url.clone_from(&db.url);
-                form.query.clone_from(&db.query);
-                form.timeout = db.timeout.to_string();
+                self.url.clone_from(&db.url);
+                self.query.clone_from(&db.query);
+                self.timeout = db.timeout.to_string();
             }
             Check::Redis(redis) => {
-                form.url.clone_from(&redis.url);
-                form.timeout = redis.timeout.to_string();
+                self.url.clone_from(&redis.url);
+                self.timeout = redis.timeout.to_string();
             }
             Check::Docker(docker) => {
-                form.container = docker.container.to_string();
-                form.docker_host = docker.host.to_string();
+                self.container = docker.container.to_string();
+                self.docker_host = docker.host.to_string();
             }
+            Check::Snmp(snmp) => self.show_snmp(snmp),
         }
-        form
+    }
+
+    fn show_snmp(&mut self, snmp: &SnmpCheck) {
+        self.host.clone_from(&snmp.host);
+        self.port = snmp.port.to_string();
+        self.community.clone_from(&snmp.community);
+        self.oid = snmp.oid.to_string();
+        if let Some(expect) = &snmp.expect {
+            self.snmp_op = variant_name(&expect.op);
+            self.snmp_value = expect.value.to_string();
+        }
     }
 
     /// The UI monitor `id` this form describes. A push check gets
@@ -362,6 +399,7 @@ impl MonitorForm {
                     .transpose()?
                     .unwrap_or_default(),
             }),
+            Kind::Snmp => Check::Snmp(self.snmp()?),
         };
         let badges = self.badges;
         let monitor =
@@ -400,6 +438,28 @@ impl MonitorForm {
     fn database_timeout(&self) -> Parsed<Interval> {
         optional(&self.timeout)
             .map_or(Ok(DatabaseCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))
+    }
+
+    fn snmp(&self) -> Parsed<SnmpCheck> {
+        Ok(SnmpCheck {
+            host: required("Host", &self.host)?.to_owned(),
+            port: optional(&self.port).map_or(Ok(SnmpCheck::DEFAULT_PORT), |port| {
+                number("Port", port, "a number from 0 to 65535")
+            })?,
+            community: required("Community", &self.community)?.to_owned(),
+            oid: parsed::<Oid>("OID", required("OID", &self.oid)?)?,
+            expect: optional(&self.snmp_value)
+                .map(|value| {
+                    Ok(SnmpExpect {
+                        op: match self.snmp_op.trim() {
+                            "" => Cmp::default(),
+                            op => variant("Comparison", op)?,
+                        },
+                        value: json_or_text(value),
+                    })
+                })
+                .transpose()?,
+        })
     }
 
     fn dns(&self) -> Parsed<DnsCheck> {
@@ -454,9 +514,7 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
                 "" => Cmp::default(),
                 op => variant(&label, op)?,
             },
-            // JSON when it parses (`3`, `true`, `"ok"`), else the text as a string.
-            value: serde_json::from_str(value)
-                .unwrap_or_else(|_| serde_json::Value::String(value.to_owned())),
+            value: json_or_text(value),
         },
         "response_time" => Assertion::ResponseTime { max: duration(&label, value)? },
         "cert_expires_after" => {
@@ -464,6 +522,11 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
         }
         other => return error(format!("{label}: `{other}` is not an assertion kind.")),
     })
+}
+
+/// JSON when it parses (`3`, `true`, `"ok"`), else the text as a string.
+fn json_or_text(value: &str) -> serde_json::Value {
+    serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::String(value.to_owned()))
 }
 
 /// `value` trimmed, or an error naming `label` when it is blank.
@@ -605,6 +668,13 @@ assert = [
             check(r#"mysql = { url = "mysql://u:p@db/app" }"#),
             check(r#"redis = { url = "redis://:p@cache/1", timeout = "2s" }"#),
             check(r#"docker = { container = "web", host = "tcp://127.0.0.1:2375" }"#),
+            check(
+                r#"snmp = { host = "switch", port = 1161, community = "c0mm", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { op = "le", value = 2 } }"#,
+            ),
+            check(
+                r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.5.0", expect = { value = "core-sw1" } }"#,
+            ),
+            check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#),
         ];
         checks.into_iter().map(monitor).collect()
     }
@@ -777,5 +847,36 @@ assert = [
         assert!(err.starts_with("Docker host: invalid Docker host"), "{err}");
         docker.docker_host = String::new();
         assert_eq!(parse(&docker).unwrap().check, check(r#"docker = { container = "web" }"#));
+    }
+
+    #[test]
+    fn invalid_snmp_fields_name_the_field() {
+        let mut snmp = MonitorForm::new(Kind::Snmp);
+        snmp.name = "sw".to_owned();
+        snmp.host = "switch".to_owned();
+        snmp.oid = "3.6.1".to_owned();
+        let err = parse(&snmp).unwrap_err().0;
+        assert!(err.starts_with("OID: invalid OID `3.6.1`"), "{err}");
+        snmp.oid = "1.3.6.1.2.1.1.3.0".to_owned();
+        snmp.port = "x".to_owned();
+        assert_eq!(parse(&snmp).unwrap_err().0, "Port: `x` is not a number from 0 to 65535.");
+        snmp.port = String::new();
+        snmp.snmp_op = "ge".to_owned();
+        assert_eq!(
+            parse(&snmp).unwrap().check,
+            check(r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" }"#)
+        );
+        snmp.snmp_value = "100".to_owned();
+        assert_eq!(
+            parse(&snmp).unwrap().check,
+            check(
+                r#"snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0", expect = { op = "ge", value = 100 } }"#
+            )
+        );
+        snmp.snmp_op = "around".to_owned();
+        let err = parse(&snmp).unwrap_err().0;
+        assert!(err.starts_with("Comparison: `around` is not one of the choices"), "{err}");
+        snmp.community = " ".to_owned();
+        assert_eq!(parse(&snmp).unwrap_err().0, "Community is required.");
     }
 }

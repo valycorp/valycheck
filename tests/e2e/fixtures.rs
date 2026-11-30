@@ -271,3 +271,71 @@ async fn answer_docker(mut stream: UnixStream, calls: Arc<AtomicUsize>) {
     );
     let _ = stream.write_all(response.as_bytes()).await;
 }
+
+/// The OID prefix the [`snmp_agent`] serves, followed by one arc that
+/// picks the answer.
+pub const SNMP_PREFIX: &str = "1.3.6.1.4.1.99999";
+
+/// An SNMP v2c agent over UDP. Under [`SNMP_PREFIX`], arc `1` is the
+/// INTEGER 1, `2` is 2, `3` is 1 and 2 in turn, `4` is 1 after [`SLOW`];
+/// any other object is `noSuchObject`.
+pub async fn snmp_agent() -> SocketAddr {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = socket.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        let mut buf = [0_u8; 1500];
+        loop {
+            let (len, peer) = socket.recv_from(&mut buf).await.unwrap();
+            let request = buf[..len].to_vec();
+            tokio::spawn(answer_snmp(Arc::clone(&socket), peer, request, Arc::clone(&calls)));
+        }
+    });
+    addr
+}
+
+/// One BER type-length-value off the front of `bytes`: its tag, its value
+/// and the bytes after it. The check's requests use short-form lengths only.
+fn ber_read(bytes: &[u8]) -> (u8, &[u8], &[u8]) {
+    let len = usize::from(bytes[1]);
+    assert!(len < 0x80, "a long-form length");
+    (bytes[0], &bytes[2..2 + len], &bytes[2 + len..])
+}
+
+fn ber(tag: u8, value: &[u8]) -> Vec<u8> {
+    [&[tag, u8::try_from(value.len()).unwrap()][..], value].concat()
+}
+
+async fn answer_snmp(
+    socket: Arc<UdpSocket>,
+    peer: SocketAddr,
+    request: Vec<u8>,
+    calls: Arc<AtomicUsize>,
+) {
+    let (_, message, _) = ber_read(&request);
+    let (_, _version, rest) = ber_read(message);
+    let (_, community, rest) = ber_read(rest);
+    let (_, pdu, _) = ber_read(rest);
+    let (_, id, rest) = ber_read(pdu);
+    let (_, _error_status, rest) = ber_read(rest);
+    let (_, _error_index, rest) = ber_read(rest);
+    let (_, varbinds, _) = ber_read(rest);
+    let (_, varbind, _) = ber_read(varbinds);
+    let (_, oid, _) = ber_read(varbind);
+    let prefix: Vec<u8> = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x86, 0x8d, 0x1f].to_vec();
+    let arc = oid.strip_prefix(prefix.as_slice()).and_then(|arc| arc.first().copied());
+    let value = match arc {
+        Some(1) => ber(0x02, &[1]),
+        Some(2) => ber(0x02, &[2]),
+        Some(3) => ber(0x02, &[if flip(&calls) { 1 } else { 2 }]),
+        Some(4) => {
+            sleep(SLOW).await;
+            ber(0x02, &[1])
+        }
+        _ => ber(0x80, &[]),
+    };
+    let varbind = ber(0x30, &[ber(0x06, oid), value].concat());
+    let pdu = [ber(0x02, id), ber(0x02, &[0]), ber(0x02, &[0]), ber(0x30, &varbind)].concat();
+    let message = [ber(0x02, &[1]), ber(0x04, community), ber(0xa2, &pdu)].concat();
+    let _ = socket.send_to(&ber(0x30, &message), peer).await;
+}

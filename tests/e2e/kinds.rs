@@ -2,7 +2,7 @@
 //! slow, retries) against that kind's fixture, all in one running binary.
 
 use crate::{
-    fixtures::{self, ADDRESS, SLOW},
+    fixtures::{self, ADDRESS, SLOW, SNMP_PREFIX},
     harness::{Sandbox, Valycheck, eventually, get, monitor, reason},
 };
 
@@ -248,5 +248,39 @@ async fn docker_monitors() {
     assert!(slow.iter().all(|beat| beat.outcome.latency >= Some(SLOW)), "{slow:?}");
     let retries = app.expect(&store, "docker-retries", RETRIES, RETRIED).await;
     assert!(reason(&retries[0]).starts_with("no container gone"), "{retries:?}");
+    app.stop().await;
+}
+
+fn snmp(agent: std::net::SocketAddr, arc: u8) -> String {
+    let (host, port) = (agent.ip(), agent.port());
+    format!(
+        "{{ snmp = {{ host = \"{host}\", port = {port}, oid = \"{SNMP_PREFIX}.{arc}\", expect = {{ value = 1 }} }} }}"
+    )
+}
+
+/// SNMP monitors against a local v2c agent over UDP. A slow answer within
+/// the check's timeout is up, and its latency shows the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn snmp_monitors() {
+    let agent = fixtures::snmp_agent().await;
+    let config = [
+        monitor("snmp-up", 0, &snmp(agent, 1)),
+        monitor("snmp-down", 0, &snmp(agent, 2)),
+        monitor("snmp-flapping", 0, &snmp(agent, 3)),
+        monitor("snmp-slow", 0, &snmp(agent, 4)),
+        monitor("snmp-retries", 2, &snmp(agent, 9)),
+    ]
+    .concat();
+    let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
+    let store = app.store().await;
+
+    app.expect(&store, "snmp-up", UP, &[]).await;
+    let down = app.expect(&store, "snmp-down", DOWN, TO_DOWN).await;
+    assert_eq!(reason(&down[0]), format!("{SNMP_PREFIX}.2 is 2, expected == 1"));
+    app.expect(&store, "snmp-flapping", FLAPPING, FLAPS).await;
+    let slow = app.expect(&store, "snmp-slow", UP, &[]).await;
+    assert!(slow.iter().all(|beat| beat.outcome.latency >= Some(SLOW)), "{slow:?}");
+    let retries = app.expect(&store, "snmp-retries", RETRIES, RETRIED).await;
+    assert!(reason(&retries[0]).ends_with("failed: no such object"), "{retries:?}");
     app.stop().await;
 }

@@ -222,6 +222,7 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
                 }
                 Kind::Postgres | Kind::Mysql | Kind::Redis => (database_fields(form)),
                 Kind::Docker => (docker_fields(form)),
+                Kind::Snmp => (snmp_fields(form)),
             }
         }
     }
@@ -235,6 +236,25 @@ fn docker_fields(form: &MonitorForm) -> Markup {
         (text("Container", "container", &form.container, Some("Its name or id.")))
         (text("Docker host", "docker_host", &form.docker_host,
             Some("unix:///path/to/docker.sock or tcp://host:port; blank for unix:///var/run/docker.sock.")))
+    }
+}
+
+/// The fields of an SNMP check: the agent, the community, the OID and the
+/// value's expectation.
+fn snmp_fields(form: &MonitorForm) -> Markup {
+    let ops = OPS.map(|(op, label)| (variant_name(&op), label.to_owned()));
+    html! {
+        (text("Host", "host", &form.host, Some("The SNMP agent's host name or IP address.")))
+        label for="port" { "Port" }
+        input #port type="number" name="port" min="0" max="65535" value=(form.port)
+            placeholder="161";
+        p.hint { "UDP; blank for 161." }
+        (text("Community", "community", &form.community,
+            Some("SNMP v2c's community string, such as public.")))
+        (text("OID", "oid", &form.oid, Some("Dotted, such as 1.3.6.1.2.1.1.3.0 (sysUpTime).")))
+        (select("The value", "snmp_op", &form.snmp_op, &ops))
+        (text("Expected value", "snmp_value", &form.snmp_value,
+            Some("A number or text; blank accepts any value.")))
     }
 }
 
