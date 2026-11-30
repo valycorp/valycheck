@@ -15,8 +15,9 @@
 //!   a browser, or a `401` with `HX-Redirect` for htmx.
 //!
 //! The public paths are `/healthz`, `/assets/*`, `/push/*`, `/metrics`,
-//! `/metrics/*`, `/status/*` (status pages), `/badge/*` (badges), `/login`,
-//! `/login/code` (the second factor, when TOTP is on) and `/setup`. `/setup` exists only while there is no admin account: it creates
+//! `/metrics/*`, `/status/*` (status pages), `/badge/*` (badges), `/api/*`
+//! (the JSON API, which checks API tokens itself), `/login`, `/login/code`
+//! (the second factor, when TOTP is on) and `/setup`. `/setup` exists only while there is no admin account: it creates
 //! one and logs it in.
 //!
 //! The metrics endpoints are open to the session guard, which suits the
@@ -131,7 +132,7 @@ pub(crate) async fn require_admin(session: Session, request: Request, next: Next
 
 fn is_public(path: &str) -> bool {
     matches!(path, "/healthz" | "/login" | "/login/code" | "/setup" | "/metrics")
-        || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/"]
+        || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/", "/api/"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
 }

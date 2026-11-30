@@ -456,6 +456,22 @@ own random token.
   but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
   server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
   plain-text fixture.
+- 2026-11-30: API tokens and a read-only JSON API landed (store migration 0009, `api_tokens`). A token is `vct_` plus
+  64 hex digits (32 bytes from `getrandom`), shown once on the `/tokens` page and stored only as its SHA-256 (a
+  `UNIQUE` lowercase-hex column the presented token is looked up by); a fast hash suits a high-entropy token, so no
+  argon2 runs per request. `sha2` became a direct dependency of the web crate; it was already compiled through
+  rust-embed and sqlx, so no new crate entered the tree. A token has a name, scopes (`read`, `metrics`; a
+  `Scope` enum in the store, kept as a JSON array), its creation time and last use, updated on every request it
+  authenticates. Revoking deletes the row. Tokens only ever authenticate as `Authorization: Bearer`; the admin's
+  session does not open the API, and the API never accepts a session cookie, so it needs no CSRF defence. The API is
+  `GET /api/v1/monitors`, `/api/v1/monitors/{id}` and `/api/v1/alerts` (the firing alerts), each needing `read`:
+  monitors show id, name, kind, source, interval, labels, health (`null` before the first check), the last beat
+  (time, up, down reason, latency in ms, certificate expiry) and 24h uptime from the minutely rollups; the check
+  itself is never shown, since its URL may hold a password. Lists are wrapped (`{"monitors": [...]}`) so fields
+  can be added; errors are `{"error": "..."}` with 401 (and `WWW-Authenticate: Bearer`) or 403
+  (`insufficient_scope`). Responses are `no-store`. `/metrics` and `/metrics/monitors` accept either
+  `VALYCHECK_METRICS_TOKEN` or a token with `metrics`, and are guarded as soon as either exists: creating the
+  first metrics token closes them, revoking the last one (with no env token) opens them again.
 - 2026-11-30: TOTP second factor landed (store migration 0008: `admin_totp`, `totp_recovery_codes`). Codes are the
   authenticator apps' default (RFC 6238, HMAC-SHA1, six digits, 30-second step), accepted for the current step or
   one either side. The key (160 random bits) is stored raw, since the app holds it too; `admin_totp.last_step` is

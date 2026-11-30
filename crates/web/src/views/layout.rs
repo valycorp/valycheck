@@ -93,6 +93,7 @@ fn nav() -> Markup {
                 li { a href="/" { "Monitors" } }
                 li { a href="/alerts" { "Alerts" } }
                 li { a href="/maintenance" { "Maintenance" } }
+                li { a href="/tokens" { "API tokens" } }
                 li { a href="/account" { "Account" } }
             }
             // A plain form: the browser sends a same-origin `Origin`, which

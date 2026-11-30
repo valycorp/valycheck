@@ -10,9 +10,12 @@ use valycheck_core::{
     Source, TcpCheck, TlsPolicy, Verdict,
 };
 
+use valycheck_store::Scope;
+
 use super::{Metrics, series_labels};
 use crate::router;
 use crate::test_support::state;
+use crate::tokens::issue;
 
 /// `GET uri` on a router over `state`: the status, content type and body.
 async fn get(state: crate::AppState, uri: &str) -> (StatusCode, String, String) {
@@ -203,4 +206,52 @@ async fn without_a_token_the_endpoints_are_open() {
     let (state, _dir) = state().await;
     assert_eq!(get_with(state.clone(), "/metrics", None).await, StatusCode::OK);
     assert_eq!(get_with(state, "/metrics/monitors", Some("Bearer any")).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_api_token_with_the_metrics_scope_guards_both_endpoints() {
+    let (state, _dir) = state().await;
+    let (read, _) = issue(&state.store, "ci", &[Scope::Read]).await;
+    // A token without the metrics scope leaves the endpoints open.
+    assert_eq!(get_with(state.clone(), "/metrics", None).await, StatusCode::OK);
+    let (scrape, id) = issue(&state.store, "prom", &[Scope::Metrics]).await;
+    let scrape = format!("Bearer {scrape}");
+    let read = format!("Bearer {read}");
+    for uri in ["/metrics", "/metrics/monitors"] {
+        for (authorization, want) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("Bearer wrong!"), StatusCode::UNAUTHORIZED),
+            (Some(read.as_str()), StatusCode::FORBIDDEN),
+            (Some(scrape.as_str()), StatusCode::OK),
+        ] {
+            assert_eq!(
+                get_with(state.clone(), uri, authorization).await,
+                want,
+                "{uri} {authorization:?}"
+            );
+        }
+    }
+    assert!(state.store.tokens().await.unwrap().iter().any(|t| t.last_used_at.is_some()));
+    // Revoking the last metrics token opens them again.
+    state.store.delete_token(id).await.unwrap();
+    assert_eq!(get_with(state, "/metrics", None).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_metrics_token_and_api_tokens_both_pass() {
+    let (state, _dir) = state().await;
+    let (scrape, _) = issue(&state.store, "prom", &[Scope::Metrics]).await;
+    let state = state.with_metrics_token("s3cret");
+    let scrape = format!("Bearer {scrape}");
+    for (authorization, want) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some("Bearer s3cret"), StatusCode::OK),
+        (Some(scrape.as_str()), StatusCode::OK),
+    ] {
+        assert_eq!(
+            get_with(state.clone(), "/metrics", authorization).await,
+            want,
+            "{authorization:?}"
+        );
+    }
 }
