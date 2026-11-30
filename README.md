@@ -26,6 +26,7 @@ as it is asked for. No Docker image is published yet. The work is tracked in
 - Public status pages and SVG badges.
 - Prometheus endpoints: `/metrics` for valycheck itself and `/metrics/monitors`
   for what it monitors.
+- A read-only JSON API (`/api/v1/`) behind scoped API tokens made in the UI.
 - Backups with SQLite's `VACUUM INTO`, on demand or scheduled, and a Docker image.
 
 ## Configuration
@@ -41,7 +42,7 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_CONFIG` | Path to `valycheck.toml` |
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
-| `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open) |
+| `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open; see [API tokens](#api-tokens)) |
 | `VALYCHECK_BACKUP_INTERVAL` | Back up into `<data dir>/backups` this often, such as `1d` (default: off) |
 | `VALYCHECK_BACKUP_KEEP` | How many scheduled backups to keep (default `7`) |
 
@@ -50,6 +51,22 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 prints the effective settings. The admin account is created on the `/setup` page at
 first start, or with `valycheck admin set-password --username <name>`, which reads the
 password from standard input and also resets a lost one (ending every session).
+
+## API tokens
+
+The **API tokens** page makes tokens for scripts: each has a name and scopes, is
+shown once, and is stored only as its SHA-256. Send one as
+`Authorization: Bearer <token>`.
+
+- `read` opens the JSON API: `GET /api/v1/monitors`, `GET /api/v1/monitors/<id>`
+  (health, labels, kind, last beat, 24h uptime; never the check's URL) and
+  `GET /api/v1/alerts` (the firing alerts).
+- `metrics` opens `/metrics` and `/metrics/monitors`. Once a token with this scope
+  exists (or `VALYCHECK_METRICS_TOKEN` is set), those endpoints need a token.
+
+```sh
+curl -H "Authorization: Bearer $VALYCHECK_TOKEN" http://127.0.0.1:3001/api/v1/monitors
+```
 
 ## Backups
 
