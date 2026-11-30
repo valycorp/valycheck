@@ -440,15 +440,32 @@ own random token.
   means `State.Running` and, with a health check, `Health.Status` `healthy`; `starting` and `unhealthy` are down
   (Kuma shows them pending; here the monitor's `retries` give a starting container its grace). The call shares the
   10 s `DEFAULT_TIMEOUT`; latency is the API round trip. Tests mock the API on a Unix socket (and TCP), no daemon.
+- 2026-11-30: SNMP check landed (`check = { snmp = { host = "sw", oid = "1.3.6.1.2.1.2.2.1.8.1", expect = { value = 1 } } }`),
+  v2c `GET` of one OID only (no v1, no v3, no walk). No SNMP crate. Evaluated: `snmp2` (maintained, MIT/Apache, ~1.5M
+  downloads) parses through `asn1-rs` 0.6, a second copy beside the 0.7 already locked, with nom, `rusticata-macros`,
+  `thiserror` 1 and proc-macro crates even without its v3 crypto; `csnmp` (CC0) has had no release since January 2024
+  and needs `derivative`, `from-to-repr` and `simple_asn1`; `rasn-snmp` is message types for the large `rasn` codec
+  with no transport. One request shape and the RFC 3416 value types are ~400 lines (with docs) of BER in `crates/checks/src/snmp.rs`,
+  so the check encodes and decodes them itself (lengths in short or long form up to four bytes; the indefinite form is
+  refused), over a tokio `UdpSocket` connected to the agent, so an ICMP port unreachable fails it at once. One datagram is
+  sent per run and not repeated: the monitor's `retries` cover a lost one; the call shares the 10 s `DEFAULT_TIMEOUT`.
+  An answer to another request-id is ignored; an error-status, a varbind for another OID or `noSuchObject` /
+  `noSuchInstance` / `endOfMibView` is down. `port` defaults to 161 and `community` to `public`; the community is
+  shown as `***` in `Debug`, but the form shows it as it shows database URLs. The OID is a core `Oid` (dotted, at least
+  two arcs, BER-encodable). The optional `expect = { op, value }` reuses `Cmp` and the JSON pointer comparison (same
+  messages): integers, counters, gauges and time ticks become JSON numbers, an octet string text (`0x` and hex when it
+  is not UTF-8), an OID or IP address its dotted form; with no `expect` any value is up. A wrong community is a
+  timeout (agents drop such requests), which the down reason says. Tests use a UDP responder (unit and e2e), not an
+  `snmpd` container.
 
 ## Handoff: next session
 
 State on 2026-11-30: phases 0-3 are done (the MVP), and so are phases 5 and 6. Phase 4 has the Docker,
-Postgres, MySQL and Redis checks. `ops backlog` gives the overview of `.backlog/`.
+Postgres, MySQL, Redis and SNMP checks. `ops backlog` gives the overview of `.backlog/`.
 
 Open work, all ready to start:
 
-- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044), SMTP server (TASK-0046) and SNMP (TASK-0047).
+- **Phase 4**: WebSocket (TASK-0045), MQTT (TASK-0044) and SMTP server (TASK-0046).
   Adding a kind touches the core `Check` enum and its serde, `checks::run`, the alert `kind` label, the
   monitor form (`Kind`, its fields and `views/monitor_form.rs`), `examples/valycheck.toml` and the e2e kinds
   tests; the Docker and database checks are the most recent examples to follow.
