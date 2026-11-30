@@ -39,7 +39,7 @@ impl App {
     /// An admin with TOTP on (no step used yet) and one recovery code.
     async fn with_totp() -> Self {
         let app = Self::with_admin(AuthConfig::default()).await;
-        app.store.enable_totp(KEY, 0, &[recovery_hash(RECOVERY)]).await.unwrap();
+        assert!(app.store.enable_totp(KEY, 0, &[recovery_hash(RECOVERY)]).await.unwrap());
         app
     }
 

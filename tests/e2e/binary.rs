@@ -146,7 +146,7 @@ async fn admin_disable_totp_turns_the_second_factor_off() {
     assert!(ok, "{out}");
     let store =
         valycheck_store::Store::open(&sandbox.data_dir().join("valycheck.db")).await.unwrap();
-    store.enable_totp(b"12345678901234567890", 0, &["a".repeat(64)]).await.unwrap();
+    assert!(store.enable_totp(b"12345678901234567890", 0, &["a".repeat(64)]).await.unwrap());
     store.close().await;
 
     let (ok, out) = disable(&sandbox);

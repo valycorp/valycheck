@@ -87,8 +87,9 @@ async fn check(store: &Store, totp: &StoredTotp, typed: &str) -> Result<Verdict,
                 return Ok(Verdict::Refused(if replay { USED_CODE } else { WRONG_CODE }));
             };
             let step = i64::try_from(step).map_err(internal)?;
-            // Another request may have used the step since `totp` was read.
-            if store.accept_totp_step(step).await.map_err(internal)? {
+            // Another request may have used the step, or replaced the key,
+            // since `totp` was read.
+            if store.accept_totp_step(&totp.secret, step).await.map_err(internal)? {
                 Ok(Verdict::Accepted)
             } else {
                 Ok(Verdict::Refused(USED_CODE))
@@ -219,8 +220,13 @@ async fn confirm(
     let codes = totp::recovery_codes().map_err(internal)?;
     let hashes: Vec<String> = codes.iter().map(|code| totp::recovery_hash(code)).collect();
     let step = i64::try_from(step).map_err(internal)?;
-    state.store.enable_totp(secret.as_bytes(), step, &hashes).await.map_err(internal)?;
+    let enabled =
+        state.store.enable_totp(secret.as_bytes(), step, &hashes).await.map_err(internal)?;
     session.remove::<String>(ENROL_KEY).await.map_err(internal)?;
+    // Another request turned it on first: these codes were never stored.
+    if !enabled {
+        return Ok(Redirect::to("/account").into_response());
+    }
     Ok(views::account::recovery_codes(&codes).into_response())
 }
 

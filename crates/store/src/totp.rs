@@ -45,8 +45,9 @@ impl Store {
     }
 
     /// Turns the second factor on with `secret`, the code for `step`
-    /// already used, and `recovery_hashes` as the only recovery codes.
-    /// Replaces a key and codes there were.
+    /// already used, and `recovery_hashes` as the only recovery codes; false
+    /// (and nothing changes) when it is on already, so two racing
+    /// enrolments cannot replace each other's key and codes.
     ///
     /// # Errors
     ///
@@ -58,17 +59,20 @@ impl Store {
         secret: &[u8],
         step: i64,
         recovery_hashes: &[String],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        let done = sqlx::query(
             "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, ?, ?) \
-             ON CONFLICT (id) DO UPDATE SET secret = excluded.secret, \
-             last_step = excluded.last_step",
+             ON CONFLICT (id) DO NOTHING",
         )
         .bind(secret)
         .bind(step)
         .execute(&mut *tx)
         .await?;
+        if done.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
         for hash in recovery_hashes {
             sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES (?)")
@@ -77,23 +81,27 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Records that a code for `step` was accepted; false when a code for it
-    /// or a later step already was (a replay), or the second factor is off.
-    /// One statement, so two requests racing with one code cannot both pass.
+    /// Records that a code for `step` from the key `secret` was accepted;
+    /// false when a code for it or a later step already was (a replay), or
+    /// the stored key is no longer `secret` (turned off, or replaced since
+    /// the code was checked). One statement, so two requests racing with one
+    /// code cannot both pass.
     ///
     /// # Errors
     ///
     /// When the query fails.
-    pub async fn accept_totp_step(&self, step: i64) -> Result<bool> {
-        let done =
-            sqlx::query("UPDATE admin_totp SET last_step = ? WHERE id = 1 AND last_step < ?")
-                .bind(step)
-                .bind(step)
-                .execute(&self.pool)
-                .await?;
+    pub async fn accept_totp_step(&self, secret: &[u8], step: i64) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE admin_totp SET last_step = ? WHERE id = 1 AND secret = ? AND last_step < ?",
+        )
+        .bind(step)
+        .bind(secret)
+        .bind(step)
+        .execute(&self.pool)
+        .await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -175,17 +183,17 @@ mod tests {
     async fn enable_accept_and_disable() {
         let (store, _dir) = with_admin().await;
         assert_eq!(store.totp().await.unwrap(), None);
-        store.enable_totp(SECRET, 10, &[hash('a'), hash('b')]).await.unwrap();
+        assert!(store.enable_totp(SECRET, 10, &[hash('a'), hash('b')]).await.unwrap());
         assert_eq!(
             store.totp().await.unwrap(),
             Some(StoredTotp { secret: SECRET.to_vec(), last_step: 10 })
         );
         assert_eq!(store.recovery_codes_left().await.unwrap(), 2);
 
-        assert!(!store.accept_totp_step(10).await.unwrap(), "the confirming code's step");
-        assert!(!store.accept_totp_step(9).await.unwrap());
-        assert!(store.accept_totp_step(11).await.unwrap());
-        assert!(!store.accept_totp_step(11).await.unwrap(), "a replay");
+        assert!(!store.accept_totp_step(SECRET, 10).await.unwrap(), "the confirming code's step");
+        assert!(!store.accept_totp_step(SECRET, 9).await.unwrap());
+        assert!(store.accept_totp_step(SECRET, 11).await.unwrap());
+        assert!(!store.accept_totp_step(SECRET, 11).await.unwrap(), "a replay");
         assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
 
         assert!(store.use_recovery_code(&hash('a')).await.unwrap());
@@ -193,16 +201,18 @@ mod tests {
         assert!(!store.use_recovery_code(&hash('c')).await.unwrap());
         assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
 
-        // Enabling again replaces the key and the codes.
-        store.enable_totp(SECRET, 3, &[hash('c')]).await.unwrap();
-        assert_eq!(store.totp().await.unwrap().unwrap().last_step, 3);
-        assert!(!store.use_recovery_code(&hash('b')).await.unwrap());
+        // Enabling again is refused and changes nothing.
+        assert!(!store.enable_totp(b"another key, 20 byte", 3, &[hash('c')]).await.unwrap());
+        assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
+        assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
+        // A code checked against another key is not accepted.
+        assert!(!store.accept_totp_step(b"another key, 20 byte", 12).await.unwrap());
 
         assert!(store.disable_totp().await.unwrap());
         assert!(!store.disable_totp().await.unwrap());
         assert_eq!(store.totp().await.unwrap(), None);
         assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
-        assert!(!store.accept_totp_step(100).await.unwrap(), "off: nothing to accept");
+        assert!(!store.accept_totp_step(SECRET, 100).await.unwrap(), "off: nothing to accept");
     }
 
     #[test]

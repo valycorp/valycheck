@@ -459,8 +459,9 @@ own random token.
 - 2026-11-30: TOTP second factor landed (store migration 0008: `admin_totp`, `totp_recovery_codes`). Codes are the
   authenticator apps' default (RFC 6238, HMAC-SHA1, six digits, 30-second step), accepted for the current step or
   one either side. The key (160 random bits) is stored raw, since the app holds it too; `admin_totp.last_step` is
-  the newest step a code was accepted for, advanced by one conditional `UPDATE`, so a code (even raced by two
-  requests) logs in once. Ten recovery codes of 80 random bits (`xxxx-xxxx-xxxx-xxxx`, base32) are shown once and
+  the newest step a code was accepted for, advanced by one conditional `UPDATE` that also requires the key the code
+  was checked against, so a code (even raced by two requests) logs in once and never against a replaced key.
+  Enrolling while TOTP is on is refused (`INSERT ... DO NOTHING`), so racing enrolments cannot swap keys. Ten recovery codes of 80 random bits (`xxxx-xxxx-xxxx-xxxx`, base32) are shown once and
   stored as SHA-256 (no salt or argon2 needed at that entropy); a used one is deleted. Enrolment is on `/account`:
   the new key waits in the session, shown as an `otpauth://` URI, its base32 and a QR code, and is stored only once a
   code from it is right. The QR code is `qrcode` 0.15 with no default features (no image crate), drawn by a maud
