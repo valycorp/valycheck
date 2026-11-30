@@ -445,7 +445,7 @@ own random token.
   `flume` and `tokio-stream`, far more than one connect-and-read needs. Like Redis, the check speaks the few MQTT
   3.1.1 packets it needs itself (`CONNECT`/`CONNACK`, `SUBSCRIBE`/`SUBACK`, reading `PUBLISH`, `DISCONNECT`), so
   no new crate entered the tree. Up means the broker accepts the connection (clean session, a fresh
-  `valycheck-<12 hex>` client id, the URL's username and password) and, when `topic` is set, delivers a message
+  `valycheck<12 hex>` client id (letters and digits only, as every broker must accept), the URL's username and password) and, when `topic` is set, delivers a message
   on it within `timeout` (default 10s, over the whole session) whose payload contains `contains` (any message when
   that is left out). The subscription is at QoS 0, so a retained message counts: that is how status topics such as
   `zigbee2mqtt/bridge/state` are meant to be read. `topic` is a filter (`+` and `#` allowed) checked in core

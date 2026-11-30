@@ -421,8 +421,9 @@ impl MonitorForm {
     fn mqtt(&self) -> Parsed<MqttCheck> {
         Ok(MqttCheck {
             url: required("URL", &self.url)?.to_owned(),
-            topic: optional(&self.topic).map(str::to_owned),
-            contains: optional(&self.contains).map(str::to_owned),
+            // Spaces are significant in topics and payloads: kept as typed.
+            topic: verbatim(&self.topic),
+            contains: verbatim(&self.contains),
             timeout: optional(&self.timeout)
                 .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
         })
@@ -516,6 +517,11 @@ fn required<'a>(label: &str, value: &'a str) -> Parsed<&'a str> {
 /// `value` trimmed, or `None` when blank.
 fn optional(value: &str) -> Option<&str> {
     Some(value.trim()).filter(|v| !v.is_empty())
+}
+
+/// `value` as typed, spaces included, unless it is blank.
+fn verbatim(value: &str) -> Option<String> {
+    Some(value).filter(|v| !v.trim().is_empty()).map(str::to_owned)
 }
 
 fn duration(label: &str, value: &str) -> Parsed<Interval> {
@@ -833,6 +839,13 @@ assert = [
         mqtt.topic = "a/#/b".to_owned();
         let err = parse(&mqtt).unwrap_err().0;
         assert!(err.starts_with("Topic `a/#/b` may hold `#` only"), "{err}");
+        mqtt.topic = " home/door ".to_owned();
+        mqtt.contains = " on ".to_owned();
+        let Check::Mqtt(parsed) = parse(&mqtt).unwrap().check else { panic!("not mqtt") };
+        assert_eq!(
+            (parsed.topic.as_deref(), parsed.contains.as_deref()),
+            (Some(" home/door "), Some(" on "))
+        );
         mqtt.topic = " ".to_owned();
         mqtt.contains = String::new();
         assert_eq!(parse(&mqtt).unwrap().check, check(r#"mqtt = { url = "mqtt://broker" }"#));

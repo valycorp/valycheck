@@ -200,14 +200,14 @@ fn subscribe(topic: &str) -> Result<Vec<u8>, String> {
 
 /// A client id unique enough that two checks of one broker never share one,
 /// which would make the broker drop the older connection. At most 23
-/// characters, the length every MQTT 3.1.1 broker must accept.
+/// letters and digits, which every MQTT 3.1.1 broker must accept.
 fn client_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let nanos = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or_default();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let mixed = nanos ^ count.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(std::process::id());
-    format!("valycheck-{:012x}", mixed & 0xFFFF_FFFF_FFFF)
+    format!("valycheck{:012x}", mixed & 0xFFFF_FFFF_FFFF)
 }
 
 /// Appends `text` with its two-byte length.
@@ -339,9 +339,10 @@ mod tests {
         let (first, connect) = &received[0];
         assert_eq!(*first, 0x10);
         // "MQTT", level 4, a clean session, a keep-alive of 1s.
-        assert_eq!(connect[..12], *b"\0\x04MQTT\x04\x02\0\x01\0\x16");
-        assert!(connect[12..].starts_with(b"valycheck-"), "{connect:?}");
-        assert_eq!(connect.len(), 34, "{connect:?}");
+        assert_eq!(connect[..12], *b"\0\x04MQTT\x04\x02\0\x01\0\x15");
+        assert!(connect[12..].starts_with(b"valycheck"), "{connect:?}");
+        assert_eq!(connect.len(), 33, "{connect:?}");
+        assert!(connect[12..].iter().all(u8::is_ascii_alphanumeric), "{connect:?}");
         assert_eq!(received[1], (0xE0, vec![]));
     }
 

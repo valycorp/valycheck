@@ -268,8 +268,16 @@ async fn answer_mqtt(mut stream: TcpStream, mode: Mqtt, calls: Arc<AtomicUsize>)
                 // The packet id, then the first topic filter after its length.
                 let (id, filter) = body.split_at(2);
                 let len = usize::from(u16::from_be_bytes([filter[0], filter[1]]));
+                let filter = std::str::from_utf8(&filter[2..len.checked_add(2).unwrap()]).unwrap();
+                // A topic the filter matches: wildcards are not allowed in one.
+                let topic = filter.split('/').map(|level| match level {
+                    "+" | "#" => "door",
+                    level => level,
+                });
+                let topic = topic.collect::<Vec<_>>().join("/");
                 // A PUBLISH body: the topic with its length, then the payload.
-                let mut publish = filter[..len.checked_add(2).unwrap()].to_vec();
+                let mut publish = u16::try_from(topic.len()).unwrap().to_be_bytes().to_vec();
+                publish.extend_from_slice(topic.as_bytes());
                 publish.extend_from_slice(b"online");
                 let publish_len = u8::try_from(publish.len()).unwrap();
                 let mut reply = vec![0x90, 0x03, id[0], id[1], 0x00, 0x30, publish_len];
