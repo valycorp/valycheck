@@ -184,13 +184,16 @@ impl Store {
         })
     }
 
-    /// Records that the token `id` authenticated a request `at`.
+    /// Records that the token `id` authenticated a request `at`, unless a
+    /// later use is recorded already: concurrent requests may finish out of
+    /// order.
     ///
     /// # Errors
     ///
     /// When the update fails.
     pub async fn touch_token(&self, id: i64, at: Timestamp) -> Result<()> {
-        let sql = "UPDATE api_tokens SET last_used_at = $1 WHERE id = $2";
+        let sql = "UPDATE api_tokens SET last_used_at = $1 \
+                   WHERE id = $2 AND (last_used_at IS NULL OR last_used_at < $1)";
         with_pool!(self, pool => {
             sqlx::query(sql).bind(time_to_db(at)).bind(id).execute(pool).await?;
         });
@@ -279,10 +282,22 @@ pub(crate) mod tests {
             store.touch_token(ci, at(99)).await.unwrap();
             let found = store.token_by_hash(&"a".repeat(64)).await.unwrap().unwrap();
             assert_eq!(found.last_used_at, Some(at(99)));
+            store.touch_token(ci, at(50)).await.unwrap();
+            let found = store.token_by_hash(&"a".repeat(64)).await.unwrap().unwrap();
+            assert_eq!(found.last_used_at, Some(at(99)), "an older use does not win");
 
             assert!(store.delete_token(prom).await.unwrap());
             assert!(!store.delete_token(prom).await.unwrap());
             assert_eq!(store.token_by_hash(&"b".repeat(64)).await.unwrap(), None);
+        }
+
+        async fn revoked_ids_are_not_reused(db) {
+            let store = db.fresh().await;
+            store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
+            let newest = store.insert_token(&new("prom", 'b', &[Scope::Read], 1)).await.unwrap();
+            assert!(store.delete_token(newest).await.unwrap());
+            let next = store.insert_token(&new("again", 'c', &[Scope::Read], 2)).await.unwrap();
+            assert!(next > newest, "{next} reuses {newest}");
         }
 
         async fn any_token_allows_looks_at_every_token(db) {
