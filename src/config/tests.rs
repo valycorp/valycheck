@@ -126,6 +126,8 @@ fn admin_set_password_is_a_subcommand() {
     let s = settings(&["admin", "set-password"]);
     let want = AdminCommand::SetPassword { username: None };
     assert_eq!(s.command, Some(Command::Admin { action: want }));
+    let s = settings(&["admin", "disable-totp"]);
+    assert_eq!(s.command, Some(Command::Admin { action: AdminCommand::DisableTotp }));
 }
 
 #[test]

@@ -69,7 +69,19 @@ fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
 
 /// Runs `valycheck admin <action>` against the store in the data directory.
 fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
-    let AdminCommand::SetPassword { username } = action;
+    let AdminCommand::SetPassword { username } = action else {
+        return match disable_totp(settings) {
+            Ok(true) => {
+                println!("two-factor authentication is off for the admin");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("two-factor authentication was already off");
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        };
+    };
     let result = admin::read_password()
         .map_err(Box::<dyn Error>::from)
         .and_then(|password| set_password(settings, username.as_deref(), password));
@@ -93,4 +105,17 @@ async fn set_password(
     let result = admin::set_password(&store, username, password).await;
     store.close().await;
     result
+}
+
+/// Turns the admin's TOTP off; false when it was off already.
+#[tokio::main(flavor = "current_thread")]
+async fn disable_totp(settings: &Settings) -> Result<bool, Box<dyn Error>> {
+    let path = settings.data_dir.join(app::DB_FILE);
+    if !path.exists() {
+        return Err(format!("no database at {}", path.display()).into());
+    }
+    let store = Store::open(&path).await?;
+    let result = store.disable_totp().await;
+    store.close().await;
+    Ok(result?)
 }

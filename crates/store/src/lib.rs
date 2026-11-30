@@ -3,7 +3,8 @@
 //! [`Store::open`] creates or opens the database file, turns on WAL and
 //! foreign keys, and runs the embedded migrations. The repositories are
 //! methods on [`Store`]: monitors, beats, each monitor's current health,
-//! alerts and the notification log, the admin account, and the maintenance
+//! alerts and the notification log, the admin account and its TOTP second
+//! factor, and the maintenance
 //! windows added in the web UI;
 //! [`Store::sessions`] is the login session store, and [`Store::backup`]
 //! writes a consistent copy of the live database.
@@ -25,6 +26,7 @@ mod error;
 mod maintenance;
 mod monitors;
 mod rollup;
+mod totp;
 
 use std::{path::Path, time::Duration};
 
@@ -38,6 +40,7 @@ pub use alerts::{SendRecord, StoredAlert};
 pub use error::Error;
 pub use maintenance::StoredWindow;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
+pub use totp::StoredTotp;
 pub use tower_sessions_sqlx_store::SqliteStore;
 
 /// The result of a store operation.
@@ -116,6 +119,7 @@ mod tests {
             tables,
             [
                 "admin",
+                "admin_totp",
                 "alerts",
                 "beats",
                 "maintenance_windows",
@@ -126,6 +130,7 @@ mod tests {
                 "rollup_hourly",
                 "rollup_minutely",
                 "rollup_watermarks",
+                "totp_recovery_codes",
                 "tower_sessions"
             ]
         );
