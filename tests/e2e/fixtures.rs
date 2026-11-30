@@ -233,6 +233,31 @@ async fn answer_redis(mut stream: TcpStream, mode: Redis, calls: Arc<AtomicUsize
     }
 }
 
+/// A Redis server behind TLS that answers each `PING` with `+PONG`, with the
+/// self-signed certificate of [`smtp_tls_server`] (expiring at
+/// [`SMTP_CERT_EXPIRY`]).
+pub async fn redis_tls_server() -> SocketAddr {
+    let acceptor = tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(stream).await else { return };
+                let mut buf = [0_u8; 512];
+                while let Ok(1..) = tls.read(&mut buf).await {
+                    if tls.write_all(b"+PONG\r\n").await.is_err() || tls.flush().await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 /// How an [`mqtt_server`] answers `CONNECT`.
 #[derive(Clone, Copy)]
 pub enum Mqtt {
@@ -260,7 +285,32 @@ pub async fn mqtt_server(mode: Mqtt) -> SocketAddr {
     addr
 }
 
-async fn answer_mqtt(mut stream: TcpStream, mode: Mqtt, calls: Arc<AtomicUsize>) {
+/// An [`mqtt_server`] that always accepts, behind TLS with the
+/// [`tls_acceptor`]'s certificate.
+pub async fn mqtts_server() -> SocketAddr {
+    let acceptor = tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (acceptor, calls) = (acceptor.clone(), Arc::clone(&calls));
+            tokio::spawn(async move {
+                if let Ok(tls) = acceptor.accept(stream).await {
+                    answer_mqtt(tls, Mqtt::Up, calls).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
+async fn answer_mqtt<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    mode: Mqtt,
+    calls: Arc<AtomicUsize>,
+) {
     while let Some((first, body)) = read_mqtt(&mut stream).await {
         let reply = match first & 0xF0 {
             0x10 => {
@@ -297,7 +347,7 @@ async fn answer_mqtt(mut stream: TcpStream, mode: Mqtt, calls: Arc<AtomicUsize>)
             }
             _ => continue,
         };
-        if stream.write_all(&reply).await.is_err() {
+        if stream.write_all(&reply).await.is_err() || stream.flush().await.is_err() {
             return;
         }
     }
@@ -305,7 +355,7 @@ async fn answer_mqtt(mut stream: TcpStream, mode: Mqtt, calls: Arc<AtomicUsize>)
 
 /// One MQTT packet: its first byte and its body; `None` once the client
 /// has gone.
-async fn read_mqtt(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+async fn read_mqtt<S: AsyncRead + Unpin>(stream: &mut S) -> Option<(u8, Vec<u8>)> {
     let first = stream.read_u8().await.ok()?;
     let mut len = 0_usize;
     for shift in [0, 7, 14, 21] {
@@ -428,7 +478,8 @@ async fn answer_smtp(stream: TcpStream, mode: Smtp, calls: Arc<AtomicUsize>) {
     }
 }
 
-/// When the [`smtp_tls_server`]'s self-signed certificate expires.
+/// When the self-signed certificate of the [`smtp_tls_server`] and the
+/// [`mqtts_server`] expires.
 pub const SMTP_CERT_EXPIRY: &str = "2100-01-02T00:00:00Z";
 
 /// An SMTP server behind TLS, with a self-signed certificate for 127.0.0.1

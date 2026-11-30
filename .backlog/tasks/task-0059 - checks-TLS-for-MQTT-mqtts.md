@@ -1,9 +1,10 @@
 ---
 id: TASK-0059
 title: 'checks: TLS for MQTT (mqtts://)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-30 21:02'
+updated_date: '2026-11-30 21:12'
 labels:
   - checks
   - tls
@@ -23,5 +24,12 @@ Accept `mqtts://` (default port 8883) in the MQTT check: TLS with the same verif
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Fixture or mosquitto TLS test: verify, insecure, expiry recorded
+- [x] #1 Fixture or mosquitto TLS test: verify, insecure, expiry recorded
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+mqtts:// with tls = verify|insecure on MqttCheck; certificate expiry recorded (kept on down beats after the handshake). SMTP's TLS plumbing moved to checks::tls and shared with MQTT. Fixture TLS broker unit tests and an e2e mqtts pair.
+<!-- SECTION:NOTES:END -->
