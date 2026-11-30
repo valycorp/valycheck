@@ -456,6 +456,21 @@ own random token.
   but still checks the handshake signatures. No AUTH: the check does not log in. Unit tests run a fixture SMTP
   server (plain, STARTTLS and implicit TLS with an rcgen certificate) in `crates/checks`; the e2e kinds test uses a
   plain-text fixture.
+- 2026-11-30: TOTP second factor landed (store migration 0008: `admin_totp`, `totp_recovery_codes`). Codes are the
+  authenticator apps' default (RFC 6238, HMAC-SHA1, six digits, 30-second step), accepted for the current step or
+  one either side. The key (160 random bits) is stored raw, since the app holds it too; `admin_totp.last_step` is
+  the newest step a code was accepted for, advanced by one conditional `UPDATE`, so a code (even raced by two
+  requests) logs in once. Ten recovery codes of 80 random bits (`xxxx-xxxx-xxxx-xxxx`, base32) are shown once and
+  stored as SHA-256 (no salt or argon2 needed at that entropy); a used one is deleted. Enrolment is on `/account`:
+  the new key waits in the session, shown as an `otpauth://` URI, its base32 and a QR code, and is stored only once a
+  code from it is right. The QR code is `qrcode` 0.15 with no default features (no image crate), drawn by a maud
+  view as one SVG path; HMAC, SHA-1/SHA-256 and base32 come from `hmac`, `sha1`, `sha2` and `data-encoding`,
+  already in the lock file through sqlx and hickory, so `qrcode` is the one new crate. A right password with TOTP
+  on cycles the session id and marks it as awaiting a code for 5 minutes (`/login/code`, public), and does not
+  clear the client's failure count: wrong codes count against the same per-client limiter as wrong passwords, so a
+  known password buys no extra guesses. Turning TOTP off from `/account` takes a code or a recovery code (same
+  limiter); `valycheck admin disable-totp` turns it off for a locked-out admin. `set-password` leaves TOTP as it is.
+  Not done: regenerating recovery codes without turning TOTP off and on, and ending other sessions on enrolment.
 
 ## Handoff: next session
 
