@@ -669,3 +669,81 @@ async fn a_monitor_in_a_maintenance_window_never_transitions_and_resumes_after()
     let api = healths(&seen, "api");
     assert_eq!(api[1..3], [("beat", Health::Down), ("transition", Health::Down)], "{api:?}");
 }
+
+/// A [`Runner`] whose first run panics and whose later runs pass.
+struct CrashesOnce(AtomicUsize);
+
+#[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
+impl Runner for CrashesOnce {
+    async fn run(&self, _: &Check) -> Outcome {
+        assert!(self.0.fetch_add(1, Ordering::SeqCst) > 0, "the check crashed");
+        up()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_monitor_whose_check_panicked_is_started_again_and_checked() {
+    let repo = Memory::with(&[tcp("a", "a.test", 30, 0)]);
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) =
+        Scheduler::new(repo, CrashesOnce(AtomicUsize::new(0)), shutdown.clone());
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.run());
+
+    let mut seen = Vec::new();
+    let beat = loop {
+        match within(events.recv()).await.unwrap() {
+            Event::Beat(beat) => break beat,
+            other => seen.push(other),
+        }
+    };
+    // Started, crashed in its first check, started again after the backoff.
+    let started = seen.iter().filter(|e| matches!(e, Event::State { .. })).count();
+    assert_eq!(started, 2, "{seen:?}");
+    assert_eq!((beat.monitor.as_str(), beat.health), ("a", Health::Up));
+    shutdown.cancel();
+    within(supervisor).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_injected_clock_moves_a_monitor_into_and_out_of_a_window() {
+    let origin: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
+    let at = |secs: i64| origin.checked_add(jiff::SignedDuration::from_secs(secs)).unwrap();
+    let matchers = vec!["team = db".parse().unwrap()];
+    // From a minute in until two: two of the 30s beats, whatever the jitter.
+    let window = valycheck_notify::Window::once("upgrade", matchers, at(60), at(120)).unwrap();
+    let mut db = tcp("db", "db.test", 30, 0);
+    db.labels.insert("team".to_owned(), "db".to_owned());
+    let (calls, _calls) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) = Scheduler::new(Memory::with(&[db]), script, shutdown.clone());
+    let (_windows, maintenance) = watch::channel(std::iter::once(window).collect());
+    let scheduler = scheduler.with_maintenance(maintenance).with_clock(Clock::starting_at(origin));
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.run());
+
+    let mut seen = Vec::new();
+    while seen.iter().filter(|e| matches!(e, Event::Beat(_))).count() < 5 {
+        seen.push(within(events.recv()).await.unwrap());
+    }
+    shutdown.cancel();
+    within(supervisor).await.unwrap();
+
+    assert_eq!(
+        healths(&seen, "db"),
+        [
+            ("state", Health::Up),
+            ("beat", Health::Up),
+            ("beat", Health::Up),
+            ("state", Health::Maintenance),
+            ("beat", Health::Maintenance),
+            ("beat", Health::Maintenance),
+            ("state", Health::Up),
+            ("beat", Health::Up),
+        ]
+    );
+    // Every beat is timed by the injected clock, not the system's.
+    assert!(seen.iter().all(|e| !matches!(e, Event::Beat(b) if b.at < origin || b.at > at(150))));
+}

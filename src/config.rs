@@ -298,8 +298,20 @@ struct FileDef {
 impl FileConfig {
     /// Reads, parses and validates the file at `path`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
+        let text = std::fs::read_to_string(path);
+        Self::from_read(path, text)
+    }
+
+    /// [`Self::load`] for async callers: reads the file without blocking
+    /// the runtime.
+    pub async fn read(path: &Path) -> Result<Self, ConfigError> {
+        let text = tokio::fs::read_to_string(path).await;
+        Self::from_read(path, text)
+    }
+
+    /// Parses and validates `text`, read from `path`.
+    fn from_read(path: &Path, text: std::io::Result<String>) -> Result<Self, ConfigError> {
+        let text = text.map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
         Self::parse(&text).map_err(|reason| ConfigError::Invalid { path: path.to_owned(), reason })
     }
 
@@ -434,8 +446,8 @@ pub fn diff(old: &[Monitor], new: &[Monitor]) -> Diff {
 ///
 /// When the file is unreadable or invalid, `current` is left as it was and
 /// the error is returned for the caller to log.
-pub fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
-    let next = FileConfig::load(path)?;
+pub async fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
+    let next = FileConfig::read(path).await?;
     let changes = diff(&current.monitors, &next.monitors);
     *current = next;
     Ok(changes)

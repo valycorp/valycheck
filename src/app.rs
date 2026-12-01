@@ -6,23 +6,28 @@
 //! starts the alert dispatcher, the
 //! scheduler with its transitions forwarded to the dispatcher, the web server
 //! over both, the transition log, the rollup and retention job, and the
-//! SIGHUP reloader. It returns after SIGINT or SIGTERM, or when the web
-//! server fails, once every part has stopped.
+//! SIGHUP reloader, each a supervised task (see [`tasks`]). It returns
+//! after SIGINT or SIGTERM, or with an error as soon as any task ends on its
+//! own, once every part has stopped or the drain deadline has passed.
 
 mod alerting;
+mod tasks;
 
 use std::{error::Error, path::PathBuf, sync::Arc};
 
 use tokio::{
     net::TcpListener,
     signal::unix::{Signal, SignalKind, signal},
-    task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+use valycheck_notify::Clock;
 use valycheck_store::{Database, Store};
 use valycheck_web::{AppState, AuthConfig, Metrics};
 
-use self::alerting::Alerts;
+use self::{
+    alerting::{Alerts, Wiring},
+    tasks::{DRAIN_DEADLINE, Outcome, Tasks},
+};
 use crate::{
     config::{self, FileConfig, Settings},
     control::Control,
@@ -39,31 +44,39 @@ pub const DB_FILE: &str = "valycheck.db";
 /// # Errors
 ///
 /// When the store cannot be opened or synced, the mailer cannot be built, a
-/// signal handler or the listener cannot be set up, or the web server fails.
+/// signal handler or the listener cannot be set up, or a background task
+/// (the web server, scheduler, alerting, upkeep, backups or reloader) ends
+/// or fails on its own.
 #[tokio::main]
 pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
     let store = open_store(&settings).await?;
     tracing::info!("store: {}", settings.database());
     scheduler::sync_at_startup(&store, &file).await?;
 
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let mut signals = Signals {
+        interrupt: signal(SignalKind::interrupt())?,
+        terminate: signal(SignalKind::terminate())?,
+    };
     let hangup = signal(SignalKind::hangup())?;
     let listener = TcpListener::bind(settings.listen).await?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
     let shutdown = CancellationToken::new();
-    let Parts { metrics, maintenance, alerts, dispatcher, scheduler, handle, state } =
-        Parts::build(&settings, &file, &store, &shutdown).await?;
+    let mut tasks = Tasks::default();
+    let Parts { metrics, maintenance, alerts, scheduler, handle, state } =
+        Parts::build(&settings, &file, &store, &shutdown, &mut tasks).await?;
 
-    tokio::spawn(scheduler::log_transitions(handle.subscribe()));
+    let transitions = scheduler::log_transitions(handle.subscribe(), shutdown.clone());
+    tasks.spawn_job("transition log", transitions);
     let events = handle.subscribe();
-    let forwarder =
-        tokio::spawn(alerting::forward(events, store.clone(), alerts.handle(), shutdown.clone()));
-    let supervisor = tokio::spawn(scheduler.run());
+    tasks.spawn_job("alert forwarder", alerts.forward(events, store.clone(), shutdown.clone()));
+    tasks.spawn_job("scheduler", scheduler.run());
     let retention = settings.retention.as_duration();
-    let upkeep = tokio::spawn(jobs::upkeep(store.clone(), retention, metrics, shutdown.clone()));
-    crate::backup::spawn(&settings, &store, &shutdown);
+    let upkeep = jobs::upkeep(store.clone(), retention, metrics, shutdown.clone());
+    tasks.spawn_job("upkeep", upkeep);
+    if let Some(backups) = crate::backup::job(&settings, &store, &shutdown) {
+        tasks.spawn_job("scheduled backups", backups);
+    }
     let reloader = Reloader {
         path: settings.config,
         current: file,
@@ -72,28 +85,67 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
         alerts,
         maintenance,
     };
-    let reloader = tokio::spawn(reloader.run(hangup, shutdown.clone()));
-    let mut web = tokio::spawn(valycheck_web::serve(listener, state, shutdown.clone()));
+    tasks.spawn_job("reloader", reloader.run(hangup, shutdown.clone()));
+    let web = valycheck_web::serve(listener, state, shutdown.clone());
+    tasks.spawn("web server", async move { web.await.map_err(|e| e.to_string()) });
     tracing::info!("valycheck started");
 
-    let stopped = tokio::select! {
-        _ = interrupt.recv() => { tracing::info!("SIGINT: shutting down"); None }
-        _ = terminate.recv() => { tracing::info!("SIGTERM: shutting down"); None }
-        served = &mut web => Some(served),
+    let stopped = stop(&mut tasks, &mut signals, &shutdown).await;
+    store.close().await;
+    Ok(stopped?)
+}
+
+/// SIGINT and SIGTERM, registered for the whole run so that one arriving
+/// during the drain is seen too.
+struct Signals {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl Signals {
+    /// The next SIGINT or SIGTERM, by name.
+    async fn next(&mut self) -> &'static str {
+        tokio::select! {
+            _ = self.interrupt.recv() => "SIGINT",
+            _ = self.terminate.recv() => "SIGTERM",
+        }
+    }
+}
+
+/// Waits for SIGINT, SIGTERM or a task ending on its own, then cancels
+/// `shutdown` and joins every task. The drain is cut short by a second
+/// signal or by [`DRAIN_DEADLINE`], when the tasks still running are
+/// aborted. Returns why a task ended on its own, else the first failure
+/// the drain met.
+async fn stop(tasks: &mut Tasks, signals: &mut Signals, shutdown: &CancellationToken) -> Outcome {
+    let early = tokio::select! {
+        signal = signals.next() => {
+            tracing::info!("{signal}: shutting down");
+            None
+        }
+        ended = tasks.first_ended() => {
+            tracing::error!("{ended}: shutting down");
+            Some(ended)
+        }
     };
     shutdown.cancel();
-    let served = match stopped {
-        Some(served) => served,
-        None => web.await,
+    let drained = tokio::select! {
+        drained = tokio::time::timeout(DRAIN_DEADLINE, tasks.drain()) => {
+            let drained = drained.ok();
+            if drained.is_none() {
+                tracing::warn!("still stopping after {DRAIN_DEADLINE:?}: aborting the rest");
+            }
+            drained
+        }
+        signal = signals.next() => {
+            tracing::warn!("{signal} again: aborting the rest");
+            None
+        }
     };
-    supervisor.await?;
-    reloader.await?;
-    upkeep.await?;
-    forwarder.await?;
-    dispatcher.await?;
-    store.close().await;
-    served?.map_err(|e| format!("web server failed: {e}"))?;
-    Ok(())
+    if drained.is_none() {
+        tasks.abort().await;
+    }
+    early.map_or_else(|| drained.unwrap_or(Ok(())), Err)
 }
 
 /// Opens the store `settings` name, creating the data directory for a
@@ -105,7 +157,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
 pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
     let database = settings.database();
     if let Database::Sqlite(_) = &database {
-        std::fs::create_dir_all(&settings.data_dir)?;
+        tokio::fs::create_dir_all(&settings.data_dir).await?;
     }
     Ok(Store::connect(&database).await?)
 }
@@ -115,8 +167,6 @@ struct Parts {
     metrics: Metrics,
     maintenance: Maintenance,
     alerts: Alerts,
-    /// The dispatcher's task, already running.
-    dispatcher: JoinHandle<()>,
     scheduler: Scheduler<Store, Checks>,
     handle: Handle,
     state: AppState,
@@ -124,32 +174,37 @@ struct Parts {
 
 impl Parts {
     /// The shared metrics, the maintenance windows, alerting (its dispatcher
-    /// spawned), the scheduler and the web server's state, all stopping on
-    /// `shutdown`.
+    /// started in `tasks`), the scheduler and the web server's state, all
+    /// stopping on `shutdown` and timed by one clock.
     async fn build(
         settings: &Settings,
         file: &FileConfig,
         store: &Store,
         shutdown: &CancellationToken,
+        tasks: &mut Tasks,
     ) -> Result<Self, String> {
         let metrics = Metrics::default();
+        let clock = Clock::system();
         let base_url = settings.base_url.clone().unwrap_or_default();
         let maintenance = Maintenance::start(store.clone(), file.maintenance.clone()).await;
-        let (alerts, dispatcher) = Alerts::start(
-            file,
-            store.clone(),
-            metrics.clone(),
-            &base_url,
-            maintenance.subscribe(),
-            shutdown.clone(),
-        )?;
+        let wiring = Wiring {
+            store: store.clone(),
+            metrics: metrics.clone(),
+            clock,
+            maintenance: maintenance.subscribe(),
+            shutdown: shutdown.clone(),
+        };
+        let (alerts, dispatcher) = Alerts::start(file, &base_url, wiring)?;
+        tasks.spawn_job("alert dispatcher", dispatcher);
         let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
-        let scheduler =
-            scheduler.with_metrics(metrics.clone()).with_maintenance(maintenance.subscribe());
-        let control = Control::new(handle.clone(), alerts.handle());
+        let scheduler = scheduler
+            .with_metrics(metrics.clone())
+            .with_maintenance(maintenance.subscribe())
+            .with_clock(clock);
+        let control = Control::new(handle.clone(), alerts.handle(), clock);
         let state = web_state(settings, file, store.clone(), control, metrics.clone());
         let state = alerts.wire_web(state).with_maintenance(Arc::new(maintenance.clone()));
-        Ok(Self { metrics, maintenance, alerts, dispatcher, scheduler, handle, state })
+        Ok(Self { metrics, maintenance, alerts, scheduler, handle, state })
     }
 }
 

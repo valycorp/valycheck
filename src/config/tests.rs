@@ -311,8 +311,8 @@ fn diff_ignores_ui_monitors() {
     assert_eq!(diff(&file, &ui).removed, vec![MonitorId::new("api")]);
 }
 
-#[test]
-fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
+#[tokio::test]
+async fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
     let dir = std::env::temp_dir().join(format!("valycheck-reload-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("valycheck.toml");
@@ -320,17 +320,17 @@ fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
     let mut current = FileConfig::load(&path).unwrap();
 
     fs::write(&path, format!("{API}{DB}")).unwrap();
-    let d = reload(&mut current, &path).unwrap();
+    let d = reload(&mut current, &path).await.unwrap();
     assert_eq!(d.added.len(), 1);
     assert_eq!(current.monitors.len(), 2);
 
     let before = current.clone();
     fs::write(&path, format!("{DB}{DB}")).unwrap();
-    assert!(reload(&mut current, &path).is_err());
+    assert!(reload(&mut current, &path).await.is_err());
     assert_eq!(current, before);
 
     fs::remove_file(&path).unwrap();
-    assert!(matches!(reload(&mut current, &path), Err(ConfigError::Read { .. })));
+    assert!(matches!(reload(&mut current, &path).await, Err(ConfigError::Read { .. })));
     assert_eq!(current, before);
     fs::remove_dir_all(&dir).unwrap();
 }

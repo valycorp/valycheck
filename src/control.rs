@@ -1,9 +1,8 @@
 //! The web UI's [`MonitorControl`] over the scheduler's command channel,
 //! and [`Control`], which also resolves a deleted monitor's open alert.
 
-use jiff::Timestamp;
 use valycheck_core::{Monitor, MonitorId};
-use valycheck_notify::DispatchHandle;
+use valycheck_notify::{Clock, DispatchHandle};
 use valycheck_web::{ControlFuture, MonitorControl, SchedulerStopped};
 
 use crate::scheduler::{Command, Handle};
@@ -35,13 +34,15 @@ impl MonitorControl for Handle {
 pub struct Control {
     scheduler: Handle,
     alerts: DispatchHandle,
+    /// What a removed monitor's alert is resolved at.
+    clock: Clock,
 }
 
 impl Control {
     /// Controls the monitors through `scheduler` and their alerts through
-    /// `alerts`.
-    pub const fn new(scheduler: Handle, alerts: DispatchHandle) -> Self {
-        Self { scheduler, alerts }
+    /// `alerts`, resolving at the time `clock` reads.
+    pub const fn new(scheduler: Handle, alerts: DispatchHandle, clock: Clock) -> Self {
+        Self { scheduler, alerts, clock }
     }
 
     /// The scheduler's handle.
@@ -64,7 +65,7 @@ impl MonitorControl for Control {
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         Box::pin(async move {
             self.scheduler.remove(id.clone()).await?;
-            if self.alerts.resolve(&id, Timestamp::now()).await.is_err() {
+            if self.alerts.resolve(&id, self.clock.now()).await.is_err() {
                 tracing::debug!(monitor = %id, "the dispatcher has stopped; alert not resolved");
             }
             Ok(())
@@ -81,6 +82,8 @@ mod tests {
     use valycheck_core::{Check, Health, Labels, Source, TcpCheck, Transition};
     use valycheck_notify::{AlertStore, Clock, Dispatcher, Notification, Notifier, RouteTree};
     use valycheck_store::Store;
+
+    use jiff::Timestamp;
 
     use super::*;
     use crate::scheduler::{Checks, Event, Scheduler};
@@ -177,7 +180,7 @@ mod tests {
 
         let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
         let supervisor = tokio::spawn(scheduler.run());
-        let control = Control::new(handle, alerts);
+        let control = Control::new(handle, alerts, Clock::system());
         control.remove(monitor.id.clone()).await.unwrap();
         // Stored as resolved already, so deleting the monitor loses nothing.
         assert_eq!(open().await, 0);

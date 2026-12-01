@@ -120,16 +120,18 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     }
 }
 
-/// Starts the scheduled backups when `settings` asks for them; they stop
-/// on `shutdown`.
-pub fn spawn(settings: &Settings, store: &Store, shutdown: &CancellationToken) {
-    if let Some(every) = &settings.backup.backup_interval {
-        let dir = settings.data_dir.join(DIR);
-        let keep = settings.backup.backup_keep;
-        tracing::info!("backing up every {every} into {}, keeping {keep}", dir.display());
-        let job = scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone());
-        tokio::spawn(job);
-    }
+/// The scheduled backups job when `settings` asks for one, for the caller
+/// to run and join; it stops on `shutdown`.
+pub fn job(
+    settings: &Settings,
+    store: &Store,
+    shutdown: &CancellationToken,
+) -> Option<impl Future<Output = ()> + Send + 'static> {
+    let every = settings.backup.backup_interval.as_ref()?;
+    let dir = settings.data_dir.join(DIR);
+    let keep = settings.backup.backup_keep;
+    tracing::info!("backing up every {every} into {}, keeping {keep}", dir.display());
+    Some(scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone()))
 }
 
 /// Backs up into `dir` every `every`, first one `every` from now, keeping
@@ -167,7 +169,7 @@ async fn run_once(store: &Store, dir: &Path, keep: NonZeroUsize, now: Timestamp)
             return;
         }
     }
-    match rotate(dir, keep) {
+    match rotate(dir, keep).await {
         Ok(0) => {}
         Ok(n) => tracing::info!("deleted {n} old backup file(s)"),
         Err(e) => tracing::error!("rotating backups failed: {e}"),
@@ -176,7 +178,7 @@ async fn run_once(store: &Store, dir: &Path, keep: NonZeroUsize, now: Timestamp)
 
 /// Backs up into a new file in `dir` named for `now`.
 async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBuf, Box<dyn Error>> {
-    std::fs::create_dir_all(dir)?;
+    tokio::fs::create_dir_all(dir).await?;
     let path = dir.join(format!("{PREFIX}{}{SUFFIX}", now.strftime(TIME)));
     store.backup(&path).await?;
     Ok(path)
@@ -185,11 +187,12 @@ async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBu
 /// Deletes all but the newest `keep` scheduled backups in `dir`, and any
 /// `.partial` one left by an interrupted run; returns how many it deleted.
 /// Other files are left alone.
-fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
+async fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
     let mut backups = Vec::new();
     let mut partial = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if is_backup(name) {
             backups.push(name.to_owned());
@@ -199,7 +202,7 @@ fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
     }
     let doomed: Vec<String> = expired(backups, keep).into_iter().chain(partial).collect();
     for name in &doomed {
-        std::fs::remove_file(dir.join(name))?;
+        tokio::fs::remove_file(dir.join(name)).await?;
     }
     Ok(doomed.len())
 }

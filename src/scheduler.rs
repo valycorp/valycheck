@@ -7,6 +7,9 @@
 //! do not all fire at once, and then on every tick runs the check, stores the
 //! beat, steps the health and publishes [`Event`]s.
 //!
+//! A monitor task that fails, its check having panicked, is logged and
+//! started again after a backoff, so the monitor is checked again.
+//!
 //! A push monitor runs no check: its task waits for a report from the push
 //! endpoint, delivered through [`Pushes`], and counts a failure whenever its
 //! window (interval plus grace) passes without one.
@@ -27,14 +30,14 @@ use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use jiff::Timestamp;
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
-    task::JoinSet,
+    task::{self, JoinError, JoinSet},
     time::{Instant, Interval as Ticks, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
@@ -42,7 +45,7 @@ pub use valycheck_core::Event;
 use valycheck_core::{
     Beat, Check, Health, Interval, Monitor, MonitorId, Outcome, PushCheck, Source, Verdict, step,
 };
-use valycheck_notify::{Windows, alert_labels};
+use valycheck_notify::{Clock, Windows, alert_labels};
 use valycheck_store::Store;
 use valycheck_web::{Metrics, PushSink, UnknownToken};
 
@@ -54,6 +57,9 @@ const COMMAND_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 1024;
 /// How many push reports may wait for a monitor task; more are dropped.
 const PUSH_CAPACITY: usize = 16;
+/// How long a monitor whose task failed (its check panicked) waits before
+/// it is started again, so a check that panics on every run does not spin.
+const RESTART_BACKOFF: Duration = Duration::from_secs(10);
 
 /// Runs a monitor's check once.
 pub trait Runner: Send + Sync + 'static {
@@ -186,10 +192,12 @@ impl std::fmt::Debug for Pushes {
 }
 
 impl Pushes {
+    #[allow(
+        clippy::expect_used,
+        reason = "a poisoned lock means a holder panicked mid-change: fail loudly, never read past it"
+    )]
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<MonitorId, Inbox>> {
-        // The map stays consistent whatever a panicking holder did: every
-        // change is a single insert or remove.
-        self.inboxes.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inboxes.lock().expect("push inboxes lock poisoned")
     }
 
     /// Opens `monitor`'s inbox, replacing any it had.
@@ -241,17 +249,28 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// Logs every transition until the scheduler stops.
-pub async fn log_transitions(mut events: broadcast::Receiver<Event>) {
+/// Logs every transition until `shutdown` or until the scheduler stops,
+/// and every gap where it fell behind and missed events.
+pub async fn log_transitions(mut events: broadcast::Receiver<Event>, shutdown: CancellationToken) {
     loop {
-        match events.recv().await {
+        let event = tokio::select! {
+            () = shutdown.cancelled() => return,
+            event = events.recv() => event,
+        };
+        match event {
             Ok(Event::Transition { monitor, transition }) => tracing::info!(
                 monitor = %monitor,
                 "{:?} -> {:?}",
                 transition.from,
                 transition.to
             ),
-            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(missed)) => {
+                tracing::warn!(
+                    missed,
+                    "the transition log fell behind: {missed} events not logged"
+                );
+            }
             Err(broadcast::error::RecvError::Closed) => return,
         }
     }
@@ -266,10 +285,16 @@ struct Shared<S, R> {
     pushes: Arc<Pushes>,
     /// The maintenance windows in force.
     maintenance: watch::Receiver<Windows>,
+    /// What beats are timed by and maintenance windows are matched at.
+    clock: Clock,
 }
 
 /// A running monitor task.
 struct Running {
+    /// The monitor it runs, as it was started.
+    monitor: Monitor,
+    /// The task's id in the supervisor's `JoinSet`.
+    task: task::Id,
     cancel: CancellationToken,
     /// Resolves (with an error) once the task has ended and dropped its sender.
     done: oneshot::Receiver<()>,
@@ -307,6 +332,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
             metrics: Metrics::default(),
             pushes,
             maintenance,
+            clock: Clock::system(),
         });
         let scheduler =
             Self { shared, commands, shutdown, tasks: JoinSet::new(), running: HashMap::new() };
@@ -341,6 +367,17 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         self
     }
 
+    /// The same scheduler timing beats by `clock` instead of the system
+    /// time.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        // As in `with_metrics`: not shared before `run`.
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.clock = clock;
+        }
+        self
+    }
+
     /// Starts every stored monitor and serves commands until shutdown, then
     /// stops every monitor task and returns once all have finished.
     pub async fn run(mut self) {
@@ -356,7 +393,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
             tokio::select! {
                 () = self.shutdown.cancelled() => break,
                 Some(command) = self.commands.recv() => self.apply(command).await,
-                Some(Err(e)) = self.tasks.join_next() => tracing::error!("monitor task failed: {e}"),
+                Some(Err(e)) = self.tasks.join_next() => self.failed(&e).await,
             }
         }
         // Every monitor's token is a child of `shutdown`, so all are cancelled.
@@ -377,19 +414,53 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
 
     /// Starts `monitor`, first stopping the task already running it.
     async fn start(&mut self, monitor: Monitor) {
+        self.start_after(monitor, Duration::ZERO).await;
+    }
+
+    /// Starts `monitor` once `delay` has passed, first stopping the task
+    /// already running it.
+    async fn start_after(&mut self, monitor: Monitor, delay: Duration) {
         self.stop(&monitor.id).await;
         let cancel = self.shutdown.child_token();
         let (done_tx, done) = oneshot::channel();
-        self.running.insert(monitor.id.clone(), Running { cancel: cancel.clone(), done });
         let inbox = match &monitor.check {
             Check::Push(push) => Some(self.shared.pushes.open(&monitor, push.clone())),
             _ => None,
         };
         let shared = Arc::clone(&self.shared);
-        self.tasks.spawn(async move {
+        let (task_monitor, task_cancel) = (monitor.clone(), cancel.clone());
+        let task = self.tasks.spawn(async move {
             let _done = done_tx;
-            watch(&shared, &monitor, inbox, &cancel).await;
+            if !delay.is_zero() {
+                tokio::select! {
+                    () = task_cancel.cancelled() => return,
+                    () = tokio::time::sleep(delay) => {}
+                }
+            }
+            watch(&shared, &task_monitor, inbox, &task_cancel).await;
         });
+        let running = Running { monitor, task: task.id(), cancel, done };
+        self.running.insert(running.monitor.id.clone(), running);
+    }
+
+    /// A monitor task ended with `error`, most likely a panic in its
+    /// check: logs it and starts the monitor again after
+    /// [`RESTART_BACKOFF`], replacing its entry and push inbox. A task the
+    /// supervisor already replaced or stopped is only logged.
+    async fn failed(&mut self, error: &JoinError) {
+        let (panic, cancelled) = (error.is_panic(), error.is_cancelled());
+        let Some(running) = self.running.values().find(|r| r.task == error.id()) else {
+            tracing::error!(panic, cancelled, "a stopped monitor task failed: {error}");
+            return;
+        };
+        let monitor = running.monitor.clone();
+        tracing::error!(
+            monitor = %monitor.id,
+            panic,
+            cancelled,
+            "monitor task failed, restarting it in {RESTART_BACKOFF:?}: {error}"
+        );
+        self.start_after(monitor, RESTART_BACKOFF).await;
     }
 
     /// Stops the task running `id`, if any, and waits for it to finish, so
@@ -504,7 +575,7 @@ impl<S: Repo, R: Runner> Shared<S, R> {
     /// Steps `prev` by `outcome`, stores and publishes the beat and any
     /// transition, and returns the new health.
     async fn record(&self, monitor: &Monitor, prev: Health, outcome: Outcome) -> Health {
-        let at = Timestamp::now();
+        let at = self.clock.now();
         let prev = self.maintain(monitor, prev, at);
         let (health, transition) = step(prev, &outcome, monitor.retries, at);
         let beat = Beat { monitor: monitor.id.clone(), at, outcome, health };
@@ -639,7 +710,7 @@ async fn revive(store: &Store, id: &MonitorId) -> valycheck_store::Result<()> {
 /// changed to the store and the scheduler. An invalid file is logged and
 /// changes nothing.
 pub async fn reload(current: &mut FileConfig, path: &Path, store: &Store, handle: &Handle) {
-    let diff = match config::reload(current, path) {
+    let diff = match config::reload(current, path).await {
         Ok(diff) => diff,
         Err(e) => {
             tracing::error!("reload failed, keeping the running config: {e}");
