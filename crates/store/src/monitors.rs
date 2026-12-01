@@ -203,7 +203,7 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
     use valycheck_core::{Check, HttpCheck, Method, TcpCheck, TlsPolicy};
 
@@ -269,7 +269,7 @@ pub(crate) mod tests {
             let store = db.fresh().await;
             store.insert_monitor(&tcp("a")).await.unwrap();
             let err = store.insert_monitor(&http_ui("ui-1", "a")).await.unwrap_err();
-            assert!(matches!(err, Error::Db(e) if is_unique_violation(&e)));
+            assert_matches!(err, Error::Db(e) if is_unique_violation(&e));
         }
 
         async fn file_monitors_upsert_idempotently_by_name(db) {
@@ -290,16 +290,16 @@ pub(crate) mod tests {
             let store = db.fresh().await;
             store.insert_monitor(&http_ui("ui-1", "web")).await.unwrap();
             let err = store.upsert_file_monitor(&tcp("web")).await.unwrap_err();
-            assert!(matches!(err, Error::NameTaken(name) if name == "web"));
+            assert_matches!(err, Error::NameTaken(name) if name == "web");
 
             let ui = http_ui("same", "same");
             store.insert_monitor(&ui).await.unwrap();
             let err = store.upsert_file_monitor(&tcp("same")).await.unwrap_err();
-            assert!(matches!(err, Error::NameTaken(_)));
+            assert_matches!(err, Error::NameTaken(_));
             assert_eq!(store.monitor(&ui.id).await.unwrap(), Some(ui.clone()));
 
             let err = store.upsert_file_monitor(&ui).await.unwrap_err();
-            assert!(matches!(err, Error::NotFromFile(_)));
+            assert_matches!(err, Error::NotFromFile(_));
         }
     }
 }

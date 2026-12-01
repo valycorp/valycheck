@@ -101,6 +101,7 @@ fn partial_path(dest: &Path, tag: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -201,10 +202,7 @@ mod tests {
         let dest = dir.path().join("taken.db");
         std::fs::write(&dest, "keep me").unwrap();
         let err = store.backup(&dest).await.unwrap_err();
-        assert!(
-            matches!(&err, Error::Backup { source, .. } if source.kind() == io::ErrorKind::AlreadyExists),
-            "{err}"
-        );
+        assert_matches!(&err, Error::Backup { source, .. } if source.kind() == io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "keep me");
         store.close().await;
     }
@@ -243,10 +241,11 @@ mod tests {
         store.insert_monitor(&monitor()).await.unwrap();
         let dest = dir.path().join("copy.db");
         let (a, b) = tokio::join!(store.backup(&dest), store.backup(&dest));
-        let refused = |r: &Result<()>| matches!(r, Err(Error::Backup { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists);
-        assert!(
-            (a.is_ok() && refused(&b)) || (refused(&a) && b.is_ok()),
-            "one backup wins, the other is refused: {a:?} {b:?}"
+        // One backup wins, the other is refused.
+        assert_matches!(
+            (&a, &b),
+            (Ok(()), Err(Error::Backup { source, .. })) | (Err(Error::Backup { source, .. }), Ok(()))
+                if source.kind() == io::ErrorKind::AlreadyExists
         );
         assert_eq!(partials(dir.path()), Vec::<String>::new());
         let copy = Store::open(&dest).await.unwrap();

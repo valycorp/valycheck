@@ -287,7 +287,7 @@ pub(crate) mod tests {
     use valycheck_core::{Monitor, TcpCheck};
 
     use super::*;
-    use crate::test_support::TestDb;
+    use crate::test_support::{TestDb, Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -356,7 +356,7 @@ pub(crate) mod tests {
         async fn two_open_episodes_of_one_fingerprint_are_refused(db) {
             let store = with_monitor(db).await;
             store.save_alert(&alert(1, 0)).await.unwrap();
-            assert!(store.save_alert(&alert(1, 30)).await.is_err());
+            assert_violates(store.save_alert(&alert(1, 30)).await, Violation::Unique);
         }
 
         async fn last_sends_are_the_latest_successes_still_firing(db) {

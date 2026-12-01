@@ -173,6 +173,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use sqlx::Row;
 
     use super::*;
@@ -205,9 +207,10 @@ mod tests {
         }
         rollup::tests::a_run_blocked_on_the_lock_gives_up(&db).await;
         let store = db.fresh().await;
-        let dest = std::env::temp_dir().join("valycheck-postgres-backup.db");
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("backup.db");
         let err = store.backup(&dest).await.unwrap_err();
-        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+        assert_matches!(err, Error::Unsupported(_));
         assert!(err.to_string().contains("pg_dump"), "{err}");
         assert!(!dest.exists());
         store.close().await;

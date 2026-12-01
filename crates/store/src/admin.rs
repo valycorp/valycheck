@@ -100,6 +100,7 @@ pub(crate) mod tests {
     };
 
     use super::Admin;
+    use crate::test_support::{Violation, assert_violates};
 
     const HASH: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaA";
 
@@ -135,9 +136,9 @@ pub(crate) mod tests {
 
         async fn the_table_checks_refuse_bad_values(db) {
             let store = db.fresh().await;
-            assert!(store.create_admin(&admin("  ")).await.is_err());
+            assert_violates(store.create_admin(&admin("  ")).await, Violation::Check);
             let plain = Admin { password_hash: "hunter2".to_owned(), ..admin("root") };
-            assert!(store.create_admin(&plain).await.is_err());
+            assert_violates(store.create_admin(&plain).await, Violation::Check);
             assert_eq!(store.admin().await.unwrap(), None);
         }
 
@@ -178,7 +179,7 @@ pub(crate) mod tests {
             let store = db.fresh().await;
             store.replace_admin(&admin("root")).await.unwrap();
             let plain = Admin { password_hash: "hunter2".to_owned(), ..admin("root") };
-            assert!(store.replace_admin(&plain).await.is_err());
+            assert_violates(store.replace_admin(&plain).await, Violation::Check);
             assert_eq!(store.admin().await.unwrap(), Some(admin("root")));
         }
     }

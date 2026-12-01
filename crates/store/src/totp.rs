@@ -225,13 +225,26 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{StoredTotp, TotpKey};
-    use crate::test_support::TestDb;
+    use crate::test_support::{TestDb, Violation, assert_violates, concurrently};
     use crate::{Admin, Store};
 
     const SECRET: &[u8] = b"12345678901234567890";
 
+    /// How many calls the race cases make at once.
+    const RACERS: usize = 8;
+
     fn hash(c: char) -> String {
         c.to_string().repeat(64)
+    }
+
+    /// The key that racing enrolment `i` brings.
+    fn key(i: usize) -> Vec<u8> {
+        format!("racing enrolment key {i}").into_bytes()
+    }
+
+    /// The recovery code hashes that racing enrolment `i` brings.
+    fn codes(i: usize) -> [String; 2] {
+        [format!("{i:063}a"), format!("{i:063}b")]
     }
 
     async fn with_admin(db: &TestDb) -> Store {
@@ -247,10 +260,11 @@ pub(crate) mod tests {
     store_tests! {
         async fn totp_needs_an_admin_and_a_long_enough_key(db) {
             let store = db.fresh().await;
-            assert!(store.enable_totp(SECRET, 0, &[]).await.is_err());
+            assert_violates(store.enable_totp(SECRET, 0, &[]).await, Violation::ForeignKey);
             let store = with_admin(db).await;
-            assert!(store.enable_totp(b"short", 0, &[]).await.is_err());
-            assert!(store.enable_totp(SECRET, 0, &["abc".to_owned()]).await.is_err());
+            assert_violates(store.enable_totp(b"short", 0, &[]).await, Violation::Check);
+            let bad_code = store.enable_totp(SECRET, 0, &["abc".to_owned()]).await;
+            assert_violates(bad_code, Violation::Check);
             assert!(store.totp().await.unwrap().is_none());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
         }
@@ -305,6 +319,34 @@ pub(crate) mod tests {
             assert!(!store.accept_totp_step(SECRET, 100).await.unwrap(), "off: nothing to accept");
         }
 
+        async fn racing_codes_for_one_step_are_accepted_once(db) {
+            let store = with_admin(db).await;
+            assert!(store.enable_totp(SECRET, 10, &[]).await.unwrap());
+            let accepted = concurrently(RACERS, |_| {
+                let store = store.clone();
+                async move { store.accept_totp_step(SECRET, 11).await.unwrap() }
+            })
+            .await;
+            assert_eq!(accepted.iter().filter(|&&ok| ok).count(), 1, "{accepted:?}");
+            assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
+        }
+
+        async fn racing_enrolments_leave_one_key_with_its_own_codes(db) {
+            let store = with_admin(db).await;
+            let enrolled = concurrently(RACERS, |i| {
+                let store = store.clone();
+                async move { store.enable_totp(&key(i), 0, &codes(i)).await.unwrap() }
+            })
+            .await;
+            let winners: Vec<usize> = (0..RACERS).filter(|&i| enrolled[i]).collect();
+            let [winner] = winners[..] else { panic!("one enrolment wins: {enrolled:?}") };
+            assert_eq!(store.totp().await.unwrap().unwrap().secret.expose(), key(winner));
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 2);
+            for code in codes(winner) {
+                assert!(store.use_recovery_code(&code).await.unwrap(), "the winner's codes are stored");
+            }
+        }
+
         async fn replace_recovery_codes_for_the_checked_key_only(db) {
             let store = with_admin(db).await;
             assert!(!store.replace_recovery_codes(SECRET, &[hash('a')]).await.unwrap(), "off");
@@ -321,7 +363,8 @@ pub(crate) mod tests {
             assert!(!store.use_recovery_code(&hash('a')).await.unwrap(), "old codes are gone");
             assert!(!store.use_recovery_code(&hash('b')).await.unwrap());
             assert!(store.use_recovery_code(&hash('c')).await.unwrap(), "new codes work");
-            assert!(store.replace_recovery_codes(SECRET, &["short".to_owned()]).await.is_err());
+            let short = store.replace_recovery_codes(SECRET, &["short".to_owned()]).await;
+            assert_violates(short, Violation::Check);
             assert_eq!(store.recovery_codes_left().await.unwrap(), 2, "a failed replace changes nothing");
             assert_eq!(store.totp().await.unwrap().unwrap().secret.expose(), SECRET);
         }

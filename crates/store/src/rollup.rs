@@ -528,10 +528,16 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use valycheck_core::{Beat, Health, Outcome, Verdict};
 
     use super::*;
-    use crate::{codec::health_to_db, monitors::tests::tcp, test_support::TestDb};
+    use crate::{
+        codec::health_to_db,
+        monitors::tests::tcp,
+        test_support::{TestDb, concurrently},
+    };
 
     /// 2026-01-01T00:00:00Z.
     const T0: i64 = 1_767_225_600_000_000;
@@ -778,6 +784,44 @@ pub(crate) mod tests {
             assert_eq!(raw_beats(&store).await, i64::try_from(unrolled).unwrap());
         }
 
+        async fn racing_runs_of_either_job_add_up_to_one_run(db) {
+            const RUNS: usize = 4;
+            let now = T0 + 3 * DAY_US;
+            let beats = synthetic(now, 60);
+            let retention = Duration::from_hours(24);
+            let once = seeded(db, &beats).await;
+            let rolled = once.roll_up(at(now)).await.unwrap();
+            let pruned = once.prune(at(now), retention).await.unwrap();
+            assert_ne!(rolled, RollupReport::default());
+            assert_ne!(pruned, PruneReport::default());
+
+            let raced = seeded(db, &beats).await;
+            let rolls = concurrently(RUNS, |_| {
+                let store = raced.clone();
+                async move { store.roll_up(at(now)).await.unwrap() }
+            })
+            .await;
+            let total = rolls.iter().fold(RollupReport::default(), |sum, run| RollupReport {
+                minutely: sum.minutely.saturating_add(run.minutely),
+                hourly: sum.hourly.saturating_add(run.hourly),
+                daily: sum.daily.saturating_add(run.daily),
+            });
+            assert_eq!(total, rolled, "no bucket is written twice: {rolls:?}");
+            let prunes = concurrently(RUNS, |_| {
+                let store = raced.clone();
+                async move { store.prune(at(now), retention).await.unwrap() }
+            })
+            .await;
+            let total = prunes.iter().fold(PruneReport::default(), |sum, run| PruneReport {
+                beats: sum.beats.saturating_add(run.beats),
+                minutely: sum.minutely.saturating_add(run.minutely),
+                hourly: sum.hourly.saturating_add(run.hourly),
+            });
+            assert_eq!(total, pruned, "{prunes:?}");
+            assert_eq!(all_levels(&raced).await, all_levels(&once).await);
+            assert_eq!(raw_beats(&raced).await, raw_beats(&once).await);
+        }
+
         async fn a_bad_histogram_is_corrupt(db) {
             let store = db.fresh().await;
             store.insert_monitor(&tcp("a")).await.unwrap();
@@ -787,7 +831,7 @@ pub(crate) mod tests {
             sqlx::query(sql).bind(T0).execute(pool).await.unwrap();
         });
             let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
-            assert!(matches!(chart, Err(Error::Corrupt { column: "latency", .. })));
+            assert_matches!(chart, Err(Error::Corrupt { column: "latency", .. }));
         }
     }
 

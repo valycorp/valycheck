@@ -131,7 +131,8 @@ pub(crate) mod tests {
     use jiff::Timestamp;
 
     use super::*;
-    use crate::{Error, monitors::tests::tcp};
+    use crate::monitors::tests::tcp;
+    use crate::test_support::{Violation, assert_violates};
 
     fn beat(monitor: &str, second: i64, verdict: Verdict, health: Health) -> Beat {
         Beat {
@@ -195,9 +196,9 @@ pub(crate) mod tests {
         async fn beats_and_state_need_a_monitor_and_go_with_it(db) {
             let store = db.fresh().await;
             let orphan = beat("ghost", 0, Verdict::Up, Health::Up);
-            assert!(matches!(store.append_beat(&orphan).await, Err(Error::Db(_))));
+            assert_violates(store.append_beat(&orphan).await, Violation::ForeignKey);
             let ghost = MonitorId::new("ghost");
-            assert!(store.set_state(&ghost, Health::Up).await.is_err());
+            assert_violates(store.set_state(&ghost, Health::Up).await, Violation::ForeignKey);
             assert_eq!(store.state(&ghost).await.unwrap(), None);
 
             let id = MonitorId::new("a");

@@ -242,7 +242,10 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use super::*;
+    use crate::test_support::{Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -320,15 +323,17 @@ pub(crate) mod tests {
 
         async fn the_table_checks_refuse_bad_tokens(db) {
             let store = db.fresh().await;
-            assert!(store.insert_token(&new(" ", 'a', &[Scope::Read], 0)).await.is_err());
+            let blank = new(" ", 'a', &[Scope::Read], 0);
+            assert_violates(store.insert_token(&blank).await, Violation::Check);
             let short = NewToken { hash: "ab".to_owned(), ..new("ci", 'a', &[Scope::Read], 0) };
-            assert!(store.insert_token(&short).await.is_err());
+            assert_violates(store.insert_token(&short).await, Violation::Check);
             let upper = new("ci", 'A', &[Scope::Read], 0);
-            assert!(store.insert_token(&upper).await.is_err());
+            assert_violates(store.insert_token(&upper).await, Violation::Check);
             let unscoped = new("ci", 'a', &[], 0);
-            assert!(matches!(store.insert_token(&unscoped).await, Err(Error::NoScopes)));
+            assert_matches!(store.insert_token(&unscoped).await, Err(Error::NoScopes));
             store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
-            assert!(store.insert_token(&new("dup", 'a', &[Scope::Read], 0)).await.is_err());
+            let dup = new("dup", 'a', &[Scope::Read], 0);
+            assert_violates(store.insert_token(&dup).await, Violation::Unique);
             assert_eq!(store.tokens().await.unwrap().len(), 1);
         }
     }
