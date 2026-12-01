@@ -51,11 +51,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: deb
+      # The profile release.yml (dist) builds with.
       - name: Build the release binary
-        run: cargo build --release --locked --bin valycheck
+        run: cargo build --profile dist --locked --bin valycheck
       - name: Build the .deb
         run: |
-          deb=$(packaging/deb/build.sh target/release/valycheck 0.0.0~ci amd64 "$RUNNER_TEMP/debs")
+          deb=$(packaging/deb/build.sh target/dist/valycheck 0.0.0~ci amd64 "$RUNNER_TEMP/debs")
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           echo "DEB=$deb" >>"$GITHUB_ENV"
