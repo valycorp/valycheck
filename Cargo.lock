@@ -3404,6 +3404,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "subtle",
  "toml",
 ]
 
