@@ -121,6 +121,42 @@ impl Store {
         Ok(u64::try_from(count).unwrap_or_default())
     }
 
+    /// Replaces every recovery code with `recovery_hashes`, if the key is
+    /// still `secret`, the key a code was just checked against; false (and
+    /// nothing changes) when it is off or another key has been enrolled
+    /// since, whose codes are then left alone. The no-op update locks the
+    /// key's row first, so a racing disable or enrolment waits for this
+    /// transaction or makes it find no key.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails or a hash is not 64 characters; then nothing
+    /// changes.
+    pub async fn replace_recovery_codes(
+        &self,
+        secret: &[u8],
+        recovery_hashes: &[String],
+    ) -> Result<bool> {
+        let key = "UPDATE admin_totp SET secret = secret WHERE id = 1 AND secret = $1";
+        with_pool!(self, pool => {
+            let mut tx = pool.begin().await?;
+            let done = sqlx::query(key).bind(secret).execute(&mut *tx).await?;
+            if done.rows_affected() != 1 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
+            for hash in recovery_hashes {
+                sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
+                    .bind(hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        });
+        Ok(true)
+    }
+
     /// Turns the second factor off, whatever its key, deleting the key and
     /// every recovery code; false when it was off already.
     ///
@@ -246,6 +282,27 @@ pub(crate) mod tests {
             assert!(store.disable_totp().await.unwrap());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
             assert!(!store.accept_totp_step(SECRET, 100).await.unwrap(), "off: nothing to accept");
+        }
+
+        async fn replace_recovery_codes_for_the_checked_key_only(db) {
+            let store = with_admin(db).await;
+            assert!(!store.replace_recovery_codes(SECRET, &[hash('a')]).await.unwrap(), "off");
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
+            assert!(store.enable_totp(SECRET, 0, &[hash('a'), hash('b')]).await.unwrap());
+
+            let other = b"another key, 20 byte";
+            assert!(!store.replace_recovery_codes(other, &[hash('c')]).await.unwrap(), "not its key");
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 2);
+            assert!(!store.use_recovery_code(&hash('c')).await.unwrap());
+
+            assert!(store.replace_recovery_codes(SECRET, &[hash('c'), hash('d'), hash('e')]).await.unwrap());
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 3);
+            assert!(!store.use_recovery_code(&hash('a')).await.unwrap(), "old codes are gone");
+            assert!(!store.use_recovery_code(&hash('b')).await.unwrap());
+            assert!(store.use_recovery_code(&hash('c')).await.unwrap(), "new codes work");
+            assert!(store.replace_recovery_codes(SECRET, &["short".to_owned()]).await.is_err());
+            assert_eq!(store.recovery_codes_left().await.unwrap(), 2, "a failed replace changes nothing");
+            assert_eq!(store.totp().await.unwrap().unwrap().secret, SECRET);
         }
     }
 

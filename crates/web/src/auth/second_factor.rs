@@ -8,7 +8,8 @@
 //! password does not clear that count, so a stolen password does not buy
 //! unlimited code guesses. Enrolment keeps the new key in the session until a
 //! code from it confirms the app has it; only then is it stored, with fresh
-//! recovery codes shown once.
+//! recovery codes shown once. New recovery codes, again shown once, take a
+//! code or a recovery code, like turning it off.
 
 use std::time::{Instant, SystemTime};
 
@@ -47,6 +48,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/account/totp/enrol", post(enrol))
         .route("/account/totp/confirm", post(confirm))
         .route("/account/totp/disable", post(disable))
+        .route("/account/totp/recovery", post(regenerate))
 }
 
 /// After a right password with TOTP on: the session, under a fresh id,
@@ -255,4 +257,36 @@ async fn disable(
     // replaced it since.
     state.store.disable_totp_key(&totp.secret).await.map_err(internal)?;
     Ok(Redirect::to("/account").into_response())
+}
+
+/// `POST /account/totp/recovery`: replaces every recovery code with new
+/// ones and shows them, once, given a code or a recovery code,
+/// rate-limited like a login.
+async fn regenerate(
+    State(state): State<AppState>,
+    ClientIp(client): ClientIp,
+    session: Session,
+    Form(form): Form<CodeForm>,
+) -> Result<Response, Failure> {
+    let Some(totp) = state.store.totp().await.map_err(internal)? else {
+        return Ok(Redirect::to("/account").into_response());
+    };
+    let now = Instant::now();
+    if let Err(wait) = state.limiter.check(client, now) {
+        let flash = Flash::new(FlashKind::Error, "Too many wrong codes. Try again later.");
+        return Ok(too_many_failures(wait, account(&state, &session, Some(&flash)).await?));
+    }
+    if let Verdict::Refused(message) = check(&state.store, &totp, &form.code).await? {
+        state.limiter.fail(client, now);
+        return refused(&state, &session, message).await;
+    }
+    state.limiter.succeed(client);
+    let codes = totp::recovery_codes().map_err(internal)?;
+    let hashes: Vec<String> = codes.iter().map(|code| totp::recovery_hash(code)).collect();
+    // Only for the key the code was checked against: another session may
+    // have replaced it since, and these codes were then never stored.
+    if !state.store.replace_recovery_codes(&totp.secret, &hashes).await.map_err(internal)? {
+        return Ok(Redirect::to("/account").into_response());
+    }
+    Ok(views::account::recovery_codes(&codes).into_response())
 }
