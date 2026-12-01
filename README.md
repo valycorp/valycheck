@@ -8,11 +8,12 @@ file.
 
 ## Status
 
-Usable, not yet released. Phases 0 to 6 of the [plan](plans/PLAN.md) are done,
+Usable. Phases 0 to 6 of the [plan](plans/PLAN.md) are done,
 and from phase 7 so are TOTP, API tokens with a read-only JSON API, and the
-optional Postgres store. Chat receivers are parked until asked for. No Docker
-image is published yet. The work is tracked in
-`.backlog/`.
+optional Postgres store. Chat receivers are parked until asked for. Releases
+(Linux binaries, a Debian package and a container image) are cut automatically
+from conventional commits; see [Installing](#installing) and
+[Releasing](#releasing). The work is tracked in `.backlog/`.
 
 ## Features
 
@@ -31,6 +32,52 @@ image is published yet. The work is tracked in
 - SQLite storage by default, or Postgres (see [Postgres](#postgres)).
 - A read-only JSON API (`/api/v1/`) behind scoped API tokens made in the UI.
 - Backups with SQLite's `VACUUM INTO`, on demand or scheduled, and a Docker image.
+
+## Installing
+
+### Debian and Ubuntu (amd64, arm64)
+
+The package installs valycheck as a systemd service run by a `valycheck` system
+user, with its settings in `/etc/valycheck` and its data in `/var/lib/valycheck`:
+
+```sh
+sudo apt update && sudo apt install -y curl gpg
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://rsvalerio.github.io/apt/public.key \
+  | sudo gpg --dearmor -o /etc/apt/keyrings/rsvalerio.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/rsvalerio.gpg] https://rsvalerio.github.io/apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/rsvalerio.list
+sudo apt update && sudo apt install valycheck
+```
+
+The service is enabled but not started, as whoever reaches `/setup` first creates
+the admin. Review `/etc/valycheck/valycheck.env` (it listens on `127.0.0.1:3001`
+and expects HTTPS from a reverse proxy), create the admin, then start it:
+
+```sh
+sudo systemd-run --pty --wait --collect -p User=valycheck \
+  -p EnvironmentFile=/etc/valycheck/valycheck.env \
+  valycheck admin set-password --username admin
+sudo systemctl start valycheck
+```
+
+Monitors as code go in `/etc/valycheck/valycheck.toml`, which
+`sudo systemctl reload valycheck` applies; the full example is in
+`/usr/share/doc/valycheck/`. Both files are dpkg conffiles, so upgrades keep your
+edits. `apt purge valycheck` deletes `/var/lib/valycheck` too. The unit grants
+`CAP_NET_RAW` for ping checks; Docker checks need the socket's group
+(`sudo systemctl edit valycheck`, then `[Service]` `SupplementaryGroups=docker`).
+
+### Container image
+
+`ghcr.io/valycorp/valycheck` (amd64 and arm64), tagged with each version and
+`latest`. See [Running with Docker](#running-with-docker).
+
+### Binaries
+
+Each [GitHub release](https://github.com/valycorp/valycheck/releases) has
+`valycheck-<arch>-unknown-linux-gnu.tar.gz` for `x86_64` and `aarch64`, with
+SHA-256 sums, and a shell installer.
 
 ## Configuration
 
@@ -147,17 +194,17 @@ sudo setcap cap_net_raw+ep "$(command -v valycheck)"      # or: raw sockets
 
 ## Running with Docker
 
-The `Dockerfile` builds a release binary and runs it on Debian slim as a non-root
-user (uid 10001). Its SQLite file lives in the `/data` volume
-(`VALYCHECK_DATA_DIR=/data`) and it listens on `0.0.0.0:3001`. No image is published
-yet, so build it from a checkout:
+The image runs the release binary on Debian slim as a non-root user (uid 10001).
+Its SQLite file lives in the `/data` volume (`VALYCHECK_DATA_DIR=/data`) and it
+listens on `0.0.0.0:3001`:
 
 ```sh
-docker build -t valycheck .
 docker run -d --name valycheck -p 3001:3001 -v valycheck-data:/data \
   -e VALYCHECK_SECURE_COOKIE=false \
-  valycheck
+  ghcr.io/valycorp/valycheck:latest
 ```
+
+`docker build -t valycheck .` builds the same image from a checkout.
 
 `VALYCHECK_SECURE_COOKIE=false` is for plain HTTP; leave it out behind an HTTPS reverse
 proxy. To use a `valycheck.toml`, mount it and point `VALYCHECK_CONFIG` at it
@@ -202,6 +249,18 @@ ops backlog         # the task overview
 ```
 
 Use `ops`, not raw cargo. See [AGENTS.md](AGENTS.md) for the crate layout and workflow.
+
+### Releasing
+
+Releases follow the conventional commits on `main`; nobody tags by hand. After CI
+passes on `main`, the Bump workflow (forge's `bump.yml`, configured by `cog.toml`)
+bumps the version when there is a `feat` or `fix` since the last tag, pushes the
+commit, the `v<version>` tag and `CHANGELOG.md` as the my-cloud-ci GitHub App, and
+dispatches the Release workflow. That one (cargo-dist, `dist-workspace.toml`)
+builds the Linux binaries, creates the GitHub release, then publishes the .debs to
+the `rsvalerio/apt` pool (`publish-deb.yml`, packaging in `packaging/deb/`) and the
+image to ghcr.io (`publish-ghcr.yml`). Prereleases get neither. `release.yml` is
+kept by hand; its header says how to take a newer dist's changes.
 
 ## Licence
 

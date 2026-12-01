@@ -542,18 +542,35 @@ own random token.
   check's `Debug` shows header names with `***` for every value; the form and the stored JSON hold the values, as
   they hold URL passwords. No new crate.
 
+- 2026-12-01: releases are automated with forge (rsvalerio/forge@v1), as in ops and dbsec (TASK-0008.04). CI calls
+  forge's `rust-ci` (`rust / verify`, `rust / qa`) plus a `deb` job. After CI passes on main, forge's `bump`
+  runs cocogitto (`cog.toml`): a `feat` or `fix` since the last tag bumps the version, and the commit, `v<version>`
+  tag and `CHANGELOG.md` are pushed signed as the my-cloud-ci App (owner `valycorp`), which then dispatches
+  `release.yml` (cargo-dist 0.34, `dispatch-releases`, kept by hand through `allow-dirty = ["ci"]`). dist builds
+  `x86_64` and `aarch64` linux-gnu tarballs on ubuntu-22.04 (glibc 2.35) and creates the GitHub release; two
+  custom publish jobs follow, both skipped for prereleases:
+  - `.deb`: a full service package, not forge's binary-only `publish-deb-dist`. `packaging/deb/build.sh` wraps
+    dist's binary with a systemd unit (static `valycheck` system user so the CLI can run as it, `StateDirectory`
+    `/var/lib/valycheck`, a strict sandbox, `CAP_NET_RAW` as the only capability, for ping), conffiles
+    `/etc/valycheck/valycheck.env` and `valycheck.toml` (`root:valycheck 0640`, as it may hold secrets), and
+    maintainer scripts. Installed means enabled but not started, as the first visit to `/setup` claims the admin;
+    upgrades `try-restart`; purge deletes `/var/lib/valycheck` but keeps the user. forge's `apt-pool-push` puts
+    both architectures in the `rsvalerio/apt` pool in one commit, keeping 3 versions. The CI `deb` job installs
+    the package on the runner and checks the service end to end (modes, `/healthz`, a raw-socket ping, reload,
+    reinstall, purge).
+  - GHCR: `ghcr.io/valycorp/valycheck:<version>` and `:latest`, the Dockerfile built on native amd64 and arm64
+    runners and joined into one manifest.
+
 ## Handoff: next session
 
-State on 2026-11-30: phases 0-6 are done. From phase 7, TOTP (TASK-0057), API tokens with the read-only JSON API
+State on 2026-12-01: phases 0-6 are done. From phase 7, TOTP (TASK-0057), API tokens with the read-only JSON API
 (TASK-0058) and the optional Postgres store (TASK-0056) are done, as are TLS for MQTT and Redis and WebSocket headers
-(TASK-0059..0061). `ops backlog` gives the overview of `.backlog/`.
+(TASK-0059..0061). The review owed on those PRs is done (#53), with its follow-ups (TASK-0008.01..03). The release
+pipeline (TASK-0008.04) is in place; see the 2026-12-01 decision. `ops backlog` gives the overview of `.backlog/`.
 
 Open work:
 
 - **Parked**: chat receivers (TASK-0054), until asked for.
-- **Small follow-ups**: the HTTP check's Debug shows header values; unknown `/api/` paths answer the HTML 404, not
-  JSON; TOTP recovery codes can only be renewed by turning TOTP off and on.
-- **CodeRabbit**: PRs #49 (TOTP), #50 (API tokens) and #51 (Postgres) merged without a final review round (rate
-  limit), so a review of those areas is still owed.
-
-Not decided yet: publishing the Docker image to GHCR.
+- **First release**: the first bump after the pipeline lands has no earlier tag to start from, so cog should make it
+  v0.1.0 (the version Cargo.toml already has). Then: make the ghcr.io package public (a new package is private), and
+  check `apt install valycheck` from rsvalerio/apt on a clean Debian.
