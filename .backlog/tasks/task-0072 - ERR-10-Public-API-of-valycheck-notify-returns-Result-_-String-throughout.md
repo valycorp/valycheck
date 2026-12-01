@@ -1,10 +1,10 @@
 ---
 id: TASK-0072
 title: 'ERR-10: Public API of valycheck-notify returns Result<_, String> throughout'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:39'
 labels:
   - code-review-rust
   - err
@@ -46,13 +46,17 @@ The `TryFrom<...> for X { type Error = String }` impls that exist only to feed `
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The send path (`Notifier::notify`, `Mailer::send`, `http::post`, template rendering) returns a domain error enum implementing `std::error::Error`, with variants for at least render, transport/timeout, and rejected-by-receiver failures
-- [ ] #2 Config validation (`Alerting::new`, `RouteTree::new`, `Window`/`Schedule`/`Recurrence` constructors, `Mailer::new`) returns a typed error instead of `String`
-- [ ] #3 The send log still records a human-readable message (the error Display), and existing tests asserting on messages pass or are updated
+- [x] #1 The send path (`Notifier::notify`, `Mailer::send`, `http::post`, template rendering) returns a domain error enum implementing `std::error::Error`, with variants for at least render, transport/timeout, and rejected-by-receiver failures
+- [x] #2 Config validation (`Alerting::new`, `RouteTree::new`, `Window`/`Schedule`/`Recurrence` constructors, `Mailer::new`) returns a typed error instead of `String`
+- [x] #3 The send log still records a human-readable message (the error Display), and existing tests asserting on messages pass or are updated
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Wave TASK-0157: Typed errors: SendError (Render, UnknownReceiver, Setup, Transport, Timeout, Rejected{transient}) on Notifier::notify, Mailer::send, http::post and webhook rendering; TemplateError for rendering; AlertingError for Alerting::new/RouteTree::new; WindowError for Window/Schedule/Recurrence; MailerError for Mailer::new. The send log stores the Display text. serde-only TryFrom impls keep String; Matcher::from_str filed as TASK-0170.
+
 <!-- SECTION:NOTES:END -->

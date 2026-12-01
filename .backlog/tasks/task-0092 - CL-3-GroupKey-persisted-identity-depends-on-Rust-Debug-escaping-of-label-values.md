@@ -1,10 +1,10 @@
 ---
 id: TASK-0092
 title: 'CL-3: GroupKey persisted identity depends on Rust Debug escaping of label values'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:39'
 labels:
   - code-review-rust
   - cl
@@ -29,12 +29,16 @@ dedup_key: 'CL-3:crates/notify/src/group.rs:GroupKey::of'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Group keys are built with an escaping function the crate owns (escape `\` and `"` explicitly), with output identical to today's for printable ASCII values
-- [ ] #2 A test pins the key for values containing a quote, a backslash and a non-ASCII character
+- [x] #1 Group keys are built with an escaping function the crate owns (escape `\` and `"` explicitly), with output identical to today's for printable ASCII values
+- [x] #2 A test pins the key for values containing a quote, a backslash and a non-ASCII character
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Wave TASK-0157: GroupKey::of quotes values with route::write_quoted (identical to {:?} for printable ASCII). Test pins keys for quote, backslash, e-acute, combining accent and tab.
+
 <!-- SECTION:NOTES:END -->

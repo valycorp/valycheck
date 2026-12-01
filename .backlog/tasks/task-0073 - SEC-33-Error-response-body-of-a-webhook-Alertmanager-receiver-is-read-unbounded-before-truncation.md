@@ -1,10 +1,10 @@
 ---
 id: TASK-0073
 title: 'SEC-33: Error-response body of a webhook/Alertmanager receiver is read unbounded before truncation'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:39'
 labels:
   - code-review-rust
   - sec
@@ -29,12 +29,16 @@ dedup_key: 'SEC-33:crates/notify/src/http.rs:judge'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The error body is read through a bounded reader (e.g. `Response::chunk()` loop or `bytes_stream` stopped at a small byte cap) so at most a fixed number of bytes is buffered
-- [ ] #2 A test serves an error body much larger than the cap and asserts the message is truncated and the read stops early
+- [x] #1 The error body is read through a bounded reader (e.g. `Response::chunk()` loop or `bytes_stream` stopped at a small byte cap) so at most a fixed number of bytes is buffered
+- [x] #2 A test serves an error body much larger than the cap and asserts the message is truncated and the read stops early
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Wave TASK-0157: http::judge reads the error body through Response::chunk() up to ERROR_BODY_BYTES (4 x 256), then keeps 256 chars. Test serves an endless 500 body over raw TCP and asserts the truncated message arrives.
+
 <!-- SECTION:NOTES:END -->
