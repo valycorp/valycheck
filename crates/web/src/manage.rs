@@ -12,13 +12,12 @@
 
 pub(crate) mod form;
 
-use std::fmt::Write as _;
-
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use data_encoding::HEXLOWER;
 use maud::Markup;
 use serde::Deserialize;
 use valycheck_core::{Check, Health, Monitor, MonitorId, Source};
@@ -52,9 +51,10 @@ enum Failure {
     NotFound,
     /// The monitor comes from `valycheck.toml`; the reason says what to do.
     FromFile(&'static str),
-    /// The store or the system's random source failed.
+    /// The store or the system's random source failed; the cause is logged.
     Internal,
-    /// The change is stored but the scheduler has stopped.
+    /// The change is stored but the scheduler has stopped. Only for handlers
+    /// that store the change before telling the scheduler.
     Stopped,
 }
 
@@ -77,9 +77,10 @@ impl IntoResponse for Failure {
     }
 }
 
-/// [`Failure::Internal`], for `map_err`. The cause is not shown: it may name
-/// database internals.
-fn internal<E>(_cause: E) -> Failure {
+/// [`Failure::Internal`], for `map_err`, with the cause logged. The cause is
+/// not shown: it may name database internals.
+fn internal<E: std::fmt::Display>(cause: E) -> Failure {
+    tracing::error!(error = %cause, "monitor management failed");
     Failure::Internal
 }
 
@@ -99,11 +100,7 @@ const DELETE_FILE: &str =
 fn random_hex(bytes: usize) -> Result<String, Failure> {
     let mut buf = vec![0_u8; bytes];
     getrandom::fill(&mut buf).map_err(internal)?;
-    let mut hex = String::with_capacity(bytes.saturating_mul(2));
-    for byte in buf {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(hex)
+    Ok(HEXLOWER.encode(&buf))
 }
 
 /// See other: a `303` for a browser, or `HX-Redirect` for htmx, which
@@ -142,6 +139,17 @@ async fn check_name_free(
     let monitors = state.store.monitors().await.map_err(internal)?;
     let taken = monitors.iter().any(|m| m.name == monitor.name && m.id != monitor.id);
     Ok(taken.then(|| FormError(format!("Name: another monitor is called `{}`.", monitor.name))))
+}
+
+/// What to answer when storing `monitor` failed with `cause`: the name
+/// error [`check_name_free`] gives when another monitor took the name since
+/// it was checked (two changes raced), or [`Failure::Internal`].
+async fn store_failed(
+    state: &AppState,
+    monitor: &Monitor,
+    cause: valycheck_store::Error,
+) -> Result<FormError, Failure> {
+    check_name_free(state, monitor).await?.ok_or_else(|| internal(cause))
 }
 
 fn control(state: &AppState) -> Option<&dyn MonitorControl> {
@@ -199,7 +207,10 @@ async fn create(
         Ok(monitor) => monitor,
         Err(e) => return Ok(invalid(monitor_form::new_page(&form, Some(&error_flash(&e))))),
     };
-    state.store.insert_monitor(&monitor).await.map_err(internal)?;
+    if let Err(cause) = state.store.insert_monitor(&monitor).await {
+        let error = store_failed(&state, &monitor, cause).await?;
+        return Ok(invalid(monitor_form::new_page(&form, Some(&error_flash(&error)))));
+    }
     let path = format!("{}/edit", monitor_path(&monitor.id));
     if let Some(control) = control(&state) {
         control.add(monitor).await?;
@@ -263,8 +274,10 @@ async fn update(
         Ok(monitor) => monitor,
         Err(e) => return Ok(show_again(&form, &e)),
     };
-    if !state.store.update_monitor(&monitor).await.map_err(internal)? {
-        return Err(Failure::NotFound);
+    match state.store.update_monitor(&monitor).await {
+        Ok(true) => {}
+        Ok(false) => return Err(Failure::NotFound),
+        Err(cause) => return Ok(show_again(&form, &store_failed(&state, &monitor, cause).await?)),
     }
     if let Some(control) = control(&state) {
         control.restart(id.clone()).await?;
@@ -330,9 +343,13 @@ async fn delete(
     if monitor.source == Source::File && !is_paused(&state, &id).await? {
         return Err(Failure::FromFile(DELETE_FILE));
     }
-    // Stopped first, so no beat of a running task lands after the delete.
+    // Stopped first, so no beat of a running task lands after the delete. A
+    // stopped scheduler runs no task, so the delete goes ahead: answering
+    // `Failure::Stopped` here would claim a change was saved that was not.
     if let Some(control) = control(&state) {
-        control.remove(id.clone()).await?;
+        match control.remove(id.clone()).await {
+            Ok(()) | Err(SchedulerStopped) => {}
+        }
     }
     state.store.delete_monitor(&id).await.map_err(internal)?;
     Ok(redirect(&headers, "/"))
