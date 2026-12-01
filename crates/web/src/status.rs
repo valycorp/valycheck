@@ -79,9 +79,7 @@ impl StatusPage {
         if self.title.trim().is_empty() {
             return Err(InvalidStatusPage::EmptyTitle);
         }
-        if let Some(matcher) =
-            self.matchers.iter().find(|m| RESERVED_LABELS.contains(&m.name.as_str()))
-        {
+        if let Some(matcher) = self.matchers.iter().find(|m| RESERVED_LABELS.contains(&m.name())) {
             return Err(InvalidStatusPage::ReservedLabel(matcher.clone()));
         }
         Ok(())
@@ -105,7 +103,7 @@ impl fmt::Display for InvalidStatusPage {
             Self::ReservedLabel(matcher) => write!(
                 f,
                 "matcher `{matcher}`: `{}` is not a monitor label; status pages match monitor labels only",
-                matcher.name
+                matcher.name()
             ),
         }
     }
@@ -298,7 +296,7 @@ mod tests {
         assert_eq!(InvalidStatusPage::EmptyTitle.to_string(), "the title is empty");
         let reserved = page("slug = \"a\"\ntitle = \"A\"\nmatchers = [\"monitor = api\"]");
         let error = reserved.check().unwrap_err();
-        assert!(matches!(&error, InvalidStatusPage::ReservedLabel(m) if m.name == "monitor"));
+        assert!(matches!(&error, InvalidStatusPage::ReservedLabel(m) if m.name() == "monitor"));
         assert!(error.to_string().contains("not a monitor label"), "{error}");
         assert!(toml::from_str::<StatusPage>("slug = \"a\"\ntitle = \"A\"\nurl = \"x\"").is_err());
     }

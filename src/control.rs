@@ -80,7 +80,9 @@ mod tests {
     use tokio::sync::broadcast;
     use tokio_util::sync::CancellationToken;
     use valycheck_core::{Check, Health, Labels, Source, TcpCheck, Transition};
-    use valycheck_notify::{AlertStore, Clock, Dispatcher, Notification, Notifier, RouteTree};
+    use valycheck_notify::{
+        AlertStore, Clock, Dispatcher, Notification, Notifier, RouteTree, SendError,
+    };
     use valycheck_store::Store;
 
     use jiff::Timestamp;
@@ -149,7 +151,7 @@ mod tests {
 
     #[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
     impl Notifier for Quiet {
-        async fn notify(&self, _: &Notification) -> Result<(), String> {
+        async fn notify(&self, _: &Notification) -> Result<(), SendError> {
             Ok(())
         }
     }

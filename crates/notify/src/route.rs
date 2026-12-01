@@ -10,7 +10,8 @@
 //! An alert no route matches goes to no receiver and shows in the web UI only.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::error::Error;
+use std::fmt::{self, Write};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -45,18 +46,68 @@ pub enum MatchOp {
 /// `env != "prod"` matches an alert with no `env` label and `env = ""`
 /// matches only such alerts. Regular expressions (`=~`, `!~`) are not
 /// supported.
+///
+/// Inside double quotes, `\"` is a quote and `\\` a backslash, so a
+/// quoted value may hold any text, operators included. `Display` always
+/// quotes the value and escapes it so, and parsing what it writes gives the
+/// same matcher back: stored matchers keep their meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Matcher {
-    /// The label name.
-    pub name: String,
-    /// The comparison.
-    pub op: MatchOp,
-    /// The value compared with.
-    pub value: String,
+    name: String,
+    op: MatchOp,
+    value: String,
 }
 
+/// A label name that is not ASCII letters, digits and `_`, or starts with
+/// a digit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelNameError(String);
+
+impl fmt::Display for LabelNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}` is not a valid label name", self.0)
+    }
+}
+
+impl Error for LabelNameError {}
+
 impl Matcher {
+    /// The condition that label `name` compares with `value` by `op`.
+    ///
+    /// # Errors
+    ///
+    /// When `name` is not a valid label name.
+    pub fn new(
+        name: impl Into<String>,
+        op: MatchOp,
+        value: impl Into<String>,
+    ) -> Result<Self, LabelNameError> {
+        let name = name.into();
+        if !is_label_name(&name) {
+            return Err(LabelNameError(name));
+        }
+        Ok(Self { name, op, value: value.into() })
+    }
+
+    /// The label name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The comparison.
+    #[must_use]
+    pub const fn op(&self) -> MatchOp {
+        self.op
+    }
+
+    /// The value compared with.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
     /// Whether `labels` satisfy this condition.
     #[must_use]
     pub fn matches(&self, labels: &Labels) -> bool {
@@ -74,31 +125,102 @@ impl fmt::Display for Matcher {
             MatchOp::Equal => "=",
             MatchOp::NotEqual => "!=",
         };
-        write!(f, "{}{op}{:?}", self.name, self.value)
+        write!(f, "{}{op}", self.name)?;
+        write_quoted(f, &self.value)
     }
 }
 
 impl FromStr for Matcher {
     type Err = String;
 
+    /// Parses `name = value`, `name != value` or either with the value in
+    /// double quotes. The operator is the first `=`, `!` or `~`, none of
+    /// which a label name holds, so the value may contain any of them.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let invalid = |why: &str| format!("invalid matcher `{s}`: {why}");
-        if s.contains("=~") || s.contains("!~") {
+        let expected = || invalid("expected `name = value` or `name != value`");
+        let at = s.find(['=', '!', '~']).ok_or_else(expected)?;
+        let (name, rest) = s.split_at_checked(at).ok_or_else(expected)?;
+        let (op, value) = if rest.starts_with("=~") || rest.starts_with("!~") {
             return Err(invalid("regular expressions (=~, !~) are not supported"));
-        }
-        let (name, op, value) = if let Some((name, value)) = s.split_once("!=") {
-            (name, MatchOp::NotEqual, value)
-        } else if let Some((name, value)) = s.split_once('=') {
-            (name, MatchOp::Equal, value)
+        } else if let Some(value) = rest.strip_prefix("!=") {
+            (MatchOp::NotEqual, value)
+        } else if let Some(value) = rest.strip_prefix('=') {
+            (MatchOp::Equal, value)
         } else {
-            return Err(invalid("expected `name = value` or `name != value`"));
+            return Err(expected());
         };
-        let name = name.trim();
-        check_label_name(name).map_err(|why| invalid(&why))?;
         let value = value.trim();
-        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
-        Ok(Self { name: name.to_owned(), op, value: value.to_owned() })
+        let value = match value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+            Some(quoted) => unescape(quoted),
+            None => value.to_owned(),
+        };
+        Self::new(name.trim(), op, value).map_err(|e| invalid(&e.to_string()))
     }
+}
+
+/// Writes `value` in double quotes, escaping `"` and `\` with a
+/// backslash, `\n`, `\r` and `\t` as such and any other control character
+/// as `\u{..}`. For printable ASCII this is what `{:?}` writes, but unlike
+/// `Debug` it does not change with the toolchain's Unicode tables, so it
+/// may be stored. [`unescape`] reads it back.
+pub(crate) fn write_quoted(out: &mut impl Write, value: &str) -> fmt::Result {
+    out.write_char('"')?;
+    for c in value.chars() {
+        match c {
+            '"' => out.write_str("\\\"")?,
+            '\\' => out.write_str("\\\\")?,
+            '\n' => out.write_str("\\n")?,
+            '\r' => out.write_str("\\r")?,
+            '\t' => out.write_str("\\t")?,
+            c if c.is_control() => write!(out, "\\u{{{:x}}}", u32::from(c))?,
+            c => out.write_char(c)?,
+        }
+    }
+    out.write_char('"')
+}
+
+/// The text between the quotes of a quoted value, its escapes undone: those
+/// [`write_quoted`] writes, plus `\0` and `\'`, so a value an older
+/// build wrote with `{:?}` reads back as it was. A backslash before
+/// anything else is kept as written.
+fn unescape(quoted: &str) -> String {
+    let mut out = String::with_capacity(quoted.len());
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some(c @ ('"' | '\\' | '\'')) => out.push(c),
+            Some('u') => match unicode_escape(chars.as_str()) {
+                Some((c, after)) => {
+                    out.push(c);
+                    chars = after.chars();
+                }
+                None => out.push_str("\\u"),
+            },
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The character of a `{hex}` that starts `rest` (what follows `\u`),
+/// and the text after it.
+fn unicode_escape(rest: &str) -> Option<(char, &str)> {
+    let (hex, after) = rest.strip_prefix('{')?.split_once('}')?;
+    let c = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)?;
+    Some((c, after))
 }
 
 impl TryFrom<String> for Matcher {
@@ -109,17 +231,90 @@ impl TryFrom<String> for Matcher {
     }
 }
 
-/// A label name: ASCII letters, digits and `_`, not starting with a digit,
-/// as in Prometheus.
-fn check_label_name(name: &str) -> Result<(), String> {
+/// Whether `name` is a label name: ASCII letters, digits and `_`, not
+/// starting with a digit, as in Prometheus.
+fn is_label_name(name: &str) -> bool {
     let mut chars = name.chars();
     let valid_start = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-    if valid_start && chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        Ok(())
-    } else {
-        Err(format!("`{name}` is not a valid label name"))
+    valid_start && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Why [`RouteTree::new`] or [`Alerting::new`](crate::Alerting::new)
+/// rejected the configuration. Routes are named by [`Route::path`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AlertingError {
+    /// Two receivers share this name.
+    DuplicateReceiver(String),
+    /// The route has no receiver, its own or a parent's.
+    NoReceiver {
+        /// The route.
+        route: String,
+    },
+    /// The route names a receiver that does not exist.
+    UnknownReceiver {
+        /// The route.
+        route: String,
+        /// The name it gives.
+        receiver: String,
+    },
+    /// The route uses an invalid label name in `match` or in `group_by`.
+    InvalidLabelName {
+        /// The route.
+        route: String,
+        /// The name.
+        name: String,
+        /// Whether the name is in `group_by`.
+        in_group_by: bool,
+    },
+    /// A timing of the route is under the minimum of 1s.
+    TimingTooShort {
+        /// The route.
+        route: String,
+        /// `group_wait`, `group_interval` or `repeat`.
+        setting: &'static str,
+        /// What it is.
+        value: Duration,
+    },
+    /// The route's `repeat` is shorter than its `group_interval`.
+    RepeatBelowInterval {
+        /// The route.
+        route: String,
+        /// Its `repeat`.
+        repeat: Duration,
+        /// Its `group_interval`.
+        group_interval: Duration,
+    },
+}
+
+impl fmt::Display for AlertingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicateReceiver(name) => {
+                write!(f, "receiver name `{name}` is used more than once")
+            }
+            Self::NoReceiver { route } => {
+                write!(f, "route {route}: no receiver (set `receiver` here or on a parent route)")
+            }
+            Self::UnknownReceiver { route, receiver } => {
+                write!(f, "route {route}: receiver `{receiver}` does not exist")
+            }
+            Self::InvalidLabelName { route, name, in_group_by } => {
+                let field = if *in_group_by { "group_by: " } else { "" };
+                write!(f, "route {route}: {field}`{name}` is not a valid label name")
+            }
+            Self::TimingTooShort { route, setting, value } => {
+                write!(f, "route {route}: {setting} {value:?} is below the minimum of 1s")
+            }
+            Self::RepeatBelowInterval { route, repeat, group_interval } => write!(
+                f,
+                "route {route}: repeat {repeat:?} is shorter than group_interval {group_interval:?}"
+            ),
+        }
     }
 }
+
+impl Error for AlertingError {}
 
 /// When a route's notifications go out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -252,10 +447,10 @@ impl RouteTree {
     ///
     /// # Errors
     ///
-    /// A message naming the route (by [`Route::path`]) that has no receiver,
-    /// names one that does not exist, uses an invalid label name, or sets a
-    /// timing under 1s or a `repeat` shorter than its `group_interval`.
-    pub fn new(defs: Vec<RouteDef>, names: &BTreeSet<&str>) -> Result<Self, String> {
+    /// The [`AlertingError`] of the first route that has no receiver, names
+    /// one that does not exist, uses an invalid label name, or sets a timing
+    /// under 1s or a `repeat` shorter than its `group_interval`.
+    pub fn new(defs: Vec<RouteDef>, names: &BTreeSet<&str>) -> Result<Self, AlertingError> {
         let root = Inherited {
             receiver: None,
             group_by: DEFAULT_GROUP_BY.map(str::to_owned).to_vec(),
@@ -304,7 +499,7 @@ fn build(
     parent: &str,
     inherited: &Inherited<'_>,
     names: &BTreeSet<&str>,
-) -> Result<Vec<Route>, String> {
+) -> Result<Vec<Route>, AlertingError> {
     let mut routes = Vec::with_capacity(defs.len());
     for (n, def) in (1_u32..).zip(defs) {
         let path = if parent.is_empty() { n.to_string() } else { format!("{parent}.{n}") };
@@ -318,24 +513,28 @@ fn build_one(
     path: String,
     inherited: &Inherited<'_>,
     names: &BTreeSet<&str>,
-) -> Result<Route, String> {
-    let fail = |why: String| format!("route {path}: {why}");
+) -> Result<Route, AlertingError> {
     let receiver = match def.receiver.as_deref().or(inherited.receiver) {
-        None => return Err(fail("no receiver (set `receiver` here or on a parent route)".into())),
+        None => return Err(AlertingError::NoReceiver { route: path }),
         Some(name) if !names.contains(name) => {
-            return Err(fail(format!("receiver `{name}` does not exist")));
+            return Err(AlertingError::UnknownReceiver { route: path, receiver: name.to_owned() });
         }
         Some(name) => name.to_owned(),
     };
+    let bad_name = |name: &str, in_group_by| AlertingError::InvalidLabelName {
+        route: path.clone(),
+        name: name.to_owned(),
+        in_group_by,
+    };
     let mut matchers = Vec::with_capacity(def.equal.len().saturating_add(def.matchers.len()));
     for (name, value) in def.equal {
-        check_label_name(&name).map_err(fail)?;
-        matchers.push(Matcher { name, op: MatchOp::Equal, value });
+        let matcher = Matcher::new(name, MatchOp::Equal, value);
+        matchers.push(matcher.map_err(|LabelNameError(name)| bad_name(&name, false))?);
     }
     matchers.extend(def.matchers);
     let group_by = def.group_by.unwrap_or_else(|| inherited.group_by.clone());
-    for name in &group_by {
-        check_label_name(name).map_err(|why| fail(format!("group_by: {why}")))?;
+    if let Some(name) = group_by.iter().find(|name| !is_label_name(name)) {
+        return Err(bad_name(name, true));
     }
     let pick = |own: Option<Interval>, parent: Duration| own.map_or(parent, Interval::as_duration);
     let timing = Timing {
@@ -343,33 +542,36 @@ fn build_one(
         group_interval: pick(def.group_interval, inherited.timing.group_interval),
         repeat: pick(def.repeat, inherited.timing.repeat),
     };
-    check_timing(&timing).map_err(fail)?;
+    check_timing(&timing, &path)?;
     let child = Inherited { receiver: Some(&receiver), group_by: group_by.clone(), timing };
     let routes = build(def.routes, &path, &child, names)?;
     Ok(Route { path, matchers, receiver, group_by, timing, continues: def.continues, routes })
 }
 
-fn check_timing(timing: &Timing) -> Result<(), String> {
-    for (name, value) in [
+fn check_timing(timing: &Timing, route: &str) -> Result<(), AlertingError> {
+    for (setting, value) in [
         ("group_wait", timing.group_wait),
         ("group_interval", timing.group_interval),
         ("repeat", timing.repeat),
     ] {
         if value < MIN_TIMING {
-            return Err(format!("{name} {value:?} is below the minimum of 1s"));
+            return Err(AlertingError::TimingTooShort { route: route.to_owned(), setting, value });
         }
     }
     if timing.repeat < timing.group_interval {
-        return Err(format!(
-            "repeat {:?} is shorter than group_interval {:?}",
-            timing.repeat, timing.group_interval
-        ));
+        return Err(AlertingError::RepeatBelowInterval {
+            route: route.to_owned(),
+            repeat: timing.repeat,
+            group_interval: timing.group_interval,
+        });
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[derive(Debug, Deserialize)]
@@ -381,7 +583,7 @@ mod tests {
 
     fn tree(toml: &str) -> Result<RouteTree, String> {
         let file: File = toml::from_str(toml).map_err(|e| e.to_string())?;
-        RouteTree::new(file.route, &RECEIVERS.into_iter().collect())
+        RouteTree::new(file.route, &RECEIVERS.into_iter().collect()).map_err(|e| e.to_string())
     }
 
     fn labels(pairs: &[(&str, &str)]) -> Labels {
@@ -488,12 +690,9 @@ receiver = \"pager\"",
     #[test]
     fn matchers_parse() {
         let m: Matcher = "env=prod".parse().unwrap();
-        assert_eq!(m, Matcher { name: "env".into(), op: MatchOp::Equal, value: "prod".into() });
+        assert_eq!(m, Matcher::new("env", MatchOp::Equal, "prod").unwrap());
         let m: Matcher = r#" team != "core team" "#.parse().unwrap();
-        assert_eq!(
-            m,
-            Matcher { name: "team".into(), op: MatchOp::NotEqual, value: "core team".into() }
-        );
+        assert_eq!(m, Matcher::new("team", MatchOp::NotEqual, "core team").unwrap());
         assert_eq!(m.to_string(), r#"team!="core team""#);
         let m: Matcher = "env = \"\"".parse().unwrap();
         assert!(m.matches(&labels(&[])));
@@ -507,6 +706,44 @@ receiver = \"pager\"",
         ] {
             let err = bad.parse::<Matcher>().unwrap_err();
             assert!(err.contains(needle), "{bad}: {err}");
+        }
+        assert_eq!(
+            Matcher::new("my-env", MatchOp::Equal, "x").unwrap_err().to_string(),
+            "`my-env` is not a valid label name"
+        );
+    }
+
+    #[test]
+    fn a_quoted_value_may_hold_operators_quotes_and_backslashes() {
+        for (text, op, value) in [
+            (r#"q = "a!=b""#, MatchOp::Equal, "a!=b"),
+            (r#"q != "a=~b!~c""#, MatchOp::NotEqual, "a=~b!~c"),
+            (r#"q = "say \"hi\"""#, MatchOp::Equal, r#"say "hi""#),
+            (r#"p = "C:\\x""#, MatchOp::Equal, r"C:\x"),
+            // A backslash before anything else is kept, as typed.
+            (r#"p = "C:\x""#, MatchOp::Equal, r"C:\x"),
+            // What an older build stored with `{:?}`.
+            (r#"m = "line\nnext\u{301}""#, MatchOp::Equal, "line\nnext\u{301}"),
+            ("q = a!=b", MatchOp::Equal, "a!=b"),
+        ] {
+            let m: Matcher = text.parse().unwrap();
+            assert_eq!((m.op(), m.value()), (op, value), "{text}");
+        }
+        let m = Matcher::new("team", MatchOp::Equal, "a\"b\\c\u{7}").unwrap();
+        assert_eq!(m.to_string(), r#"team="a\"b\\c\u{7}""#);
+    }
+
+    fn any_matcher() -> impl Strategy<Value = Matcher> {
+        let name = "[A-Za-z_][A-Za-z0-9_]{0,8}";
+        let op = prop_oneof![Just(MatchOp::Equal), Just(MatchOp::NotEqual)];
+        let value = prop::collection::vec(any::<char>(), 0..24).prop_map(String::from_iter);
+        (name, op, value).prop_map(|(name, op, value)| Matcher::new(name, op, value).unwrap())
+    }
+
+    proptest! {
+        #[test]
+        fn display_and_parse_round_trip(matcher in any_matcher()) {
+            prop_assert_eq!(matcher.to_string().parse::<Matcher>(), Ok(matcher));
         }
     }
 

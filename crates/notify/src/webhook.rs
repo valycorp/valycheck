@@ -10,7 +10,7 @@ use serde::Deserialize;
 use valycheck_core::Interval;
 
 use crate::http::{self, BACKOFF, DEFAULT_TIMEOUT};
-use crate::{Context, Notification, Notifier, WebhookReceiver};
+use crate::{Context, Notification, Notifier, Secret, SendError, WebhookReceiver};
 
 /// Extra request headers, such as a token, checked when the config loads.
 ///
@@ -55,18 +55,36 @@ impl TryFrom<BTreeMap<String, String>> for Headers {
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BasicAuth {
+    username: String,
+    password: Secret,
+}
+
+impl BasicAuth {
+    /// A login as `username` with `password`.
+    #[must_use]
+    pub fn new(username: impl Into<String>, password: Secret) -> Self {
+        Self { username: username.into(), password }
+    }
+
     /// The user name.
-    pub username: String,
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
     /// The password.
-    pub password: String,
+    #[must_use]
+    pub const fn password(&self) -> &Secret {
+        &self.password
+    }
 }
 
 impl fmt::Debug for BasicAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BasicAuth")
-            .field("username", &self.username)
-            .field("password", &"<redacted>")
-            .finish()
+        // Destructured, so a field added later is a compile error here
+        // until someone decides whether it may be printed.
+        let Self { username, password } = self;
+        f.debug_struct("BasicAuth").field("username", username).field("password", password).finish()
     }
 }
 
@@ -98,7 +116,7 @@ impl WebhookNotifier {
 impl Notifier for WebhookNotifier {
     /// Posts the rendered body as `application/json`, with the receiver's
     /// headers and basic auth.
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let hook = &self.receiver;
         let body = hook.render(&Context::new(notification, &self.external_url))?;
         let request = |client: &reqwest::Client| {
@@ -109,7 +127,7 @@ impl Notifier for WebhookNotifier {
                 .timeout(hook.timeout())
                 .body(body.clone());
             match &hook.basic_auth {
-                Some(auth) => request.basic_auth(&auth.username, Some(&auth.password)),
+                Some(auth) => request.basic_auth(auth.username(), Some(auth.password().expose())),
                 None => request,
             }
         };
@@ -227,6 +245,9 @@ mod tests {
         assert_eq!(request.header("x-token"), "s3cret");
         assert_eq!(request.header("content-type"), "application/vnd.custom+json");
         assert_eq!(request.header("authorization"), "Basic dXNlcjpwYXNz");
+        // Neither the password nor the header value is printed.
+        let debug = format!("{hook:?}");
+        assert!(!debug.contains("\"pass\"") && !debug.contains("s3cret"), "{debug}");
     }
 
     #[tokio::test]
@@ -234,7 +255,13 @@ mod tests {
         let server = fixture::serve(&[500, 500, 500]).await;
         let hook = notifier(receiver(&server.url("/"), ", retries = 2"));
         let err = hook.notify(&notification(false)).await.unwrap_err();
-        assert_eq!(err, "HTTP 500 Internal Server Error: answered 500 (after 3 attempts)");
+        assert_eq!(
+            err,
+            SendError::Rejected {
+                message: "HTTP 500 Internal Server Error: answered 500 (after 3 attempts)".into(),
+                transient: true,
+            }
+        );
         assert_eq!(server.requests().len(), 3);
     }
 
@@ -243,7 +270,7 @@ mod tests {
         let server = fixture::serve(&[]).await;
         let hook = notifier(receiver(&server.url("/hang"), ", timeout = \"200ms\", retries = 0"));
         let err = hook.notify(&notification(false)).await.unwrap_err();
-        assert_eq!(err, "request timed out");
+        assert_eq!(err, SendError::Timeout("request timed out".into()));
     }
 
     #[tokio::test]
@@ -302,8 +329,8 @@ mod tests {
         let hook = receiver("http://h", ", timeout = \"3s\", retries = 5, headers = { a = \"b\" }");
         assert_eq!((hook.timeout(), hook.retries.get()), (Duration::from_secs(3), 5));
         assert_eq!(format!("{:?}", hook.headers), r#"{"a"}"#);
-        let auth = BasicAuth { username: "u".into(), password: "p".into() };
-        assert!(!format!("{auth:?}").contains("\"p\""));
+        let auth = BasicAuth::new("u", Secret::new("p"));
+        assert_eq!(format!("{auth:?}"), r#"BasicAuth { username: "u", password: <redacted> }"#);
         for (extra, needle) in [
             (", retries = 6", "maximum 5"),
             (", timeout = \"0s\"", "greater than zero"),

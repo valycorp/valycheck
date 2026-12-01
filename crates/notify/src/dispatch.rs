@@ -39,7 +39,9 @@ use valycheck_core::{Monitor, MonitorId, Transition};
 use valycheck_store::{SendRecord, Store, StoredAlert};
 
 use crate::group::{Batch, Groups, later};
-use crate::{Alert, AlertState, Fingerprint, GroupKey, Notification, RouteTree, SendLog, Windows};
+use crate::{
+    Alert, AlertState, Fingerprint, GroupKey, Notification, RouteTree, SendError, SendLog, Windows,
+};
 use crate::{needs_update, on_transition};
 
 /// How many inputs may wait for the dispatcher.
@@ -55,12 +57,12 @@ pub trait Notifier: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Why it was not sent; the notification log keeps the message and the
-    /// group is tried again after its `group_interval`.
+    /// Why it was not sent; the notification log keeps its `Display`
+    /// text and the group is tried again after its `group_interval`.
     fn notify(
         &self,
         notification: &Notification,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+    ) -> impl Future<Output = Result<(), SendError>> + Send;
 }
 
 /// What the dispatcher stores: alerts and the notification log.
@@ -562,7 +564,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             at: now,
             firing: batch.firing,
             resolved: batch.resolved,
-            error: result.err(),
+            error: result.err().map(|e| e.to_string()),
         };
         if let Err(e) = self.store.record_send(&send).await {
             tracing::error!(

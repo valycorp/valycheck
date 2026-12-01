@@ -97,7 +97,7 @@ impl WindowForm {
             starts_at: start,
             ends_at: end,
         };
-        let window = Window::once(&self.name, matchers, start, end)?;
+        let window = Window::once(&self.name, matchers, start, end).map_err(|e| e.to_string())?;
         Ok((window, stored))
     }
 }

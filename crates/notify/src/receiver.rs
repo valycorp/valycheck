@@ -1,5 +1,8 @@
 //! Receiver configuration: where a route sends its alerts.
 
+use std::fmt;
+
+use lettre::Address;
 use serde::Deserialize;
 use valycheck_core::Interval;
 
@@ -9,10 +12,22 @@ use crate::{BasicAuth, Headers, Retries, Template};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "ReceiverDef")]
 pub struct NamedReceiver {
-    /// The name routes refer to.
-    pub name: String,
+    pub(crate) name: String,
+    pub(crate) receiver: Receiver,
+}
+
+impl NamedReceiver {
+    /// The name routes refer to; never blank.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Where alerts go.
-    pub receiver: Receiver,
+    #[must_use]
+    pub const fn receiver(&self) -> &Receiver {
+        &self.receiver
+    }
 }
 
 /// Where alerts go: one provider, configured.
@@ -28,24 +43,80 @@ pub enum Receiver {
 
 /// Mail to fixed recipients, through the SMTP server of the `[smtp]` table
 /// (see [`Smtp`](crate::Smtp)).
+///
+/// Built only from its table (`to`, and optionally `subject`, `body` and
+/// `html`), which is checked then: at least one recipient, each a bare
+/// address such as `ops@example.com`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "EmailDef")]
 pub struct EmailReceiver {
-    /// The recipients; at least one, each an address with an `@`.
-    pub to: Vec<String>,
+    to: Vec<Address>,
+    subject: Option<Template>,
+    body: Option<Template>,
+    html: Option<Template>,
+}
+
+impl EmailReceiver {
+    /// The recipients; at least one.
+    #[must_use]
+    pub fn to(&self) -> &[Address] {
+        &self.to
+    }
+
     /// The subject template; [`DEFAULT_EMAIL_SUBJECT`] when unset.
     ///
     /// [`DEFAULT_EMAIL_SUBJECT`]: crate::DEFAULT_EMAIL_SUBJECT
-    pub subject: Option<Template>,
+    #[must_use]
+    pub const fn subject(&self) -> Option<&Template> {
+        self.subject.as_ref()
+    }
+
     /// The body template; [`DEFAULT_EMAIL_BODY`] when unset.
     ///
     /// [`DEFAULT_EMAIL_BODY`]: crate::DEFAULT_EMAIL_BODY
-    pub body: Option<Template>,
+    #[must_use]
+    pub const fn body(&self) -> Option<&Template> {
+        self.body.as_ref()
+    }
+
     /// The HTML body template, rendered with HTML escaping;
     /// [`DEFAULT_EMAIL_HTML`] when unset.
     ///
     /// [`DEFAULT_EMAIL_HTML`]: crate::DEFAULT_EMAIL_HTML
-    pub html: Option<Template>,
+    #[must_use]
+    pub const fn html(&self) -> Option<&Template> {
+        self.html.as_ref()
+    }
+}
+
+/// An `email` table as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailDef {
+    to: Vec<String>,
+    subject: Option<Template>,
+    body: Option<Template>,
+    html: Option<Template>,
+}
+
+impl TryFrom<EmailDef> for EmailReceiver {
+    type Error = String;
+
+    fn try_from(def: EmailDef) -> Result<Self, Self::Error> {
+        if def.to.is_empty() {
+            return Err("email needs at least one address in `to`".to_owned());
+        }
+        let to = def
+            .to
+            .iter()
+            .map(|address| {
+                address
+                    .parse::<Address>()
+                    .map_err(|_| format!("`{address}` is not an email address"))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { to, subject: def.subject, body: def.body, html: def.html })
+    }
 }
 
 /// An Alertmanager-compatible webhook.
@@ -88,7 +159,9 @@ pub struct AlertmanagerReceiver {
 /// An `http://` or `https://` URL with a host.
 ///
 /// Only the shape is checked; the HTTP client parses it fully when it sends.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// A receiver URL often carries a token, in its path, its query or as
+/// `user:pass@`, so `Debug` prints only the scheme and the host.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct HttpUrl(String);
 
@@ -100,13 +173,29 @@ impl HttpUrl {
     }
 }
 
+/// The scheme of `url` and its host (with the port, without any
+/// `user:pass@`), if it has the shape `scheme://...`.
+fn scheme_and_host(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    Some((scheme, host))
+}
+
+impl fmt::Debug for HttpUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (scheme, host) = scheme_and_host(&self.0).unwrap_or_default();
+        f.debug_tuple("HttpUrl").field(&format_args!("{scheme}://{host}")).finish()
+    }
+}
+
 impl TryFrom<String> for HttpUrl {
     type Error = String;
 
     fn try_from(url: String) -> Result<Self, Self::Error> {
-        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-        let host = rest.and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or_default();
-        if host.is_empty() || url.chars().any(char::is_whitespace) {
+        let valid = scheme_and_host(&url)
+            .is_some_and(|(scheme, host)| matches!(scheme, "http" | "https") && !host.is_empty());
+        if !valid || url.chars().any(char::is_whitespace) {
             return Err(format!("invalid URL `{url}`: expected http:// or https:// and a host"));
         }
         Ok(Self(url))
@@ -143,21 +232,8 @@ impl TryFrom<ReceiverDef> for NamedReceiver {
                 "receiver `{name}` must set exactly one of `email`, `webhook` or `alertmanager`"
             ));
         };
-        if let Receiver::Email(email) = &receiver {
-            if email.to.is_empty() {
-                return Err(format!("receiver `{name}`: email needs at least one address in `to`"));
-            }
-            if let Some(bad) = email.to.iter().find(|a| !is_address(a)) {
-                return Err(format!("receiver `{name}`: `{bad}` is not an email address"));
-            }
-        }
         Ok(Self { name, receiver })
     }
-}
-
-/// A bare address (`local@domain`) the SMTP library accepts.
-fn is_address(address: &str) -> bool {
-    address.parse::<lettre::Address>().is_ok()
 }
 
 #[cfg(test)]
@@ -191,7 +267,7 @@ alertmanager = { url = "http://alertmanager:9093" }
 "#,
         )
         .unwrap();
-        let kinds: Vec<_> = receivers.iter().map(|r| (r.name.as_str(), &r.receiver)).collect();
+        let kinds: Vec<_> = receivers.iter().map(|r| (r.name(), r.receiver())).collect();
         let [
             ("mail", Receiver::Email(mail)),
             ("hook", Receiver::Webhook(hook)),
@@ -200,7 +276,8 @@ alertmanager = { url = "http://alertmanager:9093" }
         else {
             panic!("{kinds:?}");
         };
-        assert_eq!(mail.to.len(), 2);
+        let to: Vec<String> = mail.to().iter().map(ToString::to_string).collect();
+        assert_eq!(to, ["ops@example.com", "dev@example.com"]);
         assert_eq!(hook.url.as_str(), "https://hooks.example.com/alerts");
         assert_eq!(am.url.as_str(), "http://alertmanager:9093");
     }
@@ -219,10 +296,27 @@ alertmanager = { url = "http://alertmanager:9093" }
             ("name = \"x\"\nemail = { to = [\"a@b\"], cc = [] }", "unknown field `cc`"),
             ("name = \"x\"\nwebhook = { url = \"ftp://h\" }", "invalid URL `ftp://h`"),
             ("name = \"x\"\nwebhook = { url = \"https:///path\" }", "invalid URL"),
+            ("name = \"x\"\nwebhook = { url = \"https://user:pw@/path\" }", "invalid URL"),
             ("name = \"x\"\nslack = { url = \"https://h\" }", "unknown field `slack`"),
         ] {
             let err = parse(&format!("[[receiver]]\n{toml}")).unwrap_err();
             assert!(err.contains(needle), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn debug_shows_a_urls_scheme_and_host_only() {
+        let url = "https://bot:hunter2@hooks.example.com:8443/T0K3N/x?key=s3cret#frag";
+        let [hook] = parse(&format!("[[receiver]]\nname = \"h\"\nwebhook = {{ url = \"{url}\" }}"))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let Receiver::Webhook(webhook) = hook.receiver() else { panic!("{hook:?}") };
+        assert_eq!(webhook.url.as_str(), url);
+        assert_eq!(format!("{:?}", webhook.url), "HttpUrl(https://hooks.example.com:8443)");
+        let debug = format!("{hook:?}");
+        for secret in ["bot", "hunter2", "T0K3N", "s3cret", "frag"] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
         }
     }
 }

@@ -148,7 +148,7 @@ async fn a_server_that_never_answers_fails_the_send_at_the_deadline() {
     let notification = notification("mail");
     let send = notifier.notify(&notification);
     let err = tokio::time::timeout(Duration::from_secs(10), send).await.unwrap().unwrap_err();
-    assert_eq!(err, format!("SMTP 127.0.0.1:{port}: timed out after 200ms"));
+    assert_eq!(err, SendError::Timeout(format!("SMTP 127.0.0.1:{port}: timed out after 200ms")));
     drop(listener);
 }
 
@@ -176,9 +176,10 @@ fn smtp_tables_parse_with_defaults() {
     }
 
     let inline = smtp("h", "a@b", "username = \"u\"\npassword = \"hunter2\"").unwrap();
+    assert!(!format!("{inline:?}").contains("hunter2"), "{inline:?}");
     let auth = inline.auth.unwrap();
-    assert_eq!(auth.password, Password::Inline("hunter2".to_owned()));
-    assert!(!format!("{auth:?}").contains("hunter2"), "{auth:?}");
+    assert_eq!(auth.password, Password::Inline(Secret::new("hunter2")));
+    assert_eq!(format!("{:?}", auth.password), "Inline(<redacted>)");
     let env = smtp("h", "Valycheck <a@b>", "username = \"u\"\npassword_env = \"PW\"").unwrap();
     assert_eq!(env.auth.unwrap().password, Password::Env("PW".to_owned()));
     assert_eq!(env.from.name.as_deref(), Some("Valycheck"));
@@ -206,7 +207,7 @@ fn bad_smtp_tables_are_rejected_with_a_useful_error() {
 fn the_password_comes_from_the_environment_when_the_mailer_is_built() {
     let with_env = smtp("mail.example.com", "a@b", "username = \"u\"\npassword_env = \"PW\"");
     let with_env = with_env.unwrap();
-    let err = Mailer::with_env(&with_env, |_| None).unwrap_err();
+    let err = Mailer::with_env(&with_env, |_| None).unwrap_err().to_string();
     assert!(err.contains("environment variable `PW` (password_env) is not set"), "{err}");
     Mailer::with_env(&with_env, |name| (name == "PW").then(|| "s3cret".to_owned())).unwrap();
     // TLS modes build their verifier up front.
@@ -264,7 +265,8 @@ async fn a_rejected_recipient_fails_the_send() {
     let (smtp, alerting) = config(port, "", "");
     let notifier = EmailNotifier::new(Mailer::new(&smtp).unwrap(), &alerting, "");
     let err = notifier.notify(&notification("mail")).await.unwrap_err();
-    assert!(err.contains("permanent error (550)") && err.contains("no such user"), "{err}");
+    let SendError::Rejected { message, transient: false } = &err else { panic!("{err:?}") };
+    assert!(message.contains("permanent error (550)") && message.contains("no such user"), "{err}");
     assert_eq!(transcript(server).await.data, "");
 }
 
@@ -274,9 +276,11 @@ async fn a_refused_connection_fails_the_send() {
     let (smtp, alerting) = config(port, "", "");
     let notifier = EmailNotifier::new(Mailer::new(&smtp).unwrap(), &alerting, "");
     let err = notifier.notify(&notification("mail")).await.unwrap_err();
-    assert!(err.starts_with(&format!("SMTP 127.0.0.1:{port}: Connection error")), "{err}");
+    let SendError::Transport(message) = &err else { panic!("{err:?}") };
+    assert!(message.starts_with(&format!("SMTP 127.0.0.1:{port}: Connection error")), "{err}");
+    assert!(err.is_transient());
     let err = notifier.notify(&notification("hook")).await.unwrap_err();
-    assert_eq!(err, "`hook` is not an email receiver");
+    assert_eq!(err, SendError::UnknownReceiver("hook".to_owned()));
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@
 //! compiled and rendered against a sample notification when the config
 //! loads, so a broken one fails there and not at the first alert.
 
+use std::error::Error;
 use std::fmt;
 
 use jiff::Timestamp;
@@ -65,6 +66,19 @@ pub const DEFAULT_EMAIL_HTML: &str = "\
 /// What Alertmanager writes as the end of an alert still firing.
 const NO_END: &str = "0001-01-01T00:00:00Z";
 
+/// A template that failed to compile or render: minijinja's message, with
+/// its location in the template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateError(String);
+
+impl fmt::Display for TemplateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid template: {}", self.0)
+    }
+}
+
+impl Error for TemplateError {}
+
 /// A user template, checked when the config loads.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -82,7 +96,7 @@ impl Template {
     /// # Errors
     ///
     /// The template's error, such as a filter given the wrong value.
-    pub fn render(&self, context: &Context) -> Result<String, String> {
+    pub fn render(&self, context: &Context) -> Result<String, TemplateError> {
         render(&self.0, context)
     }
 }
@@ -94,7 +108,7 @@ impl fmt::Debug for Template {
 }
 
 impl TryFrom<String> for Template {
-    type Error = String;
+    type Error = TemplateError;
 
     fn try_from(source: String) -> Result<Self, Self::Error> {
         render(&source, &Context::sample())?;
@@ -102,20 +116,24 @@ impl TryFrom<String> for Template {
     }
 }
 
-fn render(source: &str, context: &Context) -> Result<String, String> {
+fn render(source: &str, context: &Context) -> Result<String, TemplateError> {
     render_in(&Environment::new(), source, context)
 }
 
 /// Renders `source` with every value HTML-escaped.
-fn render_html(source: &str, context: &Context) -> Result<String, String> {
+fn render_html(source: &str, context: &Context) -> Result<String, TemplateError> {
     let mut env = Environment::new();
     env.set_auto_escape_callback(|_| AutoEscape::Html);
     render_in(&env, source, context)
 }
 
-fn render_in(env: &Environment<'_>, source: &str, context: &Context) -> Result<String, String> {
+fn render_in(
+    env: &Environment<'_>,
+    source: &str,
+    context: &Context,
+) -> Result<String, TemplateError> {
     env.render_str(source, minijinja::value::Serde(context))
-        .map_err(|e| format!("invalid template: {e:#}"))
+        .map_err(|e| TemplateError(format!("{e:#}")))
 }
 
 /// The source of `own`, or `default` without one.
@@ -141,11 +159,11 @@ impl EmailReceiver {
     /// # Errors
     ///
     /// When a template fails to render.
-    pub fn render(&self, context: &Context) -> Result<EmailMessage, String> {
+    pub fn render(&self, context: &Context) -> Result<EmailMessage, TemplateError> {
         Ok(EmailMessage {
-            subject: render(pick(self.subject.as_ref(), DEFAULT_EMAIL_SUBJECT), context)?,
-            body: render(pick(self.body.as_ref(), DEFAULT_EMAIL_BODY), context)?,
-            html: render_html(pick(self.html.as_ref(), DEFAULT_EMAIL_HTML), context)?,
+            subject: render(pick(self.subject(), DEFAULT_EMAIL_SUBJECT), context)?,
+            body: render(pick(self.body(), DEFAULT_EMAIL_BODY), context)?,
+            html: render_html(pick(self.html(), DEFAULT_EMAIL_HTML), context)?,
         })
     }
 }
@@ -157,10 +175,10 @@ impl WebhookReceiver {
     /// # Errors
     ///
     /// When the template fails to render.
-    pub fn render(&self, context: &Context) -> Result<String, String> {
+    pub fn render(&self, context: &Context) -> Result<String, TemplateError> {
         match &self.body {
             Some(template) => template.render(context),
-            None => serde_json::to_string(context).map_err(|e| e.to_string()),
+            None => serde_json::to_string(context).map_err(|e| TemplateError(e.to_string())),
         }
     }
 }

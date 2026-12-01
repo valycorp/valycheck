@@ -30,8 +30,8 @@ use tokio_util::sync::CancellationToken;
 use valycheck_core::{Event, Health, MonitorId, Transition};
 use valycheck_notify::{
     Alert, AlertStore, Alerting, AlertmanagerNotifier, Clock, DispatchHandle, Dispatcher,
-    EmailNotifier, Fingerprint, Mailer, Notification, Notifier, Receiver, SendLog, Smtp, Stopped,
-    WebhookNotifier, Windows,
+    EmailNotifier, Fingerprint, Mailer, Notification, Notifier, Receiver, SendError, SendLog, Smtp,
+    Stopped, WebhookNotifier, Windows,
 };
 use valycheck_store::Store;
 use valycheck_web::{AlertChanged, AppState, Metrics, TestFuture, TestSender};
@@ -52,7 +52,7 @@ enum Sender {
 }
 
 impl Sender {
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         match self {
             Self::Email(email) => email.notify(notification).await,
             Self::Webhook(hook) => hook.notify(notification).await,
@@ -127,12 +127,12 @@ impl Receivers {
 }
 
 impl Notifier for Receivers {
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let senders = self.current();
         let name = &notification.receiver;
         let result = match senders.get(name) {
             Some(sender) => sender.notify(notification).await,
-            None => Err(format!("no receiver is called `{name}`")),
+            None => Err(SendError::UnknownReceiver(name.clone())),
         };
         self.metrics.record_notification(name, result.is_ok());
         result
@@ -238,7 +238,7 @@ impl Alerts {
         wiring: Wiring,
     ) -> Result<(Self, impl Future<Output = ()> + Send + 'static), String> {
         let Wiring { store, metrics, clock, maintenance, shutdown } = wiring;
-        let mailer = file.smtp.as_ref().map(Mailer::new).transpose()?;
+        let mailer = file.smtp.as_ref().map(Mailer::new).transpose().map_err(|e| e.to_string())?;
         let senders = senders(&file.alerting, mailer.as_ref(), base_url)?;
         let receivers = Receivers::new(senders, metrics, clock);
         let routes = file.alerting.routes().clone();
@@ -287,7 +287,7 @@ impl Alerts {
         let mailer = if file.smtp == self.applied.smtp {
             Ok(self.applied.mailer.clone())
         } else {
-            file.smtp.as_ref().map(Mailer::new).transpose()
+            file.smtp.as_ref().map(Mailer::new).transpose().map_err(|e| e.to_string())
         };
         let built = mailer.and_then(|mailer| {
             let senders = senders(&file.alerting, mailer.as_ref(), &self.base_url)?;
@@ -485,7 +485,7 @@ mod tests {
 
     #[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
     impl Notifier for Quiet {
-        async fn notify(&self, _: &Notification) -> Result<(), String> {
+        async fn notify(&self, _: &Notification) -> Result<(), SendError> {
             Ok(())
         }
     }
@@ -565,7 +565,7 @@ mod tests {
 
         let unknown = Notification::test("c", Timestamp::now());
         let err = shared.notify(&unknown).await.unwrap_err();
-        assert!(err.contains("no receiver is called `c`"), "{err}");
+        assert_eq!(err.to_string(), "no receiver is called `c`");
         let text = metrics.encode().unwrap();
         let line = "valycheck_notifications_total{receiver=\"c\",result=\"failure\"} 1";
         assert!(text.lines().any(|l| l == line), "{text}");

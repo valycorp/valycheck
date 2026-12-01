@@ -13,17 +13,21 @@
 //! table ([`DEFAULT_SMTP_TIMEOUT`] when unset).
 
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
 use lettre::message::{Mailbox, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde::Deserialize;
 use valycheck_core::Interval;
 
-use crate::{Alerting, Context, EmailMessage, EmailReceiver, Notification, Notifier, Receiver};
+use crate::{
+    Alerting, Context, EmailMessage, EmailReceiver, Notification, Notifier, Receiver, Secret,
+    SendError,
+};
 
 /// How long one SMTP send may take, from connecting to the server's answer
 /// to the message, when `[smtp]` sets no `timeout`.
@@ -82,22 +86,13 @@ pub struct SmtpAuth {
 }
 
 /// Where an SMTP password comes from.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Password {
     /// Written in the config (`password`).
-    Inline(String),
+    Inline(Secret),
     /// Read from the environment variable of this name (`password_env`)
     /// when the [`Mailer`] is built.
     Env(String),
-}
-
-impl fmt::Debug for Password {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Inline(_) => f.write_str("Inline(<redacted>)"),
-            Self::Env(name) => f.debug_tuple("Env").field(name).finish(),
-        }
-    }
 }
 
 /// The `[smtp]` table as written.
@@ -130,7 +125,7 @@ impl TryFrom<SmtpDef> for Smtp {
             (Some(_), Some(_)) => {
                 return Err("smtp: set one of `password` and `password_env`, not both".to_owned());
             }
-            (Some(password), None) => Some(Password::Inline(password)),
+            (Some(password), None) => Some(Password::Inline(Secret::new(password))),
             (None, Some(name)) if name.trim().is_empty() => {
                 return Err("smtp: `password_env` must not be blank".to_owned());
             }
@@ -148,6 +143,36 @@ impl TryFrom<SmtpDef> for Smtp {
         let port = def.port.unwrap_or_else(|| def.tls.default_port());
         let timeout = def.timeout.map_or(DEFAULT_SMTP_TIMEOUT, Interval::as_duration);
         Ok(Self { host: def.host, port, tls: def.tls, from, auth, timeout })
+    }
+}
+
+/// Why a [`Mailer`] could not be built.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum MailerError {
+    /// The environment variable `password_env` names is not set.
+    PasswordEnvUnset(String),
+    /// The TLS configuration for the server could not be built.
+    Tls(lettre::transport::smtp::Error),
+}
+
+impl fmt::Display for MailerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PasswordEnvUnset(name) => {
+                write!(f, "smtp: environment variable `{name}` (password_env) is not set")
+            }
+            Self::Tls(e) => write!(f, "smtp: TLS setup: {e}"),
+        }
+    }
+}
+
+impl Error for MailerError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::PasswordEnvUnset(_) => None,
+            Self::Tls(e) => Some(e),
+        }
     }
 }
 
@@ -177,16 +202,16 @@ impl Mailer {
     ///
     /// # Errors
     ///
-    /// When the password's environment variable is not set, or the TLS
-    /// configuration cannot be built.
-    pub fn new(smtp: &Smtp) -> Result<Self, String> {
+    /// [`MailerError::PasswordEnvUnset`] when the password's environment
+    /// variable is not set, [`MailerError::Tls`] when the TLS configuration
+    /// cannot be built.
+    pub fn new(smtp: &Smtp) -> Result<Self, MailerError> {
         Self::with_env(smtp, |name| std::env::var(name).ok())
     }
 
     /// [`Mailer::new`] with `env` in place of the process environment.
-    fn with_env(smtp: &Smtp, env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let tls =
-            || TlsParameters::new(smtp.host.clone()).map_err(|e| format!("smtp: TLS setup: {e}"));
+    fn with_env(smtp: &Smtp, env: impl Fn(&str) -> Option<String>) -> Result<Self, MailerError> {
+        let tls = || TlsParameters::new(smtp.host.clone()).map_err(MailerError::Tls);
         let tls = match smtp.tls {
             SmtpTls::Starttls => Tls::Required(tls()?),
             SmtpTls::Tls => Tls::Wrapper(tls()?),
@@ -197,10 +222,10 @@ impl Mailer {
             .tls(tls);
         if let Some(auth) = &smtp.auth {
             let password = match &auth.password {
-                Password::Inline(password) => password.clone(),
-                Password::Env(name) => env(name).ok_or_else(|| {
-                    format!("smtp: environment variable `{name}` (password_env) is not set")
-                })?,
+                Password::Inline(password) => password.expose().to_owned(),
+                Password::Env(name) => {
+                    env(name).ok_or_else(|| MailerError::PasswordEnvUnset(name.clone()))?
+                }
             };
             transport = transport.credentials(Credentials::new(auth.username.clone(), password));
         }
@@ -216,25 +241,43 @@ impl Mailer {
     ///
     /// # Errors
     ///
-    /// An invalid recipient, or the SMTP error: a connection that fails, a
-    /// login or recipient the server rejects, or a send that takes longer
-    /// than the `[smtp]` `timeout`.
-    pub async fn send(&self, to: &[String], message: &EmailMessage) -> Result<(), String> {
+    /// [`SendError::Setup`] when the message cannot be built, otherwise the
+    /// SMTP failure: [`SendError::Rejected`] for a login or recipient the
+    /// server refuses, [`SendError::Timeout`] for a send that takes longer
+    /// than the `[smtp]` `timeout`, [`SendError::Transport`] for a
+    /// connection that fails.
+    pub async fn send(&self, to: &[Address], message: &EmailMessage) -> Result<(), SendError> {
         let mut builder = Message::builder().from(self.from.clone()).subject(&message.subject);
         for address in to {
-            let mailbox = address
-                .parse::<Mailbox>()
-                .map_err(|e| format!("`{address}` is not an email address: {e}"))?;
-            builder = builder.to(mailbox);
+            builder = builder.to(Mailbox::new(None, address.clone()));
         }
         let parts = MultiPart::alternative_plain_html(message.body.clone(), message.html.clone());
-        let email = builder.multipart(parts).map_err(|e| format!("cannot build the email: {e}"))?;
+        let email = builder
+            .multipart(parts)
+            .map_err(|e| SendError::Setup(format!("cannot build the email: {e}")))?;
         let server = &self.server;
         match tokio::time::timeout(self.timeout, self.transport.send(email)).await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(e)) => Err(format!("SMTP {server}: {e}")),
-            Err(_) => Err(format!("SMTP {server}: timed out after {:?}", self.timeout)),
+            Ok(Err(e)) => Err(smtp_failure(server, &e)),
+            Err(_) => Err(SendError::Timeout(format!(
+                "SMTP {server}: timed out after {:?}",
+                self.timeout
+            ))),
         }
+    }
+}
+
+/// `e`, from the SMTP server at `server`, as a [`SendError`]: a reply
+/// refusing the message is a rejection (transient for a 4xx reply), anything
+/// else a failure to get one.
+fn smtp_failure(server: &str, e: &lettre::transport::smtp::Error) -> SendError {
+    let message = format!("SMTP {server}: {e}");
+    if e.is_permanent() || e.is_transient() {
+        SendError::Rejected { message, transient: e.is_transient() }
+    } else if e.is_timeout() {
+        SendError::Timeout(message)
+    } else {
+        SendError::Transport(message)
     }
 }
 
@@ -264,12 +307,12 @@ impl EmailNotifier {
 }
 
 impl Notifier for EmailNotifier {
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let name = &notification.receiver;
         let receiver =
-            self.receivers.get(name).ok_or_else(|| format!("`{name}` is not an email receiver"))?;
+            self.receivers.get(name).ok_or_else(|| SendError::UnknownReceiver(name.clone()))?;
         let message = receiver.render(&Context::new(notification, &self.external_url))?;
-        self.mailer.send(&receiver.to, &message).await
+        self.mailer.send(receiver.to(), &message).await
     }
 }
 

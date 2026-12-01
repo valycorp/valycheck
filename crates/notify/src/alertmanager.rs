@@ -17,7 +17,7 @@ use valycheck_core::{Interval, Labels};
 
 use crate::group::later;
 use crate::http::{self, BACKOFF, DEFAULT_TIMEOUT};
-use crate::{Alert, AlertmanagerReceiver, Annotations, Notification, Notifier};
+use crate::{Alert, AlertmanagerReceiver, Annotations, Notification, Notifier, SendError};
 
 /// How long a firing alert lasts past a send when the receiver sets no
 /// `ends_after`: the default `repeat` (4h) plus a margin of more than
@@ -94,7 +94,7 @@ impl AlertmanagerNotifier {
 impl Notifier for AlertmanagerNotifier {
     /// Posts the notification's alerts; its grouping is Alertmanager's to
     /// redo.
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let am = &self.receiver;
         let body = body(&notification.alerts, &self.external_url, (self.now)(), am.ends_after());
         let endpoint = am.endpoint();
@@ -211,11 +211,15 @@ mod tests {
         let server = fixture::serve(&[400]).await;
         let am = notifier(receiver(&server.url(""), "").unwrap(), "");
         let err = am.notify(&notification()).await.unwrap_err();
-        assert_eq!(err, "HTTP 400 Bad Request: answered 400");
+        assert_eq!(err.to_string(), "HTTP 400 Bad Request: answered 400");
+        assert!(!err.is_transient());
         let server = fixture::serve(&[500, 500]).await;
         let am = notifier(receiver(&server.url(""), ", retries = 1").unwrap(), "");
         let err = am.notify(&notification()).await.unwrap_err();
-        assert_eq!(err, "HTTP 500 Internal Server Error: answered 500 (after 2 attempts)");
+        assert_eq!(
+            err.to_string(),
+            "HTTP 500 Internal Server Error: answered 500 (after 2 attempts)"
+        );
     }
 
     #[test]

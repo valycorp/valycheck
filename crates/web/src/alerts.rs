@@ -80,7 +80,10 @@ pub(crate) struct ReceiverInfo {
 impl ReceiverInfo {
     pub(crate) fn new(name: &str, receiver: &Receiver) -> Self {
         let (kind, target) = match receiver {
-            Receiver::Email(email) => ("email", email.to.join(", ")),
+            Receiver::Email(email) => {
+                let to: Vec<String> = email.to().iter().map(ToString::to_string).collect();
+                ("email", to.join(", "))
+            }
             Receiver::Webhook(hook) => ("webhook", origin(hook.url.as_str())),
             Receiver::Alertmanager(am) => ("alertmanager", origin(am.url.as_str())),
         };

@@ -369,7 +369,7 @@ impl FileConfig {
     /// Parses and validates the text of a `valycheck.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
-        let alerting = Alerting::new(def.receiver, def.route)?;
+        let alerting = Alerting::new(def.receiver, def.route).map_err(|e| e.to_string())?;
         let config = Self {
             monitors: def.monitor,
             alerting,

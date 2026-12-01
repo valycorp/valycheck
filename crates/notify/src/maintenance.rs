@@ -21,6 +21,7 @@
 //! [`alert_labels`]: crate::alert_labels
 //! [`Health::Maintenance`]: valycheck_core::Health::Maintenance
 
+use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
@@ -50,6 +51,40 @@ const WEEKDAYS: [(&str, &str, Weekday); 7] = [
     ("sun", "sunday", Weekday::Sunday),
 ];
 
+/// Why a maintenance window or its schedule was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WindowError {
+    /// The name is blank.
+    BlankName,
+    /// `end` is not after `start`.
+    EndsBeforeStart {
+        /// When it would start.
+        start: Timestamp,
+        /// When it would end.
+        end: Timestamp,
+    },
+    /// A recurring window lasts longer than a week.
+    TooLong(Interval),
+    /// A stored matcher no longer parses; the parser's message.
+    Matcher(String),
+}
+
+impl fmt::Display for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlankName => f.write_str("a maintenance window needs a name"),
+            Self::EndsBeforeStart { start, end } => {
+                write!(f, "the window ends ({end}) before it starts ({start})")
+            }
+            Self::TooLong(length) => write!(f, "duration {length} is longer than a week"),
+            Self::Matcher(message) => f.write_str(message),
+        }
+    }
+}
+
+impl Error for WindowError {}
+
 /// One maintenance window.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "WindowDef")]
@@ -65,20 +100,21 @@ impl Window {
     ///
     /// # Errors
     ///
-    /// When the name is blank or `end` is not after `start`.
+    /// [`WindowError::BlankName`] when the name is blank, or
+    /// [`WindowError::EndsBeforeStart`] when `end` is not after `start`.
     pub fn once(
         name: &str,
         matchers: Vec<Matcher>,
         start: Timestamp,
         end: Timestamp,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, WindowError> {
         Self::new(name, matchers, Schedule::once(start, end)?)
     }
 
-    fn new(name: &str, matchers: Vec<Matcher>, schedule: Schedule) -> Result<Self, String> {
+    fn new(name: &str, matchers: Vec<Matcher>, schedule: Schedule) -> Result<Self, WindowError> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("a maintenance window needs a name".to_owned());
+            return Err(WindowError::BlankName);
         }
         Ok(Self { name: name.to_owned(), matchers, schedule })
     }
@@ -87,11 +123,15 @@ impl Window {
     ///
     /// # Errors
     ///
-    /// When a stored matcher no longer parses, or the stored window breaks
-    /// a rule of [`Window::once`].
-    pub fn from_stored(stored: &StoredWindow) -> Result<Self, String> {
-        let matchers =
-            stored.matchers.iter().map(|m| m.parse()).collect::<Result<Vec<Matcher>, _>>()?;
+    /// [`WindowError::Matcher`] when a stored matcher no longer parses, or
+    /// the error of [`Window::once`].
+    pub fn from_stored(stored: &StoredWindow) -> Result<Self, WindowError> {
+        let matchers = stored
+            .matchers
+            .iter()
+            .map(|m| m.parse())
+            .collect::<Result<Vec<Matcher>, _>>()
+            .map_err(WindowError::Matcher)?;
         Self::once(&stored.name, matchers, stored.starts_at, stored.ends_at)
     }
 
@@ -139,10 +179,10 @@ impl Schedule {
     ///
     /// # Errors
     ///
-    /// When `end` is not after `start`.
-    pub fn once(start: Timestamp, end: Timestamp) -> Result<Self, String> {
+    /// [`WindowError::EndsBeforeStart`] when `end` is not after `start`.
+    pub fn once(start: Timestamp, end: Timestamp) -> Result<Self, WindowError> {
         if end <= start {
-            return Err(format!("the window ends ({end}) before it starts ({start})"));
+            return Err(WindowError::EndsBeforeStart { start, end });
         }
         Ok(Self::Once { start, end })
     }
@@ -185,15 +225,15 @@ impl Recurrence {
     ///
     /// # Errors
     ///
-    /// When `length` is longer than a week.
+    /// [`WindowError::TooLong`] when `length` is longer than a week.
     pub fn new(
         at: Time,
         length: Interval,
         tz: TimeZone,
         weekdays: Vec<Weekday>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, WindowError> {
         if length.as_duration() > MAX_LENGTH {
-            return Err(format!("duration {length} is longer than a week"));
+            return Err(WindowError::TooLong(length));
         }
         Ok(Self { at, length, tz, weekdays })
     }
@@ -351,7 +391,7 @@ impl TryFrom<RecurringDef> for Recurrence {
             }
         }
         weekdays.sort_by_key(|day| day.to_monday_one_offset());
-        Self::new(at, def.duration, tz, weekdays)
+        Self::new(at, def.duration, tz, weekdays).map_err(|e| e.to_string())
     }
 }
 
@@ -364,20 +404,21 @@ impl TryFrom<WindowDef> for Window {
             (Some(once), None) => {
                 let start = instant("start", &once.start).map_err(fail)?;
                 let end = instant("end", &once.end).map_err(fail)?;
-                Schedule::once(start, end).map_err(fail)?
+                Schedule::once(start, end).map_err(|e| fail(e.to_string()))?
             }
             (None, Some(recurring)) => {
                 Schedule::Recurring(Recurrence::try_from(recurring).map_err(fail)?)
             }
             _ => return Err(fail("set exactly one of `once` and `recurring`".to_owned())),
         };
-        Self::new(&def.name, def.matchers, schedule)
+        Self::new(&def.name, def.matchers, schedule).map_err(|e| e.to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MatchOp;
 
     fn window(toml: &str) -> Result<Window, String> {
         toml::from_str(toml).map_err(|e| e.to_string())
@@ -584,6 +625,13 @@ recurring = { at = "22:00", duration = "4h", timezone = "UTC", weekdays = ["Sun"
         };
         let w = Window::from_stored(&stored).unwrap();
         assert_eq!(w.matchers(), [matcher]);
+        // A quote, a backslash and an operator in a quoted value survive.
+        let matcher = Matcher::new("team", MatchOp::Equal, r#"say "hi" \ a!=b"#).unwrap();
+        let quoted = StoredWindow { matchers: vec![matcher.to_string()], ..stored.clone() };
+        assert_eq!(Window::from_stored(&quoted).unwrap().matchers(), [matcher]);
+        // A value an older build stored with `{:?}` reads back as it was.
+        let legacy = StoredWindow { matchers: vec![r#"team="a\"b""#.into()], ..stored.clone() };
+        assert_eq!(Window::from_stored(&legacy).unwrap().matchers()[0].value(), r#"a"b"#);
         assert!(
             Window::from_stored(&StoredWindow { matchers: vec!["bad".into()], ..stored }).is_err()
         );

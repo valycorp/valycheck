@@ -180,14 +180,12 @@ fn plan_example_parses_and_validates() {
     let Some(Receiver::Email(mail)) = alerting.receiver("oncall-mail") else {
         panic!("{alerting:?}");
     };
-    assert_eq!(mail.to, ["ops@example.com"]);
+    let to: Vec<String> = mail.to().iter().map(ToString::to_string).collect();
+    assert_eq!(to, ["ops@example.com"]);
     let [route] = alerting.routes().routes() else { panic!("{alerting:?}") };
     assert_eq!(route.receiver(), "oncall-mail");
     assert_eq!(route.timing().repeat, Duration::from_hours(4));
-    assert_eq!(
-        route.matchers(),
-        [Matcher { name: "env".to_owned(), op: MatchOp::Equal, value: "prod".to_owned() }]
-    );
+    assert_eq!(route.matchers(), [Matcher::new("env", MatchOp::Equal, "prod").unwrap()]);
 
     // The monitor's alert reaches the route.
     let alert = Alert::firing(&config.monitors[0], jiff::Timestamp::UNIX_EPOCH);

@@ -78,9 +78,9 @@ struct Recorder {
 
 #[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
 impl Notifier for Arc<Recorder> {
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         if self.failing.load(Ordering::SeqCst) {
-            return Err("connection refused".to_owned());
+            return Err(SendError::Transport("connection refused".to_owned()));
         }
         self.sent.lock().unwrap().push((Instant::now(), notification.clone()));
         Ok(())
@@ -531,7 +531,7 @@ async fn a_muted_resolution_stays_out_of_a_shared_group() {
 struct Hanging(tokio::sync::Notify);
 
 impl Notifier for Arc<Hanging> {
-    async fn notify(&self, _: &Notification) -> Result<(), String> {
+    async fn notify(&self, _: &Notification) -> Result<(), SendError> {
         self.0.notify_one();
         std::future::pending().await
     }
