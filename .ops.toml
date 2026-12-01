@@ -91,8 +91,6 @@ commands = ["doc-ids"]
 "clippy.toml:too-many-lines-threshold" = "tightened to 50: a longer function usually mixes abstraction levels, so its low-level steps become named helpers"
 "deny.toml:advisories.yanked" = "tightened to deny: a yanked release was withdrawn by its author, usually for a soundness or security reason"
 "deny.toml:bans.wildcards" = "tightened to deny so a `*` requirement cannot let `cargo update` jump major versions"
-"mise.toml:tools.ops" = "ops is installed outside this repo, not pinned through its mise.toml"
-"mise.toml:tool_alias.ops" = "ops is not a mise tool here, so it needs no alias"
 "mise.toml:tools.rust.components" = "adds llvm-tools: without it rust-objcopy aborts stripping debug info, and mise's pin overrides rust-toolchain.toml's components"
 
 [output]

@@ -105,7 +105,8 @@ jobs:
           systemctl is-active valycheck
           sudo apt-get install -y --reinstall "$DEB"
           systemctl is-active valycheck
-          test -f /var/lib/valycheck/valycheck.db
+          # sudo: the state directory is 0750 valycheck:valycheck.
+          sudo test -f /var/lib/valycheck/valycheck.db
           sudo apt-get purge -y valycheck
           test ! -e /var/lib/valycheck
           test ! -e /usr/lib/systemd/system/valycheck.service
