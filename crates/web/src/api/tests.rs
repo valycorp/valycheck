@@ -35,6 +35,26 @@ async fn get(
     (status, challenge, serde_json::from_slice(&body).unwrap())
 }
 
+/// `method uri` through the whole router with `token`: the status, the
+/// `Allow` header and the body as text.
+async fn call(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let response =
+        router(state.clone()).oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    let status = response.status();
+    let allow = response.headers().get(header::ALLOW).map(|v| v.to_str().unwrap().to_owned());
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, allow, String::from_utf8(body.to_vec()).unwrap())
+}
+
 /// An HTTP monitor whose URL holds a password.
 fn secret_monitor() -> Monitor {
     let check: Check = serde_json::from_value(
@@ -75,6 +95,36 @@ async fn a_session_alone_does_not_open_the_api() {
     // Without a token the API answers 401 JSON, not the login redirect.
     let (state, _dir) = state().await;
     assert_eq!(get(&state, "/api/v1/monitors/x", None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_unknown_api_path_is_a_json_404_after_the_token_check() {
+    let (state, _dir) = state().await;
+    let (read, _) = issue(&state.store, "ci", &[Scope::Read]).await;
+    for uri in ["/api/does-not-exist", "/api/v1/nope", "/api/v1/monitors/x/y"] {
+        // Without a token, unknown and known paths look the same.
+        let (status, _, body) = get(&state, uri, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert!(body["error"].as_str().unwrap().contains("API token"), "{body}");
+
+        let (status, _, body) = get(&state, uri, Some(&read)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(body, json!({ "error": "no such API endpoint" }));
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_method_is_a_json_405_after_the_token_check() {
+    let (state, _dir) = state().await;
+    let (read, _) = issue(&state.store, "ci", &[Scope::Read]).await;
+    let (status, _, _) = call(&state, "POST", "/api/v1/monitors", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, allow, body) = call(&state, "DELETE", "/api/v1/monitors/x", Some(&read)).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(allow.unwrap().contains("GET"));
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body, json!({ "error": "the endpoint does not allow this method" }));
 }
 
 /// What the monitors test expects: `api` down since a beat at `at`, and
