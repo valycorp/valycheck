@@ -32,11 +32,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use jiff::Timestamp;
 use serde::Serialize;
-use valycheck_core::{Beat, Health, Labels, Monitor, MonitorId, Rollup, Source, Verdict};
+use valycheck_core::{Beat, Health, Labels, Monitor, MonitorId, Source, Verdict};
 use valycheck_store::{ChartRange, Scope, Store, StoredAlert};
 
-use crate::AppState;
 use crate::tokens::{self, Denied};
+use crate::{AppState, list};
 
 /// The API routes.
 pub(crate) fn routes() -> Router<AppState> {
@@ -95,7 +95,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::METHOD_NOT_ALLOWED, "the endpoint does not allow this method", None)
             }
             Self::Denied(Denied::Store(e)) => {
-                tracing::error!("api: {e}");
+                tracing::error!(error = %e, "api request failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong on our side", None)
             }
         };
@@ -124,7 +124,7 @@ impl<T: Serialize> IntoResponse for Json<T> {
             )
                 .into_response(),
             Err(e) => {
-                tracing::error!("api: cannot encode a response: {e}");
+                tracing::error!(error = %e, "cannot encode an api response");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
         }
@@ -187,7 +187,13 @@ struct AlertList {
     alerts: Vec<AlertBody>,
 }
 
-const fn health_name(health: Health) -> &'static str {
+/// One health of each kind, in the order `/metrics/monitors` lists the
+/// states.
+pub(crate) const HEALTHS: [Health; 5] =
+    [Health::Up, Health::Pending { attempt: 1 }, Health::Down, Health::Maintenance, Health::Paused];
+
+/// A health's public name, as the API and the monitor metrics spell it.
+pub(crate) const fn health_name(health: Health) -> &'static str {
     match health {
         Health::Up => "up",
         Health::Pending { .. } => "pending",
@@ -227,10 +233,7 @@ async fn monitor_body(
 ) -> valycheck_store::Result<MonitorBody> {
     let health = store.state(&monitor.id).await?;
     let latest = store.latest_beats(&monitor.id, 1).await?.into_iter().next();
-    let mut day = Rollup::default();
-    for bucket in store.rollups(&monitor.id, ChartRange::Day, now).await? {
-        day.merge(&bucket.rollup);
-    }
+    let day = list::merged(&store.rollups(&monitor.id, ChartRange::Day, now).await?);
     Ok(MonitorBody {
         kind: monitor.check.kind(),
         source: source_name(monitor.source),
@@ -247,10 +250,9 @@ async fn monitor_body(
 /// `GET /api/v1/monitors`.
 async fn monitors(_: ReadAccess, State(state): State<AppState>) -> Result<Response, ApiError> {
     let now = Timestamp::now();
-    let mut monitors = Vec::new();
-    for monitor in state.store.monitors().await? {
-        monitors.push(monitor_body(&state.store, monitor, now).await?);
-    }
+    let store = &state.store;
+    let monitors =
+        list::per_monitor(store.monitors().await?, |m| monitor_body(store, m, now)).await?;
     Ok(Json(MonitorList { monitors }).into_response())
 }
 

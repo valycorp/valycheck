@@ -117,7 +117,7 @@ impl PageQuery {
 type Answer = Result<Markup, (StatusCode, Markup)>;
 
 fn internal(e: &valycheck_store::Error) -> (StatusCode, Markup) {
-    tracing::error!("cannot show a monitor: {e}");
+    tracing::error!(error = %e, "cannot show a monitor");
     views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
 }
 
@@ -249,7 +249,7 @@ pub(crate) async fn live(store: &Store, id: &MonitorId, event: &Event) -> Vec<Ss
     match result.await {
         Ok(events) => events,
         Err(e) => {
-            tracing::warn!(monitor = %id, "cannot render a live detail update: {e}");
+            tracing::warn!(monitor = %id, error = %e, "cannot render a live detail update");
             Vec::new()
         }
     }
@@ -266,7 +266,7 @@ pub(crate) async fn live_snapshot(store: &Store, id: &MonitorId) -> Vec<SseEvent
     match result.await {
         Ok(events) => events,
         Err(e) => {
-            tracing::warn!(monitor = %id, "cannot render the detail snapshot: {e}");
+            tracing::warn!(monitor = %id, error = %e, "cannot render the detail snapshot");
             Vec::new()
         }
     }

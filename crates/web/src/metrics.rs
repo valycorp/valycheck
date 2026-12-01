@@ -51,8 +51,9 @@ use subtle::ConstantTimeEq;
 use valycheck_core::{Beat, Check, Health, Monitor, RESERVED_LABELS, Verdict, label_name};
 use valycheck_store::{Scope, Store};
 
-use crate::AppState;
+use crate::api::{HEALTHS, health_name};
 use crate::tokens::{self, Denied};
+use crate::{AppState, list};
 
 /// A family of histograms built by a plain function.
 type Histograms<L> = Family<L, Histogram, fn() -> Histogram>;
@@ -309,7 +310,10 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
     state.metrics.observe_store_query("metrics_monitors", started.elapsed());
     match statuses {
         Ok(statuses) => exposition(render_monitors(statuses)),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "cannot read the monitors\n").into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot read the monitors for a scrape");
+            (StatusCode::INTERNAL_SERVER_ERROR, "cannot read the monitors\n").into_response()
+        }
     }
 }
 
@@ -358,7 +362,7 @@ async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
 
 /// A `500` for a store failure while checking a token; the cause is logged.
 fn unavailable(e: &valycheck_store::Error) -> Response {
-    tracing::error!("metrics: cannot check the token: {e}");
+    tracing::error!(error = %e, "cannot check a metrics token");
     (StatusCode::INTERNAL_SERVER_ERROR, "cannot check the token\n").into_response()
 }
 
@@ -373,7 +377,8 @@ fn same_token(expected: &str, given: &str) -> bool {
 fn exposition(text: Result<String, fmt::Error>) -> Response {
     match text {
         Ok(text) => ([(header::CONTENT_TYPE, CONTENT_TYPE)], text).into_response(),
-        Err(fmt::Error) => {
+        Err(e) => {
+            tracing::error!(error = %e, "cannot encode the metrics");
             (StatusCode::INTERNAL_SERVER_ERROR, "cannot encode the metrics\n").into_response()
         }
     }
@@ -389,13 +394,12 @@ struct MonitorStatus {
 
 /// Every monitor with its health and latest beat.
 async fn load(store: &Store) -> valycheck_store::Result<Vec<MonitorStatus>> {
-    let mut out = Vec::new();
-    for monitor in store.monitors().await? {
+    list::per_monitor(store.monitors().await?, |monitor| async move {
         let health = store.state(&monitor.id).await?.unwrap_or(Health::Up);
         let latest = store.latest_beats(&monitor.id, 1).await?.into_iter().next();
-        out.push(MonitorStatus { monitor, health, latest });
-    }
-    Ok(out)
+        Ok(MonitorStatus { monitor, health, latest })
+    })
+    .await
 }
 
 fn render_monitors(statuses: Vec<MonitorStatus>) -> Result<String, fmt::Error> {
@@ -413,17 +417,10 @@ struct MonitorsCollector(Vec<MonitorStatus>);
 /// A series' labels, in order.
 type SeriesLabels = Vec<(String, String)>;
 
-/// The health states, as the `state` label spells them.
-const STATES: [&str; 5] = ["up", "pending", "down", "maintenance", "paused"];
-
-const fn state_name(health: Health) -> &'static str {
-    match health {
-        Health::Up => "up",
-        Health::Pending { .. } => "pending",
-        Health::Down => "down",
-        Health::Maintenance => "maintenance",
-        Health::Paused => "paused",
-    }
+/// The health states, as the `state` label spells them: one per kind of
+/// health, so a new kind gets its series.
+fn states() -> impl Iterator<Item = &'static str> {
+    HEALTHS.into_iter().map(health_name)
 }
 
 /// A monitor's labels: `monitor`, `kind`, then its own under their
@@ -467,10 +464,10 @@ impl Collector for MonitorsCollector {
             latest(|b| Some(if b.outcome.verdict == Verdict::Up { 1.0 } else { 0.0 })),
         )?;
         let health = series.iter().flat_map(|(labels, s)| {
-            STATES.iter().map(move |state| {
+            states().map(move |state| {
                 let mut labels = labels.clone();
-                labels.push(("state".to_owned(), (*state).to_owned()));
-                (labels, if *state == state_name(s.health) { 1.0 } else { 0.0 })
+                labels.push(("state".to_owned(), state.to_owned()));
+                (labels, if state == health_name(s.health) { 1.0 } else { 0.0 })
             })
         });
         gauges(
