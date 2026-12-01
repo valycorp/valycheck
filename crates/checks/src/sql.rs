@@ -1,8 +1,12 @@
 //! The Postgres and MySQL checks: a connection that runs the check's query
 //! within its timeout.
+//!
+//! Dropping the connection when the probe times out does not cancel the query
+//! on the server, so the server must stop it itself: each session first sets
+//! the check's timeout as the server's own statement limit.
 
 use std::{
-    future::Future,
+    fmt,
     str::FromStr,
     time::{Duration, Instant},
 };
@@ -11,22 +15,53 @@ use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, Executor, mysql::MySqlConnectOptions,
     postgres::PgConnectOptions,
 };
-use tokio::time;
 use valycheck_core::{DatabaseCheck, Outcome};
 
-use crate::{down, up};
+use crate::{down, finish};
+
+/// Statements a session runs before the check's query, so that the server
+/// stops a statement that outlives the check's timeout.
+struct Setup {
+    /// Tried in order until the server accepts one.
+    statements: Vec<String>,
+    /// Whether a server that accepts none of them is down. When not, the
+    /// query runs with no server-side limit.
+    required: bool,
+}
+
+/// Why a database session failed; its `Display` is the reason the check is
+/// down. It never holds the URL, which may hold a password.
+#[derive(Debug)]
+enum Error {
+    Connect(sqlx::Error),
+    Setup(sqlx::Error),
+    Query(sqlx::Error),
+    Close(sqlx::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect(err) => write!(f, "connecting failed: {err}"),
+            Self::Setup(err) => write!(f, "setting up the session failed: {err}"),
+            Self::Query(err) => write!(f, "the query failed: {err}"),
+            Self::Close(err) => write!(f, "closing the connection failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Connects to the check's Postgres server and runs its query.
 ///
-/// Dropping the connection when the probe times out does not cancel the query
-/// on the server, so the server must stop it itself: the check always sets its
-/// own timeout as the session's `statement_timeout` before the query, which
-/// overrides any `statement_timeout` the URL sets.
+/// The check always sets its own timeout as the session's
+/// `statement_timeout` before the query, which overrides any
+/// `statement_timeout` the URL sets.
 pub(crate) async fn postgres(check: &DatabaseCheck) -> Outcome {
     match PgConnectOptions::from_str(&check.url) {
         Ok(options) => {
-            let setup = statement_timeout_sql(check.timeout.as_duration());
-            probe(check, options, Some(setup)).await
+            let statement = statement_timeout_sql(check.timeout.as_duration());
+            probe(check, options, Setup { statements: vec![statement], required: true }).await
         }
         Err(err) => down(format!("invalid Postgres URL: {err}")),
     }
@@ -38,19 +73,37 @@ fn statement_timeout_sql(timeout: Duration) -> String {
     format!("SET statement_timeout = {}", timeout.as_millis().max(1))
 }
 
-/// Connects to the check's MySQL server and runs its query.
+/// Connects to the check's MySQL or MariaDB server and runs its query.
+///
+/// The session first bounds its statements to the check's timeout with
+/// MySQL's `max_execution_time` (which covers `SELECT` statements only) or,
+/// when the server rejects that, MariaDB's `max_statement_time`. A server
+/// that accepts neither still runs the query, with no server-side limit.
 pub(crate) async fn mysql(check: &DatabaseCheck) -> Outcome {
     match MySqlConnectOptions::from_str(&check.url) {
-        Ok(options) => probe(check, options, None).await,
+        Ok(options) => {
+            let statements = mysql_timeout_sql(check.timeout.as_duration());
+            probe(check, options, Setup { statements, required: false }).await
+        }
         Err(err) => down(format!("invalid MySQL URL: {err}")),
     }
 }
 
-/// Connects with `options`, runs `setup` (if any) and then the check's query
-/// as simple (unprepared) statements and closes the connection. Up when all of it ends within the
-/// timeout; any error is the down reason. The reason never holds the URL,
-/// which may hold a password.
-async fn probe<O>(check: &DatabaseCheck, options: O, setup: Option<String>) -> Outcome
+/// The statements that bound a MySQL session's statements to `timeout` (at
+/// least 1ms, as 0 turns the limit off): MySQL's `max_execution_time` in
+/// milliseconds, then MariaDB's `max_statement_time` in seconds.
+fn mysql_timeout_sql(timeout: Duration) -> Vec<String> {
+    let timeout = timeout.max(Duration::from_millis(1));
+    vec![
+        format!("SET SESSION max_execution_time = {}", timeout.as_millis()),
+        format!("SET SESSION max_statement_time = {:.3}", timeout.as_secs_f64()),
+    ]
+}
+
+/// Connects with `options`, runs `setup` and then the check's query as
+/// simple (unprepared) statements and closes the connection. Up when all of
+/// it ends within the timeout; any error is the down reason.
+async fn probe<O>(check: &DatabaseCheck, options: O, setup: Setup) -> Outcome
 where
     O: ConnectOptions,
     O::Connection: Sized,
@@ -59,33 +112,21 @@ where
     let timeout = check.timeout.as_duration();
     let start = Instant::now();
     let session = async {
-        let mut conn = options.connect().await.map_err(|e| format!("connecting failed: {e}"))?;
-        if let Some(setup) = setup {
-            let setup = sqlx::raw_sql(AssertSqlSafe(setup));
-            setup
-                .execute(&mut conn)
-                .await
-                .map_err(|e| format!("setting up the session failed: {e}"))?;
+        let mut conn = options.connect().await.map_err(Error::Connect)?;
+        for statement in setup.statements {
+            match sqlx::raw_sql(AssertSqlSafe(statement)).execute(&mut conn).await {
+                Ok(_) => break,
+                Err(err) if setup.required => return Err(Error::Setup(err)),
+                // An older or other server without this setting: try the next.
+                Err(_unsupported) => {}
+            }
         }
         // The query is the admin's own text, run as written, like psql's `-c`.
         let query = sqlx::raw_sql(AssertSqlSafe(check.query.clone()));
-        query.execute(&mut conn).await.map_err(|e| format!("the query failed: {e}"))?;
-        conn.close().await.map_err(|e| format!("closing the connection failed: {e}"))
+        query.execute(&mut conn).await.map_err(Error::Query)?;
+        conn.close().await.map_err(Error::Close)
     };
     finish(timeout, start, session).await
-}
-
-/// The outcome of `session`, cut short after `timeout`.
-pub(crate) async fn finish(
-    timeout: Duration,
-    start: Instant,
-    session: impl Future<Output = Result<(), String>>,
-) -> Outcome {
-    match time::timeout(timeout, session).await {
-        Ok(Ok(())) => up(start.elapsed()),
-        Ok(Err(reason)) => down(reason),
-        Err(_elapsed) => down(format!("timed out after {timeout:?}")),
-    }
 }
 
 #[cfg(test)]
@@ -147,6 +188,18 @@ mod tests {
         assert_eq!(statement_timeout_sql(Duration::ZERO), "SET statement_timeout = 1");
     }
 
+    #[test]
+    fn mysql_sessions_get_the_check_timeout_as_their_statement_limit() {
+        assert_eq!(
+            mysql_timeout_sql(Duration::from_secs(2)),
+            ["SET SESSION max_execution_time = 2000", "SET SESSION max_statement_time = 2.000"]
+        );
+        assert_eq!(
+            mysql_timeout_sql(Duration::ZERO),
+            ["SET SESSION max_execution_time = 1", "SET SESSION max_statement_time = 0.001"]
+        );
+    }
+
     fn timeout() -> Interval {
         DatabaseCheck::DEFAULT_TIMEOUT
     }
@@ -193,9 +246,35 @@ mod tests {
         assert!(reason(&bad).starts_with("the query failed"), "{bad:?}");
         assert!(reason(&bad).contains("missing"), "{bad:?}");
 
+        // The check's timeout (10s) bounds the session's statements: the
+        // subquery yields a second row, an error, unless it is set.
+        let asserts = "SELECT (SELECT 1 UNION ALL SELECT 2 FROM DUAL \
+                       WHERE @@SESSION.max_execution_time <> 10000)";
+        let set = mysql(&check(&url, asserts, timeout())).await;
+        assert_eq!(set.verdict, Verdict::Up, "{set:?}");
+
         let wrong = format!("mysql://root:wrong-{PASSWORD}@{}/app", db.addr);
         let denied = mysql(&check(&wrong, DatabaseCheck::DEFAULT_QUERY, timeout())).await;
         assert!(reason(&denied).contains("Access denied"), "{denied:?}");
         assert!(!reason(&denied).contains(PASSWORD), "{denied:?}");
+    }
+
+    /// MariaDB has no `max_execution_time`: the check falls back to
+    /// `max_statement_time`, and the rejected statement does not make the
+    /// server down.
+    #[tokio::test]
+    #[ignore = "starts a MariaDB container: needs Docker (ops qa runs it)"]
+    async fn mariadb_container() {
+        let env = [&*format!("MARIADB_ROOT_PASSWORD={PASSWORD}"), "MARIADB_DATABASE=app"];
+        let Some(db) = Container::start("mariadb:11", 3306, &env, &[]) else { return };
+        let url = format!("mysql://root:{PASSWORD}@{}/app", db.addr);
+        let ok = check(&url, DatabaseCheck::DEFAULT_QUERY, timeout());
+        let up = until_up(|| mysql(&ok)).await;
+        assert_eq!(up.verdict, Verdict::Up);
+
+        let asserts = "SELECT (SELECT 1 UNION ALL SELECT 2 FROM DUAL \
+                       WHERE @@SESSION.max_statement_time <> 10)";
+        let set = mysql(&check(&url, asserts, timeout())).await;
+        assert_eq!(set.verdict, Verdict::Up, "{set:?}");
     }
 }
