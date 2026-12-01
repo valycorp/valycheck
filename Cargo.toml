@@ -6,7 +6,6 @@ authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "A self-hosted uptime monitor"
-homepage.workspace = true
 repository.workspace = true
 publish = false
 
@@ -53,7 +52,6 @@ members = [
 
 [workspace.package]
 authors = ["Rodrigo Valeri <rsvalerio@gmail.com>"]
-homepage = "https://github.com/valycorp/valycheck"
 repository = "https://github.com/valycorp/valycheck"
 edition = "2024"
 license = "Apache-2.0"
@@ -128,6 +126,11 @@ opt-level = 3
 lto = "thin"           # "thin" is faster than "fat" with ~same results
 codegen-units = 1
 strip = "symbols"      # Smaller binaries
+
+# The profile dist builds release binaries with. The CI deb job builds with it
+# too, so a pull request exercises what a release ships.
+[profile.dist]
+inherits = "release"
 
 # Tuned for build cost, not runtime. No incremental: sccache
 # (.cargo/config.toml) cannot cache incremental compilations. No debuginfo:
