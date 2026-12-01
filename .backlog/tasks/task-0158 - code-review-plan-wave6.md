@@ -1,10 +1,10 @@
 ---
 id: TASK-0158
 title: 'code-review-plan-wave6'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:26'
 labels:
   - code-review-wave
 dependencies:
@@ -55,4 +55,8 @@ Grouping: valycheck-core: split check.rs and tighten its types, errors, secrets 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0158
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0158
+
 <!-- SECTION:NOTES:END -->

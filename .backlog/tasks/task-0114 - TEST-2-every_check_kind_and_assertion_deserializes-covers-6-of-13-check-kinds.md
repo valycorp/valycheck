@@ -1,10 +1,10 @@
 ---
 id: TASK-0114
 title: 'TEST-2: every_check_kind_and_assertion_deserializes covers 6 of 13 check kinds'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - test-quality
@@ -29,12 +29,16 @@ dedup_key: 'TEST-2:crates/core/src/monitor.rs:every_check_kind_and_assertion_des
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Either the fixture includes all thirteen kinds and all six assertion kinds, with a guard that fails when `Check` gains a variant (e.g. an exhaustive `match` over `Check::kind`), or the test and doc comment are renamed to the kinds they cover
-- [ ] #2 No duplicated assertions with the per-kind tests in `check.rs` beyond what the chosen scope needs
+- [x] #1 Either the fixture includes all thirteen kinds and all six assertion kinds, with a guard that fails when `Check` gains a variant (e.g. an exhaustive `match` over `Check::kind`), or the test and doc comment are renamed to the kinds they cover
+- [x] #2 No duplicated assertions with the per-kind tests in `check.rs` beyond what the chosen scope needs
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: EVERY_KIND has all 13 check kinds and all 6 assertion kinds; kind_index/assertion_index match exhaustively so a new variant fails to compile until added. Per-kind assertions not duplicated.
+
 <!-- SECTION:NOTES:END -->

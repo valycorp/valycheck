@@ -1,10 +1,10 @@
 ---
 id: TASK-0110
 title: 'PATTERN-1: MqttCheck and SmtpCheck carry optional fields that are only valid together, checked at runtime'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - patterns
@@ -33,13 +33,17 @@ Both rules sit behind `Check::check_rules`, which is itself applied by conventio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An `MqttCheck` with `contains` but no `topic` cannot be constructed (nested type, or `serde(try_from)` from a flat def struct); the topic-filter grammar check moves with it
-- [ ] #2 An `SmtpCheck` with `min_cert_days` but `tls = "none"` cannot be constructed
-- [ ] #3 The TOML written by users and by `Serialize` is unchanged, and the existing error messages for both cases are preserved
+- [x] #1 An `MqttCheck` with `contains` but no `topic` cannot be constructed (nested type, or `serde(try_from)` from a flat def struct); the topic-filter grammar check moves with it
+- [x] #2 An `SmtpCheck` with `min_cert_days` but `tls = "none"` cannot be constructed
+- [x] #3 The TOML written by users and by `Serialize` is unchanged, and the existing error messages for both cases are preserved
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: MqttCheck.subscription: Option<MqttSubscription> (topic validated in MqttSubscription::new/from_parts) and SmtpCheck.security: SmtpSecurity (SmtpSecurity::new refuses min_cert_days without TLS). TOML stays flat via private MqttDef/SmtpDef with serde(try_from, into); field order and messages unchanged.
+
 <!-- SECTION:NOTES:END -->

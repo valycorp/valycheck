@@ -1,10 +1,10 @@
 ---
 id: TASK-0102
 title: 'SEC-5: PushCheck derives Debug and prints its push token'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - security
@@ -29,13 +29,17 @@ dedup_key: 'SEC-5:crates/core/src/check.rs:PushCheck'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `format!("{:?}", PushCheck { .. })` and the Debug of an enclosing `Check`/`Monitor` never contain the token (shown as `***` like the sibling checks)
-- [ ] #2 The redaction is done by destructuring `self` or by a secret newtype, so a newly added field cannot be silently printed or dropped
-- [ ] #3 A test asserts the Debug output of a push check does not contain its token
+- [x] #1 `format!("{:?}", PushCheck { .. })` and the Debug of an enclosing `Check`/`Monitor` never contain the token (shown as `***` like the sibling checks)
+- [x] #2 The redaction is done by destructuring `self` or by a secret newtype, so a newly added field cannot be silently printed or dropped
+- [x] #3 A test asserts the Debug output of a push check does not contain its token
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: PushCheck (crates/core/src/check/push.rs) has a destructuring Debug showing the token as ***; test debug_never_shows_the_token covers PushCheck, Check and Monitor Debug.
+
 <!-- SECTION:NOTES:END -->

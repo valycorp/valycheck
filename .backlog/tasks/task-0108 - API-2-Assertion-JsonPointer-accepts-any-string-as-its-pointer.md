@@ -1,10 +1,10 @@
 ---
 id: TASK-0108
 title: 'API-2: Assertion::JsonPointer accepts any string as its pointer'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - api-design
@@ -30,13 +30,17 @@ dedup_key: 'API-2:crates/core/src/assertion.rs:Assertion::JsonPointer'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The pointer is a validated type (e.g. `JsonPointer`) with `FromStr`/`#[serde(try_from = "String", into = "String")]` rejecting text that is neither empty nor `/`-prefixed, or containing a `~` not followed by `0` or `1`
-- [ ] #2 The `ParseError` says what was expected (e.g. `expected a JSON pointer such as "/data/status"`)
-- [ ] #3 Config and web-form tests cover a pointer without a leading slash being rejected at load time
+- [x] #1 The pointer is a validated type (e.g. `JsonPointer`) with `FromStr`/`#[serde(try_from = "String", into = "String")]` rejecting text that is neither empty nor `/`-prefixed, or containing a `~` not followed by `0` or `1`
+- [x] #2 The `ParseError` says what was expected (e.g. `expected a JSON pointer such as "/data/status"`)
+- [x] #3 Config and web-form tests cover a pointer without a leading slash being rejected at load time
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: JsonPointer newtype (crates/core/src/assertion.rs) with RFC 6901 validation and serde try_from/into String. Load-time rejection tested in crates/core/src/monitor.rs (a_json_pointer_without_a_leading_slash_is_rejected_at_load_time) and in the web form (a_json_pointer_without_a_leading_slash_is_refused).
+
 <!-- SECTION:NOTES:END -->

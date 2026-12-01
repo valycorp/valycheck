@@ -1,10 +1,10 @@
 ---
 id: TASK-0107
 title: 'API-2: DockerHost variants are public, so validated-by-FromStr invariants can be bypassed'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - api-design
@@ -29,13 +29,17 @@ dedup_key: 'API-2:crates/core/src/check.rs:DockerHost'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A `DockerHost` can only be built through `FromStr`/`TryFrom<String>`/`Default` or constructors that apply the same validation (private payloads or validated newtypes inside the variants)
-- [ ] #2 Read access (socket path, TCP address) is offered through accessors so `crates/checks/src/docker.rs` still matches on the kind
-- [ ] #3 Every constructible `DockerHost` round-trips through `to_string().parse()`
+- [x] #1 A `DockerHost` can only be built through `FromStr`/`TryFrom<String>`/`Default` or constructors that apply the same validation (private payloads or validated newtypes inside the variants)
+- [x] #2 Read access (socket path, TCP address) is offered through accessors so `crates/checks/src/docker.rs` still matches on the kind
+- [x] #3 Every constructible `DockerHost` round-trips through `to_string().parse()`
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: DockerHost::{Unix(UnixSocket), Tcp(TcpAddress)} with private payloads, accessors path()/as_str(), validated constructor DockerHost::unix(&Path). Test every_docker_host_round_trips.
+
 <!-- SECTION:NOTES:END -->
