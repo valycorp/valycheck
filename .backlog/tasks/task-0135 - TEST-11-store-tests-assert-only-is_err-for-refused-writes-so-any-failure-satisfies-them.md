@@ -1,10 +1,10 @@
 ---
 id: TASK-0135
 title: 'TEST-11: store tests assert only is_err() for refused writes, so any failure satisfies them'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:41'
 labels:
   - code-review-rust
   - test-quality
@@ -44,8 +44,9 @@ dedup_key: 'TEST-11:crates/store/src/totp.rs:tests'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each listed assertion checks the error shape: the `Error` variant and, for constraint failures, the kind of database error (check, unique or foreign-key violation), or `Error::Encode` / `Error::Corrupt` for the codec cases
-- [ ] #2 A helper keeps the assertion to one line per case on both backends
+- [x] #1 Each listed assertion checks the error shape: the `Error` variant and, for constraint failures, the kind of database error (check, unique or foreign-key violation), or `Error::Encode` / `Error::Corrupt` for the codec cases
+- [x] #2 A helper keeps the assertion to one line per case on both backends
+
 <!-- AC:END -->
 
 ## Implementation Notes

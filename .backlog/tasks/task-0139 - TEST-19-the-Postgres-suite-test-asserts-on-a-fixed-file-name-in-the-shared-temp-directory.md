@@ -1,10 +1,10 @@
 ---
 id: TASK-0139
 title: 'TEST-19: the Postgres suite test asserts on a fixed file name in the shared temp directory'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:41'
 labels:
   - code-review-rust
   - test-quality
@@ -29,7 +29,8 @@ dedup_key: 'TEST-19:crates/store/src/lib.rs:the_store_suite_passes_on_postgres'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `dest` is a path inside a `tempfile::tempdir()` owned by the test
+- [x] #1 `dest` is a path inside a `tempfile::tempdir()` owned by the test
+
 <!-- AC:END -->
 
 ## Implementation Notes

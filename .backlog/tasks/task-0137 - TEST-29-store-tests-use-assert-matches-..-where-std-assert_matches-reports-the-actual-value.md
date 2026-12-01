@@ -1,10 +1,10 @@
 ---
 id: TASK-0137
 title: 'TEST-29: store tests use assert!(matches!(..)) where std assert_matches! reports the actual value'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:41'
 labels:
   - code-review-rust
   - test-quality
@@ -34,8 +34,9 @@ dedup_key: 'TEST-29:crates/store/src/monitors.rs:tests'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The listed assertions use `assert_matches!` (imported with `use std::assert_matches;`), including the guard forms
-- [ ] #2 No third-party `assert_matches` crate is added
+- [x] #1 The listed assertions use `assert_matches!` (imported with `use std::assert_matches;`), including the guard forms
+- [x] #2 No third-party `assert_matches` crate is added
+
 <!-- AC:END -->
 
 ## Implementation Notes

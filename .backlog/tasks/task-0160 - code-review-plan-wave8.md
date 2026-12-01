@@ -1,10 +1,10 @@
 ---
 id: TASK-0160
 title: 'code-review-plan-wave8'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:41'
 labels:
   - code-review-wave
 dependencies:
@@ -49,4 +49,8 @@ Grouping: valycheck-store test quality: precise error assertions, assert_matches
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0159 (crates/store/src/admin.rs, crates/store/src/alerts.rs, crates/store/src/backup.rs, crates/store/src/lib.rs, crates/store/src/rollup.rs, crates/store/src/tokens.rs, crates/store/src/totp.rs)
+
+Branch: code-review/TASK-0160
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0160
+
 <!-- SECTION:NOTES:END -->
