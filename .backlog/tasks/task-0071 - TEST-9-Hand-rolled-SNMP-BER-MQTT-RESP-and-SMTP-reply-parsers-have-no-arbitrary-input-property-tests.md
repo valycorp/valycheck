@@ -1,10 +1,10 @@
 ---
 id: TASK-0071
 title: 'TEST-9: Hand-rolled SNMP BER, MQTT, RESP and SMTP reply parsers have no arbitrary-input property tests'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:39'
 labels:
   - code-review-rust
   - test-quality
@@ -33,13 +33,17 @@ dedup_key: 'TEST-9:crates/checks/src/snmp.rs:response'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 proptest is a dev-dependency of valycheck-checks (inherited from the workspace)
-- [ ] #2 Round-trip properties cover encode_oid/decode_oid, integer/decode_integer and tlv/Reader::read in snmp.rs and packet/read in mqtt.rs
-- [ ] #3 A property feeds arbitrary bytes to snmp::response, mqtt::payload and smtp::parse_line and asserts they return without panicking
+- [x] #1 proptest is a dev-dependency of valycheck-checks (inherited from the workspace)
+- [x] #2 Round-trip properties cover encode_oid/decode_oid, integer/decode_integer and tlv/Reader::read in snmp.rs and packet/read in mqtt.rs
+- [x] #3 A property feeds arbitrary bytes to snmp::response, mqtt::payload and smtp::parse_line and asserts they return without panicking
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.02; parent link cleared at triage so the finding can join a wave.
+
+proptest added as a dev-dependency of valycheck-checks (workspace). Properties: snmp any_oid_round_trips, any_integer_round_trips, any_tlv_round_trips (up to 70k bytes, so every length form), any_datagram_is_read_without_panicking, any_corrupted_response_is_read_without_panicking; mqtt any_packet_round_trips (packet/read, up to 3-byte remaining lengths), any_publish_body_is_read_without_panicking; smtp any_line_parses_without_panicking (also checks a parsed line reassembles); redis any_reply_is_judged (expect never panics or hangs on arbitrary replies, accepts only +PONG).
+
 <!-- SECTION:NOTES:END -->
