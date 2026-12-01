@@ -2,7 +2,8 @@
 //!
 //! - `/metrics` is about valycheck itself: how long checks take by kind,
 //!   how late the scheduler starts them, store query latency, HTTP requests,
-//!   and notification send results. [`Metrics`] holds these; the scheduler,
+//!   notification send results, and scheduler events alerting fell behind
+//!   on and missed. [`Metrics`] holds these; the scheduler,
 //!   the store's callers, the HTTP layer ([`track`]) and later the notifier
 //!   feed it.
 //! - `/metrics/monitors` is about what is monitored. It is built at scrape
@@ -73,6 +74,7 @@ struct Inner {
     http_requests: Family<RequestLabels, Counter>,
     http_duration: Histograms<RouteLabels>,
     notifications: Family<NotificationLabels, Counter>,
+    missed_events: Counter,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -163,6 +165,7 @@ impl Default for Metrics {
             "Notifications sent, by receiver and result (success or failure)",
             notifications.clone(),
         );
+        let missed_events = register_missed_events(&mut registry);
         let inner = Inner {
             registry,
             check_duration,
@@ -171,9 +174,21 @@ impl Default for Metrics {
             http_requests,
             http_duration,
             notifications,
+            missed_events,
         };
         Self { inner: Arc::new(inner) }
     }
+}
+
+/// Registers the count of scheduler events alerting missed.
+fn register_missed_events(registry: &mut Registry) -> Counter {
+    let missed_events = Counter::default();
+    registry.register(
+        "alerting_missed_events",
+        "Scheduler events alerting fell behind on and missed, each gap followed by a resync from the store",
+        missed_events.clone(),
+    );
+    missed_events
 }
 
 impl fmt::Debug for Metrics {
@@ -206,6 +221,12 @@ impl Metrics {
         let result = if sent { "success" } else { "failure" };
         let labels = NotificationLabels { receiver: receiver.to_owned(), result };
         self.inner.notifications.get_or_create(&labels).inc();
+    }
+
+    /// Records that alerting fell `missed` scheduler events behind and
+    /// lost them.
+    pub fn record_missed_events(&self, missed: u64) {
+        self.inner.missed_events.inc_by(missed);
     }
 
     /// Records an HTTP request to `route` (the matched route pattern, never
