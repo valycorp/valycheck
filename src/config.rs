@@ -346,7 +346,6 @@ impl FileConfig {
             if !seen.insert(&monitor.id) {
                 return Err(format!("monitor name `{}` is used more than once", monitor.name));
             }
-            monitor.check_rules().map_err(|e| format!("monitor `{}`: {e}", monitor.name))?;
         }
         let mut slugs = BTreeSet::new();
         for page in &self.status_pages {

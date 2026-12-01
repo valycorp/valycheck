@@ -5,7 +5,7 @@ use std::{cmp::Ordering, fmt, time::Duration};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
-use crate::{Assertion, Cmp, Oid, SnmpExpect};
+use crate::{Assertion, Cmp, JsonPointer, Oid, SnmpExpect};
 
 /// What an HTTP check saw, as much of it as assertions look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +19,26 @@ pub struct HttpResponse {
     /// When the server's TLS certificate expires; `None` over plain HTTP.
     pub cert_expires_at: Option<Timestamp>,
 }
+
+/// Why a response, or a value a check read, does not meet what the check
+/// expects: a stable phrase such as `status 503 not in 2xx`, which becomes the
+/// beat message of a down check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownReason(String);
+
+impl DownReason {
+    fn new(reason: impl Into<String>) -> Self {
+        Self(reason.into())
+    }
+}
+
+impl fmt::Display for DownReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DownReason {}
 
 /// The first assertion a response failed, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +65,8 @@ pub fn first_failure<'a>(
     now: Timestamp,
 ) -> Option<AssertionFailure<'a>> {
     assertions.iter().find_map(|assertion| {
-        assertion.evaluate(response, now).err().map(|reason| AssertionFailure { assertion, reason })
+        let reason = assertion.evaluate(response, now).err()?.to_string();
+        Some(AssertionFailure { assertion, reason })
     })
 }
 
@@ -70,21 +91,22 @@ impl Assertion {
     /// # Errors
     ///
     /// The reason, when the response does not meet the assertion.
-    pub fn evaluate(&self, response: &HttpResponse, now: Timestamp) -> Result<(), String> {
+    pub fn evaluate(&self, response: &HttpResponse, now: Timestamp) -> Result<(), DownReason> {
+        let down = |reason: String| -> Result<(), DownReason> { Err(DownReason::new(reason)) };
         match self {
             Self::Status(range) if range.contains(response.status) => Ok(()),
-            Self::Status(range) => Err(format!("status {} not in {range}", response.status)),
+            Self::Status(range) => down(format!("status {} not in {range}", response.status)),
             Self::BodyContains(text) if contains(&response.body, text) => Ok(()),
-            Self::BodyContains(text) => Err(format!("body does not contain {text:?}")),
+            Self::BodyContains(text) => down(format!("body does not contain {text:?}")),
             Self::BodyNotContains(text) if contains(&response.body, text) => {
-                Err(format!("body contains {text:?}"))
+                down(format!("body contains {text:?}"))
             }
             Self::BodyNotContains(_) => Ok(()),
             Self::JsonPointer { pointer, op, value } => {
                 json_pointer(&response.body, pointer, *op, value)
             }
             Self::ResponseTime { max } if response.elapsed <= max.as_duration() => Ok(()),
-            Self::ResponseTime { max } => Err(format!(
+            Self::ResponseTime { max } => down(format!(
                 "response took {}, over the {max} limit",
                 elapsed(response.elapsed, max.as_duration())
             )),
@@ -111,22 +133,32 @@ fn contains(body: &[u8], text: &str) -> bool {
     needle.is_empty() || body.windows(needle.len()).any(|window| window == needle)
 }
 
-fn json_pointer(body: &[u8], pointer: &str, op: Cmp, expected: &Value) -> Result<(), String> {
-    let json: Value = serde_json::from_slice(body).map_err(|_| "body is not JSON".to_owned())?;
-    let actual = json.pointer(pointer).ok_or_else(|| format!("no JSON value at {pointer}"))?;
-    compare(pointer, op, actual, expected)
+fn json_pointer(
+    body: &[u8],
+    pointer: &JsonPointer,
+    op: Cmp,
+    expected: &Value,
+) -> Result<(), DownReason> {
+    let json: Value =
+        serde_json::from_slice(body).map_err(|_| DownReason::new("body is not JSON"))?;
+    let actual = json
+        .pointer(pointer.as_str())
+        .ok_or_else(|| DownReason::new(format!("no JSON value at {pointer}")))?;
+    compare(pointer.as_str(), op, actual, expected)
 }
 
 /// Whether `actual op expected` holds; the error is why not, naming the value
 /// `subject`: `/status is "down", expected == "ok"`.
-fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), String> {
+fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), DownReason> {
     let symbol = symbol(op);
     match holds(op, actual, expected) {
         Some(true) => Ok(()),
-        Some(false) => Err(format!("{subject} is {actual}, expected {symbol} {expected}")),
-        None => {
-            Err(format!("{subject} is {actual}, which cannot be compared with {symbol} {expected}"))
+        Some(false) => {
+            Err(DownReason::new(format!("{subject} is {actual}, expected {symbol} {expected}")))
         }
+        None => Err(DownReason::new(format!(
+            "{subject} is {actual}, which cannot be compared with {symbol} {expected}"
+        ))),
     }
 }
 
@@ -138,7 +170,7 @@ impl SnmpExpect {
     /// # Errors
     ///
     /// The reason, when the value does not meet the expectation.
-    pub fn evaluate(&self, oid: &Oid, actual: &Value) -> Result<(), String> {
+    pub fn evaluate(&self, oid: &Oid, actual: &Value) -> Result<(), DownReason> {
         compare(&oid.to_string(), self.op, actual, &self.value)
     }
 }
@@ -246,15 +278,17 @@ pub fn cert_expires_after(
     expires_at: Option<Timestamp>,
     days: u16,
     now: Timestamp,
-) -> Result<(), String> {
-    let expires_at = expires_at.ok_or_else(|| "no TLS certificate".to_owned())?;
+) -> Result<(), DownReason> {
+    let expires_at = expires_at.ok_or_else(|| DownReason::new("no TLS certificate"))?;
     let left = expires_at.duration_since(now);
     if !left.is_positive() {
-        return Err(format!("certificate expired at {expires_at}"));
+        return Err(DownReason::new(format!("certificate expired at {expires_at}")));
     }
     let wanted = SignedDuration::from_hours(i64::from(days).saturating_mul(24));
     if left < wanted {
-        return Err(format!("certificate expires at {expires_at}, less than {days} days away"));
+        return Err(DownReason::new(format!(
+            "certificate expires at {expires_at}, less than {days} days away"
+        )));
     }
     Ok(())
 }
@@ -279,11 +313,11 @@ mod tests {
     }
 
     fn check(assertion: &Assertion, response: &HttpResponse) -> Result<(), String> {
-        assertion.evaluate(response, now())
+        assertion.evaluate(response, now()).map_err(|reason| reason.to_string())
     }
 
     fn pointer(pointer: &str, op: Cmp, value: Value) -> Assertion {
-        Assertion::JsonPointer { pointer: pointer.to_owned(), op, value }
+        Assertion::JsonPointer { pointer: pointer.parse().unwrap(), op, value }
     }
 
     #[test]
@@ -454,11 +488,11 @@ mod tests {
         assert_eq!(expect(Cmp::Eq, json!(1)).evaluate(&oid, &json!(1)), Ok(()));
         assert_eq!(expect(Cmp::Ge, json!(100)).evaluate(&oid, &json!(4_294_967_295_u64)), Ok(()));
         assert_eq!(
-            expect(Cmp::Eq, json!(1)).evaluate(&oid, &json!(2)).unwrap_err(),
+            expect(Cmp::Eq, json!(1)).evaluate(&oid, &json!(2)).unwrap_err().to_string(),
             "1.3.6.1.2.1.2.2.1.8.1 is 2, expected == 1"
         );
         assert_eq!(
-            expect(Cmp::Lt, json!(3)).evaluate(&oid, &json!("up")).unwrap_err(),
+            expect(Cmp::Lt, json!(3)).evaluate(&oid, &json!("up")).unwrap_err().to_string(),
             "1.3.6.1.2.1.2.2.1.8.1 is \"up\", which cannot be compared with < 3"
         );
     }

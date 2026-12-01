@@ -62,15 +62,15 @@ pub(crate) async fn run(check: &MqttCheck) -> Outcome {
     let start = Instant::now();
     let mut progress = Progress::default();
     let result = time::timeout(timeout, session(&target, check, &mut progress)).await;
-    let verdict = match (result, &check.topic) {
+    let verdict = match (result, &check.subscription) {
         (Ok(Ok(())), _) => Verdict::Up,
         (Ok(Err(reason)), _) => Verdict::Down { reason },
-        (Err(_elapsed), Some(topic)) if progress.subscribed => Verdict::Down {
-            reason: match &check.contains {
-                Some(text) => {
+        (Err(_elapsed), Some(sub)) if progress.subscribed => Verdict::Down {
+            reason: match (sub.topic(), sub.contains()) {
+                (topic, Some(text)) => {
                     format!("no message on `{topic}` containing `{text}` within {timeout:?}")
                 }
-                None => format!("no message on `{topic}` within {timeout:?}"),
+                (topic, None) => format!("no message on `{topic}` within {timeout:?}"),
             },
         },
         (Err(_elapsed), _) => Verdict::Down { reason: format!("timed out after {timeout:?}") },
@@ -155,10 +155,10 @@ async fn conversation<S: AsyncRead + AsyncWrite + Unpin>(
         Some(&code) => return Err(format!("the broker refused the connection: {}", refusal(code))),
         None => return Err("the broker sent a short CONNACK".to_owned()),
     }
-    if let Some(topic) = &check.topic {
-        send(&mut conn, "SUBSCRIBE", &subscribe(topic)?).await?;
+    if let Some(sub) = &check.subscription {
+        send(&mut conn, "SUBSCRIBE", &subscribe(sub.topic())?).await?;
         progress.subscribed = true;
-        wait_for_message(&mut conn, topic, check.contains.as_deref()).await?;
+        wait_for_message(&mut conn, sub.topic(), sub.contains()).await?;
     }
     // A broker that already answered is up whether or not it reads this.
     let _ = send(&mut conn, "DISCONNECT", &[0xE0, 0x00]).await;
@@ -338,7 +338,7 @@ async fn read<S: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use tokio::{net::TcpListener, task::JoinHandle};
-    use valycheck_core::TlsPolicy;
+    use valycheck_core::{MqttSubscription, TlsPolicy};
 
     use super::*;
     use crate::{
@@ -352,8 +352,11 @@ mod tests {
     fn check(url: &str, topic: Option<&str>, contains: Option<&str>) -> MqttCheck {
         MqttCheck {
             url: url.to_owned(),
-            topic: topic.map(str::to_owned),
-            contains: contains.map(str::to_owned),
+            subscription: MqttSubscription::from_parts(
+                topic.map(str::to_owned),
+                contains.map(str::to_owned),
+            )
+            .unwrap(),
             timeout: "300ms".parse().unwrap(),
             tls: TlsPolicy::Verify,
         }

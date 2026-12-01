@@ -89,7 +89,7 @@ pub(crate) async fn run(check: &SnmpCheck, timeout: Duration) -> Outcome {
     };
     let latency = start.elapsed();
     match check.expect.as_ref().map(|expect| expect.evaluate(oid, &value)) {
-        Some(Err(reason)) => down(reason),
+        Some(Err(reason)) => down(reason.to_string()),
         None | Some(Ok(())) => up(latency),
     }
 }

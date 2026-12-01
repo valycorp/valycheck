@@ -17,14 +17,16 @@ mod interval;
 mod monitor;
 mod parse;
 mod rollup;
+mod rule;
 mod step;
 
-pub use assert::{AssertionFailure, HttpResponse, cert_expires_after, first_failure};
-pub use assertion::{Assertion, Cmp, StatusRange};
+pub use assert::{AssertionFailure, DownReason, HttpResponse, cert_expires_after, first_failure};
+pub use assertion::{Assertion, Cmp, JsonPointer, StatusRange};
 pub use check::{
     Check, ContainerName, DatabaseCheck, DnsCheck, DockerCheck, DockerHost, HttpCheck, Method,
-    MqttCheck, Oid, PingCheck, PushCheck, RecordType, RedisCheck, SmtpCheck, SmtpTls, SnmpCheck,
-    SnmpExpect, TcpCheck, TlsPolicy, WebSocketCheck, redact_url,
+    MqttCheck, MqttSubscription, Oid, PingCheck, PushCheck, RecordType, RedisCheck,
+    SECRET_QUERY_KEYS, SmtpCheck, SmtpSecurity, SmtpTls, SnmpCheck, SnmpExpect, TcpAddress,
+    TcpCheck, TlsPolicy, UnixSocket, WebSocketCheck, redact_url,
 };
 pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};
@@ -34,4 +36,5 @@ pub use monitor::{
 };
 pub use parse::ParseError;
 pub use rollup::{LatencyHistogram, Rollup};
+pub use rule::RuleError;
 pub use step::{Transition, step};

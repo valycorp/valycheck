@@ -58,11 +58,14 @@ fn judge(
     cert_expires_at: Option<Timestamp>,
     now: Timestamp,
 ) -> Outcome {
-    let verdict =
-        match check.min_cert_days.map(|days| cert_expires_after(cert_expires_at, days, now)) {
-            Some(Err(reason)) => Verdict::Down { reason },
-            None | Some(Ok(())) => Verdict::Up,
-        };
+    let verdict = match check
+        .security
+        .min_cert_days()
+        .map(|days| cert_expires_after(cert_expires_at, days, now))
+    {
+        Some(Err(reason)) => Verdict::Down { reason: reason.to_string() },
+        None | Some(Ok(())) => Verdict::Up,
+    };
     Outcome { verdict, latency: Some(start.elapsed()), cert_expires_at }
 }
 
@@ -74,7 +77,8 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
         .await
         .map_err(|e| format!("connecting to {host}:{port} failed: {e}"))?;
     let ehlo = ehlo_command(tcp.local_addr());
-    match check.tls {
+    let certificate = check.security.certificate();
+    match check.security.tls() {
         SmtpTls::None => {
             let mut conn = BufReader::new(tcp);
             hello(&mut conn, &ehlo).await?;
@@ -82,7 +86,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             Ok(None)
         }
         SmtpTls::Tls => {
-            let tls = tls::connect(tcp, &check.host, check.certificate).await?;
+            let tls = tls::connect(tcp, &check.host, certificate).await?;
             let expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             hello(&mut conn, &ehlo).await?;
@@ -98,7 +102,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
             nothing_buffered(&conn, "STARTTLS reply")?;
-            let tls = tls::connect(conn.into_inner(), &check.host, check.certificate).await?;
+            let tls = tls::connect(conn.into_inner(), &check.host, certificate).await?;
             let expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             command(&mut conn, &ehlo, 250).await?;
@@ -246,7 +250,7 @@ fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
 #[cfg(test)]
 mod tests {
     use tokio::{net::TcpListener, task::JoinHandle};
-    use valycheck_core::TlsPolicy;
+    use valycheck_core::{SmtpSecurity, TlsPolicy};
 
     use super::*;
     use crate::{
@@ -362,11 +366,13 @@ mod tests {
         SmtpCheck {
             host: "127.0.0.1".to_owned(),
             port: Some(port),
-            tls,
-            certificate: TlsPolicy::Insecure,
-            min_cert_days: None,
+            security: security(tls, TlsPolicy::Insecure, None),
             timeout: "2s".parse().unwrap(),
         }
+    }
+
+    fn security(tls: SmtpTls, certificate: TlsPolicy, min_cert_days: Option<u16>) -> SmtpSecurity {
+        SmtpSecurity::new(tls, certificate, min_cert_days).unwrap()
     }
 
     #[test]
@@ -434,8 +440,11 @@ mod tests {
     #[tokio::test]
     async fn min_cert_days_fails_a_certificate_expiring_sooner() {
         let (port, _) = serve(STARTTLS).await;
-        let outcome =
-            run(&SmtpCheck { min_cert_days: Some(40_000), ..check(port, SmtpTls::Starttls) }).await;
+        let outcome = run(&SmtpCheck {
+            security: security(SmtpTls::Starttls, TlsPolicy::Insecure, Some(40_000)),
+            ..check(port, SmtpTls::Starttls)
+        })
+        .await;
         assert_eq!(
             reason(&outcome),
             "certificate expires at 2100-01-02T00:00:00Z, less than 40000 days away"
@@ -450,7 +459,10 @@ mod tests {
 
     #[test]
     fn min_cert_days_measures_from_now() {
-        let check = SmtpCheck { min_cert_days: Some(14), ..check(25, SmtpTls::Tls) };
+        let check = SmtpCheck {
+            security: security(SmtpTls::Tls, TlsPolicy::Insecure, Some(14)),
+            ..check(25, SmtpTls::Tls)
+        };
         let now: Timestamp = "2099-12-20T00:00:00Z".parse().unwrap();
         let outcome = judge(&check, Instant::now(), Some(fixture_expiry()), now);
         assert!(reason(&outcome).ends_with("less than 14 days away"), "{outcome:?}");
@@ -466,7 +478,8 @@ mod tests {
     async fn the_verify_policy_rejects_a_self_signed_certificate() {
         for (fixture, tls) in [(STARTTLS, SmtpTls::Starttls), (IMPLICIT, SmtpTls::Tls)] {
             let (port, _) = serve(fixture).await;
-            let check = SmtpCheck { certificate: TlsPolicy::Verify, ..check(port, tls) };
+            let check =
+                SmtpCheck { security: security(tls, TlsPolicy::Verify, None), ..check(port, tls) };
             let outcome = run(&check).await;
             let reason = reason(&outcome);
             assert!(reason.starts_with("TLS handshake failed: "), "{reason}");

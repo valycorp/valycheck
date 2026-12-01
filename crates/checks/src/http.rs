@@ -231,7 +231,7 @@ pub(crate) mod tests {
     }
 
     fn json(pointer: &str, op: Cmp, value: serde_json::Value) -> Assertion {
-        Assertion::JsonPointer { pointer: pointer.into(), op, value }
+        Assertion::JsonPointer { pointer: pointer.parse().unwrap(), op, value }
     }
 
     #[tokio::test]
