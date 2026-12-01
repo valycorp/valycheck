@@ -3442,7 +3442,9 @@ dependencies = [
  "tokio",
  "tower-sessions",
  "tower-sessions-sqlx-store",
+ "tracing",
  "valycheck-core",
+ "zeroize",
 ]
 
 [[package]]

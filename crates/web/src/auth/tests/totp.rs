@@ -220,14 +220,14 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     assert!(page.contains("otpauth://totp/valycheck:admin?secret="), "{page}");
     assert!(page.contains("<svg"), "{page}");
     let secret = enrolled_key(&page);
-    assert_eq!(app.store.totp().await.unwrap(), None, "not on before a code confirms it");
+    assert!(app.store.totp().await.unwrap().is_none(), "not on before a code confirms it");
 
     let response = app.post("/account/totp/confirm", "code=12345", Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let wrong = format!("code={}", wrong_code(&secret));
     let response = app.post("/account/totp/confirm", &wrong, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(app.store.totp().await.unwrap(), None);
+    assert!(app.store.totp().await.unwrap().is_none());
 
     let right = format!("code={}", code(&secret, now()));
     let response = app.post("/account/totp/confirm", &right, Some(&cookie)).await;
@@ -235,7 +235,7 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     let codes = recovery_codes(&body(response).await);
     assert_eq!(codes.len(), RECOVERY_CODES);
     let stored = app.store.totp().await.unwrap().unwrap();
-    assert_eq!(stored.secret, secret.as_bytes());
+    assert_eq!(stored.secret.expose(), secret.as_bytes());
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 10);
     // Still logged in, and the page says it is on.
     let page = body(app.get("/account", Some(&cookie)).await).await;
@@ -247,7 +247,7 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     let recovery = format!("code={}", codes.first().unwrap());
     let response = app.post("/account/totp/disable", &recovery, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(app.store.totp().await.unwrap(), None);
+    assert!(app.store.totp().await.unwrap().is_none());
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 0);
 
     // Off again: the password alone logs in.
@@ -275,7 +275,7 @@ async fn regenerating_recovery_codes_replaces_the_old_ones() {
     let codes = recovery_codes(&body(response).await);
     assert_eq!(codes.len(), RECOVERY_CODES);
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 10);
-    assert_eq!(app.store.totp().await.unwrap().unwrap().secret, KEY, "still on, same key");
+    assert_eq!(app.store.totp().await.unwrap().unwrap().secret.expose(), KEY, "still on, same key");
 
     // The old code no longer logs in; a new one does.
     let pending = app.password_step().await;

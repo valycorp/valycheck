@@ -15,8 +15,9 @@ pub struct Admin {
 
 impl fmt::Debug for Admin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { username, password_hash: _ } = self;
         f.debug_struct("Admin")
-            .field("username", &self.username)
+            .field("username", username)
             .field("password_hash", &"[redacted]")
             .finish()
     }

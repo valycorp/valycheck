@@ -70,7 +70,8 @@ pub struct NewToken {
     pub name: String,
     /// The SHA-256 of the token, as 64 lowercase hex digits.
     pub hash: String,
-    /// What it may be used for; at least one.
+    /// What it may be used for; at least one, which
+    /// [`Store::insert_token`] checks.
     pub scopes: Vec<Scope>,
     /// When it was made.
     pub created_at: Timestamp,
@@ -78,11 +79,12 @@ pub struct NewToken {
 
 impl fmt::Debug for NewToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { name, hash: _, scopes, created_at } = self;
         f.debug_struct("NewToken")
-            .field("name", &self.name)
+            .field("name", name)
             .field("hash", &"[redacted]")
-            .field("scopes", &self.scopes)
-            .field("created_at", &self.created_at)
+            .field("scopes", scopes)
+            .field("created_at", created_at)
             .finish()
     }
 }
@@ -142,9 +144,13 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the name is blank, the hash is not 64 lowercase hex digits or
-    /// is already stored, or the insert fails.
+    /// [`Error::NoScopes`] when `scopes` is empty; otherwise when the name is
+    /// blank, the hash is not 64 lowercase hex digits or is already stored,
+    /// or the insert fails.
     pub async fn insert_token(&self, token: &NewToken) -> Result<i64> {
+        if token.scopes.is_empty() {
+            return Err(Error::NoScopes);
+        }
         let scopes = scopes_to_db(&token.scopes)?;
         let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
@@ -319,6 +325,8 @@ pub(crate) mod tests {
             assert!(store.insert_token(&short).await.is_err());
             let upper = new("ci", 'A', &[Scope::Read], 0);
             assert!(store.insert_token(&upper).await.is_err());
+            let unscoped = new("ci", 'a', &[], 0);
+            assert!(matches!(store.insert_token(&unscoped).await, Err(Error::NoScopes)));
             store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
             assert!(store.insert_token(&new("dup", 'a', &[Scope::Read], 0)).await.is_err());
             assert_eq!(store.tokens().await.unwrap().len(), 1);

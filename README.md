@@ -132,6 +132,10 @@ while valycheck runs (the copy is consistent, made with SQLite's `VACUUM INTO`):
 valycheck backup /backups/valycheck-$(date -u +%Y%m%d).db   # refuses an existing file
 ```
 
+The copy is written beside the target as a `.partial` file and hard-linked into
+place, so the backup directory must be on a file system with hard links (not FAT
+or exFAT); a file that appears at the target meanwhile is never overwritten.
+
 With `VALYCHECK_BACKUP_INTERVAL` set, valycheck also backs up on its own into
 `<data dir>/backups` as `valycheck-<UTC time>.db` and keeps only the newest
 `VALYCHECK_BACKUP_KEEP`. Copy them off the machine: a backup on the same disk does
@@ -162,7 +166,12 @@ valycheck creates its tables on start (and a `tower_sessions` schema for the log
 sessions), so the role needs to own the database or have `CREATE` on it. The URL
 takes the usual libpq options (`sslmode`, `sslrootcert`, `application_name`,
 ...); what it leaves out comes from the `PG*` environment variables. TLS is
-verified against the system's root certificates. The URL is never logged or
+verified against the system's root certificates. Without an `sslmode` in the URL
+or `PGSSLMODE`, a server on another host is reached with `sslmode=verify-full`
+(one on `localhost`, a loopback address or a Unix socket keeps libpq's `prefer`);
+the mode in use is logged at startup. Each statement is cancelled after 2 minutes
+and each lock wait after 5 seconds, unless the URL's `options` set
+`statement_timeout` or `lock_timeout`. The URL is never logged or
 printed in full: the password shows as `***`.
 
 There is no migration of data between the two backends: switching starts with an

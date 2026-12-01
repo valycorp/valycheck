@@ -433,9 +433,11 @@ mod postgres {
 
     /// The key of the advisory lock that runs of the rollup and retention
     /// jobs take, so they run one at a time, as on SQLite.
-    const LOCK: i64 = 0x7661_6c79_726f_6c6c; // "valyroll"
+    pub(super) const LOCK: i64 = 0x7661_6c79_726f_6c6c; // "valyroll"
 
-    /// A transaction holding the jobs' advisory lock until it ends.
+    /// A transaction holding the jobs' advisory lock until it ends. Waiting
+    /// for the lock fails after the session's `lock_timeout`
+    /// ([`crate::LOCK_TIMEOUT`]), so a run never waits forever on another.
     async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
         let mut tx = pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx).await?;
@@ -787,5 +789,30 @@ pub(crate) mod tests {
             let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
             assert!(matches!(chart, Err(Error::Corrupt { column: "latency", .. })));
         }
+    }
+
+    /// On Postgres, a run that cannot get the jobs' advisory lock, held by
+    /// another run, fails after the lock timeout instead of waiting forever.
+    /// Run by the crate's Postgres test.
+    pub(crate) async fn a_run_blocked_on_the_lock_gives_up(db: &TestDb) {
+        let store = db.fresh().await;
+        let Pool::Postgres(pool) = &store.pool else { panic!("not Postgres") };
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(super::postgres::LOCK)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = store.roll_up(at(T0)).await.unwrap_err();
+        assert!(started.elapsed() >= crate::LOCK_TIMEOUT, "gave up early: {err}");
+        let lock_timeout = |e: &Error| match e {
+            Error::Db(sqlx::Error::Database(e)) => e.code().as_deref() == Some("55P03"),
+            _ => false,
+        };
+        assert!(lock_timeout(&err), "{err}");
+        other.rollback().await.unwrap();
+        store.roll_up(at(T0)).await.unwrap();
+        store.close().await;
     }
 }

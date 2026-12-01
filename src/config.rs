@@ -168,13 +168,26 @@ impl clap::builder::TypedValueParser for PostgresUrlParser {
         value: &std::ffi::OsStr,
     ) -> Result<PostgresUrl, clap::Error> {
         let name = arg.map_or_else(|| "--database-url".to_owned(), ToString::to_string);
-        value.to_str().ok_or_else(|| "is not UTF-8".to_owned()).and_then(str::parse).map_err(
-            |why: String| {
-                let message = format!("invalid value for {name}: {why}\n");
-                clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd)
-            },
-        )
+        let why = match value.to_str().map(str::parse::<PostgresUrl>) {
+            Some(Ok(url)) => return Ok(url),
+            Some(Err(e)) => with_causes(&e),
+            None => "is not UTF-8".to_owned(),
+        };
+        let message = format!("invalid value for {name}: {why}\n");
+        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd))
     }
+}
+
+/// `e` followed by each of its sources, `: `-separated.
+fn with_causes(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 impl Settings {

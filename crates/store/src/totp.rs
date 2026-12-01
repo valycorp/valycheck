@@ -2,24 +2,68 @@
 
 use std::fmt;
 
+use zeroize::Zeroizing;
+
 use crate::{Result, Store, codec::Columns};
 
+/// In one transaction on `$pool`: runs the statement `$first` and, only
+/// when it changed exactly one row, replaces every recovery code with
+/// `$hashes`; evaluates to whether it did. Rolled back, so nothing changes,
+/// when `$first` changed no row or a query fails. A macro, used inside
+/// `with_pool!`, so it is compiled once per backend like the rest.
+macro_rules! then_replace_recovery_codes {
+    ($pool:ident, $first:expr, $hashes:expr) => {{
+        let mut tx = $pool.begin().await?;
+        if $first.execute(&mut *tx).await?.rows_affected() == 1 {
+            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
+            for hash in $hashes {
+                sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
+                    .bind(hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            true
+        } else {
+            tx.rollback().await?;
+            false
+        }
+    }};
+}
+
 /// The admin's TOTP key, as stored.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct StoredTotp {
-    /// The shared key, raw bytes.
-    pub secret: Vec<u8>,
+    /// The shared key.
+    pub secret: TotpKey,
     /// The newest time step a code was accepted for; codes for it or an
     /// earlier step are refused.
     pub last_step: i64,
 }
 
-impl fmt::Debug for StoredTotp {
+/// A TOTP shared key, raw bytes: a secret that cannot be hashed, so it is
+/// shown as `[redacted]`, has no `Clone` (copy it with
+/// [`TotpKey::expose`] where a copy is needed) and is wiped from memory
+/// when dropped.
+pub struct TotpKey(Zeroizing<Vec<u8>>);
+
+impl TotpKey {
+    /// Wraps the key `bytes`.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// The key's bytes.
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TotpKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoredTotp")
-            .field("secret", &"[redacted]")
-            .field("last_step", &self.last_step)
-            .finish()
+        f.write_str("[redacted]")
     }
 }
 
@@ -35,7 +79,8 @@ impl Store {
             let Some(row) = sqlx::query(sql).fetch_optional(pool).await? else {
                 return Ok(None);
             };
-            Ok(Some(StoredTotp { secret: row.col("secret")?, last_step: row.col("last_step")? }))
+            let secret = TotpKey::new(row.col("secret")?);
+            Ok(Some(StoredTotp { secret, last_step: row.col("last_step")? }))
         })
     }
 
@@ -57,23 +102,14 @@ impl Store {
     ) -> Result<bool> {
         let enable = "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO NOTHING";
-        with_pool!(self, pool => {
-            let mut tx = pool.begin().await?;
-            let done = sqlx::query(enable).bind(secret).bind(step).execute(&mut *tx).await?;
-            if done.rows_affected() != 1 {
-                tx.rollback().await?;
-                return Ok(false);
-            }
-            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
-            for hash in recovery_hashes {
-                sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
-                    .bind(hash)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
+        let done = with_pool!(self, pool => {
+            then_replace_recovery_codes!(
+                pool,
+                sqlx::query(enable).bind(secret).bind(step),
+                recovery_hashes
+            )
         });
-        Ok(true)
+        Ok(done)
     }
 
     /// Records that a code for `step` from the key `secret` was accepted;
@@ -138,23 +174,10 @@ impl Store {
         recovery_hashes: &[String],
     ) -> Result<bool> {
         let key = "UPDATE admin_totp SET secret = secret WHERE id = 1 AND secret = $1";
-        with_pool!(self, pool => {
-            let mut tx = pool.begin().await?;
-            let done = sqlx::query(key).bind(secret).execute(&mut *tx).await?;
-            if done.rows_affected() != 1 {
-                tx.rollback().await?;
-                return Ok(false);
-            }
-            sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
-            for hash in recovery_hashes {
-                sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
-                    .bind(hash)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
+        let done = with_pool!(self, pool => {
+            then_replace_recovery_codes!(pool, sqlx::query(key).bind(secret), recovery_hashes)
         });
-        Ok(true)
+        Ok(done)
     }
 
     /// Turns the second factor off, whatever its key, deleting the key and
@@ -201,7 +224,7 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::StoredTotp;
+    use super::{StoredTotp, TotpKey};
     use crate::test_support::TestDb;
     use crate::{Admin, Store};
 
@@ -228,18 +251,16 @@ pub(crate) mod tests {
             let store = with_admin(db).await;
             assert!(store.enable_totp(b"short", 0, &[]).await.is_err());
             assert!(store.enable_totp(SECRET, 0, &["abc".to_owned()]).await.is_err());
-            assert_eq!(store.totp().await.unwrap(), None);
+            assert!(store.totp().await.unwrap().is_none());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
         }
 
         async fn enable_accept_and_disable(db) {
             let store = with_admin(db).await;
-            assert_eq!(store.totp().await.unwrap(), None);
+            assert!(store.totp().await.unwrap().is_none());
             assert!(store.enable_totp(SECRET, 10, &[hash('a'), hash('b')]).await.unwrap());
-            assert_eq!(
-                store.totp().await.unwrap(),
-                Some(StoredTotp { secret: SECRET.to_vec(), last_step: 10 })
-            );
+            let stored = store.totp().await.unwrap().unwrap();
+            assert_eq!((stored.secret.expose(), stored.last_step), (SECRET, 10));
             assert_eq!(store.recovery_codes_left().await.unwrap(), 2);
 
             assert!(!store.accept_totp_step(SECRET, 10).await.unwrap(), "the confirming code's step");
@@ -265,7 +286,7 @@ pub(crate) mod tests {
             assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
             assert!(store.disable_totp_key(SECRET).await.unwrap());
             assert!(!store.disable_totp().await.unwrap());
-            assert_eq!(store.totp().await.unwrap(), None);
+            assert!(store.totp().await.unwrap().is_none());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
 
             // Off already: codes stored meanwhile are not touched.
@@ -302,13 +323,14 @@ pub(crate) mod tests {
             assert!(store.use_recovery_code(&hash('c')).await.unwrap(), "new codes work");
             assert!(store.replace_recovery_codes(SECRET, &["short".to_owned()]).await.is_err());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 2, "a failed replace changes nothing");
-            assert_eq!(store.totp().await.unwrap().unwrap().secret, SECRET);
+            assert_eq!(store.totp().await.unwrap().unwrap().secret.expose(), SECRET);
         }
     }
 
     #[test]
     fn debug_hides_the_secret() {
-        let shown = format!("{:?}", StoredTotp { secret: SECRET.to_vec(), last_step: 1 });
+        let shown =
+            format!("{:?}", StoredTotp { secret: TotpKey::new(SECRET.to_vec()), last_step: 1 });
         assert!(!shown.contains("49, 50") && shown.contains("redacted"), "{shown}");
     }
 }

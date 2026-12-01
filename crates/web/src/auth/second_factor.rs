@@ -94,7 +94,7 @@ async fn check(
 ) -> Result<Verdict, Failure> {
     match Input::parse(typed) {
         Input::Code(code) => {
-            let secret = Secret::from_bytes(totp.secret.clone());
+            let secret = Secret::from_bytes(totp.secret.expose().to_vec());
             let now = totp::step_at(now);
             let used = u64::try_from(totp.last_step).ok();
             let Some(step) = secret.matching_step(code, now, used) else {
@@ -104,7 +104,7 @@ async fn check(
             let step = i64::try_from(step).map_err(internal)?;
             // Another request may have used the step, or replaced the key,
             // since `totp` was read.
-            if store.accept_totp_step(&totp.secret, step).await.map_err(internal)? {
+            if store.accept_totp_step(totp.secret.expose(), step).await.map_err(internal)? {
                 Ok(Verdict::Accepted)
             } else {
                 Ok(Verdict::Refused(USED_CODE))
@@ -292,7 +292,7 @@ async fn disable(
     };
     // Only the key the code was checked against: another session may have
     // replaced it since.
-    state.store.disable_totp_key(&totp.secret).await.map_err(internal)?;
+    state.store.disable_totp_key(totp.secret.expose()).await.map_err(internal)?;
     Ok(Redirect::to("/account").into_response())
 }
 
@@ -313,7 +313,7 @@ async fn regenerate(
     let hashes: Vec<String> = codes.iter().map(|code| totp::recovery_hash(code)).collect();
     // Only for the key the code was checked against: another session may
     // have replaced it since, and these codes were then never stored.
-    if !state.store.replace_recovery_codes(&totp.secret, &hashes).await.map_err(internal)? {
+    if !state.store.replace_recovery_codes(totp.secret.expose(), &hashes).await.map_err(internal)? {
         return Ok(Redirect::to("/account").into_response());
     }
     Ok(views::account::recovery_codes(&codes).into_response())

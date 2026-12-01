@@ -196,7 +196,7 @@ async fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
         let Some(name) = name.to_str() else { continue };
         if is_backup(name) {
             backups.push(name.to_owned());
-        } else if name.strip_suffix(PARTIAL).is_some_and(is_backup) {
+        } else if is_partial(name) {
             partial.push(name.to_owned());
         }
     }
@@ -205,6 +205,16 @@ async fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
         tokio::fs::remove_file(dir.join(name)).await?;
     }
     Ok(doomed.len())
+}
+
+/// Whether `name` is the copy of an unfinished scheduled backup: the
+/// backup's name, a tag the store adds so concurrent runs never share one,
+/// and `PARTIAL` (`<backup>.<tag>.partial`). The untagged
+/// `<backup>.partial` that older versions left is one too.
+fn is_partial(name: &str) -> bool {
+    name.strip_suffix(PARTIAL).is_some_and(|rest| {
+        is_backup(rest) || rest.rsplit_once('.').is_some_and(|(backup, _tag)| is_backup(backup))
+    })
 }
 
 /// Whether `name` is a scheduled backup's file name.
@@ -269,6 +279,24 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_scheduled_backups_are_partial() {
+        for partial in [
+            "valycheck-20261129T150000Z.db.partial",
+            "valycheck-20261129T150000Z.db.4242-0.partial",
+        ] {
+            assert!(is_partial(partial), "{partial}");
+        }
+        for other in [
+            "valycheck-20261129T150000Z.db",
+            "mine.db.4242-0.partial",
+            "valycheck-latest.db.4242-0.partial",
+            "notes.partial",
+        ] {
+            assert!(!is_partial(other), "{other}");
+        }
+    }
+
+    #[test]
     fn the_interval_is_at_least_a_minute() {
         assert_eq!("1m".parse::<Every>().unwrap().as_duration(), Duration::from_mins(1));
         assert_eq!("1d".parse::<Every>().unwrap().to_string(), "1d");
@@ -285,6 +313,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
         std::fs::write(dir.join("valycheck-20250101T000000Z.db.partial"), "crash").unwrap();
+        std::fs::write(dir.join("valycheck-20250102T000000Z.db.7-0.partial"), "crash").unwrap();
 
         for minute in 0..5 {
             run_once(&store, &dir, keep(3), at(&format!("2026-11-29T15:0{minute}:00Z"))).await;

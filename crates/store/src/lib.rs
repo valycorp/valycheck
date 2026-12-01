@@ -88,19 +88,30 @@ use sqlx::{
 
 pub use admin::Admin;
 pub use alerts::{SendRecord, StoredAlert};
-pub use database::{Database, PostgresUrl};
+pub use database::{Database, PostgresUrl, PostgresUrlError};
 pub use error::Error;
 pub use maintenance::StoredWindow;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use sessions::Sessions;
 pub use tokens::{ApiToken, NewToken, Scope, UnknownScope};
-pub use totp::StoredTotp;
+pub use totp::{StoredTotp, TotpKey};
 
 /// The result of a store operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// How long a connection waits for another writer before giving up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a Postgres statement waits for a lock (a row's, or the rollup
+/// jobs' advisory lock) before it fails: the Postgres counterpart of
+/// [`BUSY_TIMEOUT`]. Set as the session's `lock_timeout`.
+const LOCK_TIMEOUT: Duration = BUSY_TIMEOUT;
+
+/// How long a Postgres statement may run before the server cancels it, so a
+/// stalled server or query fails the call instead of hanging it. Set as the
+/// session's `statement_timeout`; generous, as a rollup or prune over a
+/// large table is one statement.
+const STATEMENT_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// A handle to the database: a connection pool, cheap to clone.
 #[derive(Debug, Clone)]
@@ -126,7 +137,9 @@ impl Store {
         match database {
             Database::Sqlite(path) => Self::open(path).await,
             Database::Postgres(url) => {
-                let pool = PgPoolOptions::new().connect_with(url.options()?).await?;
+                let options = url.options()?;
+                tracing::info!(database = %url, tls = ?options.get_ssl_mode(), "connecting to Postgres");
+                let pool = PgPoolOptions::new().connect_with(options).await?;
                 sqlx::migrate!("./migrations-postgres").run(&pool).await?;
                 Ok(Self { pool: Pool::Postgres(pool) })
             }
@@ -190,6 +203,7 @@ mod tests {
             eprintln!("postgres: {name}");
             case(&db).await;
         }
+        rollup::tests::a_run_blocked_on_the_lock_gives_up(&db).await;
         let store = db.fresh().await;
         let dest = std::env::temp_dir().join("valycheck-postgres-backup.db");
         let err = store.backup(&dest).await.unwrap_err();
