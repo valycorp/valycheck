@@ -8,27 +8,33 @@
 //! and records the broker certificate's expiry.
 
 use std::{
+    fmt, io,
     sync::atomic::{AtomicU64, Ordering},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use jiff::Timestamp;
-use percent_encoding::percent_decode_str;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::TcpStream,
     time,
 };
-use url::Url;
 use valycheck_core::{MqttCheck, Outcome, Verdict};
 
-use crate::{down, tls};
+use crate::{
+    down,
+    endpoint::{ConnectError, Endpoint, Schemes, UrlError},
+    tls::Alpn,
+};
 
 /// The port of an `mqtt://` URL that names none.
 const DEFAULT_PORT: u16 = 1883;
 
 /// The port of an `mqtts://` URL that names none.
 const DEFAULT_TLS_PORT: u16 = 8883;
+
+/// `mqtt://`, and `mqtts://` over TLS.
+const SCHEMES: Schemes =
+    Schemes { plain: "mqtt", secure: "mqtts", port: DEFAULT_PORT, secure_port: DEFAULT_TLS_PORT };
 
 /// The largest packet read; a broker sending a larger one is down.
 const MAX_PACKET: usize = 1 << 20;
@@ -43,13 +49,75 @@ const SUBACK: u8 = 9;
 
 /// What the URL asks for: where to connect, and as whom.
 struct Target {
-    host: String,
-    port: u16,
-    /// Whether to speak MQTT over TLS (`mqtts://`).
-    tls: bool,
+    endpoint: Endpoint,
     /// The username (possibly empty) and the password, when the URL has them.
     login: Option<(String, Option<String>)>,
 }
+
+/// Why the check is down; its `Display` is the reason.
+#[derive(Debug)]
+enum Error {
+    Url(UrlError),
+    Path,
+    Connect(ConnectError),
+    FieldTooLong,
+    PacketTooLarge,
+    Send {
+        what: &'static str,
+        source: io::Error,
+    },
+    Closed {
+        after: &'static str,
+    },
+    Read {
+        after: &'static str,
+        source: io::Error,
+    },
+    MalformedLength,
+    Oversized(usize),
+    NotConnack(u8),
+    /// A `CONNACK` with this non-zero return code.
+    Refused(u8),
+    ShortConnack,
+    SubscriptionRefused(String),
+    ShortSuback,
+    MalformedPublish,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Url(err) => write!(f, "{err}"),
+            Self::Path => f.write_str("it must not have a path"),
+            Self::Connect(err) => write!(f, "{err}"),
+            Self::FieldTooLong => f.write_str("a field is longer than 65535 bytes"),
+            Self::PacketTooLarge => f.write_str("the packet is too large"),
+            Self::Send { what, source } => write!(f, "sending {what} failed: {source}"),
+            Self::Closed { after } => write!(f, "the broker closed the connection after {after}"),
+            Self::Read { after, source } => {
+                write!(f, "reading the reply to {after} failed: {source}")
+            }
+            Self::MalformedLength => f.write_str("the broker sent a malformed packet length"),
+            Self::Oversized(len) => {
+                write!(f, "the broker sent a {len}-byte packet, over the 1 MiB limit")
+            }
+            Self::NotConnack(kind) => {
+                write!(f, "expected CONNACK, the broker sent packet type {kind}")
+            }
+            Self::Refused(code) => {
+                write!(f, "the broker refused the connection: {}", refusal(*code))
+            }
+            Self::ShortConnack => f.write_str("the broker sent a short CONNACK"),
+            Self::SubscriptionRefused(topic) => {
+                write!(f, "the broker refused the subscription to `{topic}`")
+            }
+            Self::ShortSuback => f.write_str("the broker sent a short SUBACK"),
+            Self::MalformedPublish => f.write_str("the broker sent a malformed PUBLISH"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Connects to the check's broker and, when it names a topic, waits for a
 /// message on it.
@@ -64,7 +132,7 @@ pub(crate) async fn run(check: &MqttCheck) -> Outcome {
     let result = time::timeout(timeout, session(&target, check, &mut progress)).await;
     let verdict = match (result, &check.subscription) {
         (Ok(Ok(())), _) => Verdict::Up,
-        (Ok(Err(reason)), _) => Verdict::Down { reason },
+        (Ok(Err(err)), _) => Verdict::Down { reason: err.to_string() },
         (Err(_elapsed), Some(sub)) if progress.subscribed => Verdict::Down {
             reason: match (sub.topic(), sub.contains()) {
                 (topic, Some(text)) => {
@@ -89,48 +157,24 @@ struct Progress {
     subscribed: bool,
 }
 
-fn target(url: &str) -> Result<Target, String> {
-    let url = Url::parse(url).map_err(|e| e.to_string())?;
-    let (tls, default_port) = match url.scheme() {
-        "mqtt" => (false, DEFAULT_PORT),
-        "mqtts" => (true, DEFAULT_TLS_PORT),
-        other => return Err(format!("the scheme must be mqtt or mqtts, not {other}")),
-    };
-    let host = url.host_str().filter(|h| !h.is_empty()).ok_or("no host")?;
-    if !matches!(url.path(), "" | "/") {
-        return Err("it must not have a path".to_owned());
+fn target(url: &str) -> Result<Target, Error> {
+    let endpoint = Endpoint::parse(url, SCHEMES).map_err(Error::Url)?;
+    if !matches!(endpoint.url.path(), "" | "/") {
+        return Err(Error::Path);
     }
-    let decode = |text: &str| {
-        percent_decode_str(text).decode_utf8().map(String::from).map_err(|e| e.to_string())
-    };
-    let password = url.password().map(decode).transpose()?;
-    let login = match (url.username(), password) {
+    let password = endpoint.password().map_err(Error::Url)?;
+    let login = match (endpoint.url.username(), password) {
         ("", None) => None,
-        (user, password) => Some((decode(user)?, password)),
+        (_, password) => Some((endpoint.username().map_err(Error::Url)?, password)),
     };
-    Ok(Target {
-        host: host.trim_start_matches('[').trim_end_matches(']').to_owned(),
-        port: url.port().unwrap_or(default_port),
-        tls,
-        login,
-    })
+    Ok(Target { endpoint, login })
 }
 
 /// Connects, over TLS for `mqtts://`, and runs the conversation.
-async fn session(
-    target: &Target,
-    check: &MqttCheck,
-    progress: &mut Progress,
-) -> Result<(), String> {
-    let addr = format!("{}:{}", target.host, target.port);
-    let tcp = TcpStream::connect((target.host.as_str(), target.port))
-        .await
-        .map_err(|e| format!("connecting to {addr} failed: {e}"))?;
-    if !target.tls {
-        return conversation(BufReader::new(tcp), target, check, progress).await;
-    }
-    let stream = tls::connect(tcp, &target.host, check.tls).await?;
-    progress.cert_expires_at = tls::expiry(&stream);
+async fn session(target: &Target, check: &MqttCheck, progress: &mut Progress) -> Result<(), Error> {
+    let (stream, expires_at) =
+        target.endpoint.connect(check.tls, Alpn::None).await.map_err(Error::Connect)?;
+    progress.cert_expires_at = expires_at;
     conversation(BufReader::new(stream), target, check, progress).await
 }
 
@@ -141,19 +185,19 @@ async fn conversation<S: AsyncRead + AsyncWrite + Unpin>(
     target: &Target,
     check: &MqttCheck,
     progress: &mut Progress,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let keep_alive = check.timeout.as_duration().as_secs().saturating_add(1);
     send(&mut conn, "CONNECT", &connect(target, u16::try_from(keep_alive).unwrap_or(u16::MAX))?)
         .await?;
     let (first, body) = read(&mut conn, "CONNECT").await?;
     let kind = first.checked_shr(4).unwrap_or_default();
     if kind != CONNACK {
-        return Err(format!("expected CONNACK, the broker sent packet type {kind}"));
+        return Err(Error::NotConnack(kind));
     }
     match body.get(1) {
         Some(0) => {}
-        Some(&code) => return Err(format!("the broker refused the connection: {}", refusal(code))),
-        None => return Err("the broker sent a short CONNACK".to_owned()),
+        Some(&code) => return Err(Error::Refused(code)),
+        None => return Err(Error::ShortConnack),
     }
     if let Some(sub) = &check.subscription {
         send(&mut conn, "SUBSCRIBE", &subscribe(sub.topic())?).await?;
@@ -171,19 +215,17 @@ async fn wait_for_message<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     topic: &str,
     contains: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     loop {
         let (first, body) = read(conn, "SUBSCRIBE").await?;
         match first.checked_shr(4).unwrap_or_default() {
             SUBACK => match body.get(2) {
-                Some(0x80) => {
-                    return Err(format!("the broker refused the subscription to `{topic}`"));
-                }
+                Some(0x80) => return Err(Error::SubscriptionRefused(topic.to_owned())),
                 Some(_) => {}
-                None => return Err("the broker sent a short SUBACK".to_owned()),
+                None => return Err(Error::ShortSuback),
             },
             PUBLISH => {
-                let payload = payload(first, &body).ok_or("the broker sent a malformed PUBLISH")?;
+                let payload = payload(first, &body).ok_or(Error::MalformedPublish)?;
                 let text = String::from_utf8_lossy(payload);
                 if contains.is_none_or(|wanted| text.contains(wanted)) {
                     return Ok(());
@@ -217,7 +259,7 @@ fn refusal(code: u8) -> String {
 
 /// A `CONNECT` packet: a clean session with a fresh client id, logging in
 /// as the URL says.
-fn connect(target: &Target, keep_alive: u16) -> Result<Vec<u8>, String> {
+fn connect(target: &Target, keep_alive: u16) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     put_str(&mut body, b"MQTT")?;
     body.push(4); // protocol level: 3.1.1
@@ -241,7 +283,7 @@ fn connect(target: &Target, keep_alive: u16) -> Result<Vec<u8>, String> {
 }
 
 /// A `SUBSCRIBE` packet for `topic` at `QoS` 0.
-fn subscribe(topic: &str) -> Result<Vec<u8>, String> {
+fn subscribe(topic: &str) -> Result<Vec<u8>, Error> {
     let mut body = PACKET_ID.to_be_bytes().to_vec();
     put_str(&mut body, topic.as_bytes())?;
     body.push(0);
@@ -261,17 +303,17 @@ fn client_id() -> String {
 }
 
 /// Appends `text` with its two-byte length.
-fn put_str(out: &mut Vec<u8>, text: &[u8]) -> Result<(), String> {
-    let len = u16::try_from(text.len()).map_err(|_| "a field is longer than 65535 bytes")?;
+fn put_str(out: &mut Vec<u8>, text: &[u8]) -> Result<(), Error> {
+    let len = u16::try_from(text.len()).map_err(|_| Error::FieldTooLong)?;
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(text);
     Ok(())
 }
 
 /// A packet: the first header byte, the body's length and the body.
-fn packet(first: u8, body: &[u8]) -> Result<Vec<u8>, String> {
+fn packet(first: u8, body: &[u8]) -> Result<Vec<u8>, Error> {
     if body.len() > MAX_PACKET {
-        return Err("the packet is too large".to_owned());
+        return Err(Error::PacketTooLarge);
     }
     let mut out = vec![first];
     let mut len = body.len();
@@ -290,10 +332,10 @@ fn packet(first: u8, body: &[u8]) -> Result<Vec<u8>, String> {
 
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
-    what: &str,
+    what: &'static str,
     packet: &[u8],
-) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("sending {what} failed: {e}");
+) -> Result<(), Error> {
+    let failed = |source| Error::Send { what, source };
     // Over TLS, a flush is what sends the last record.
     conn.get_mut().write_all(packet).await.map_err(failed)?;
     conn.get_mut().flush().await.map_err(failed)
@@ -304,13 +346,13 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
 /// answers, for the reasons.
 async fn read<S: AsyncRead + Unpin>(
     conn: &mut BufReader<S>,
-    after: &str,
-) -> Result<(u8, Vec<u8>), String> {
-    let failed = |e: std::io::Error| {
-        if e.kind() == std::io::ErrorKind::UnexpectedEof {
-            format!("the broker closed the connection after {after}")
+    after: &'static str,
+) -> Result<(u8, Vec<u8>), Error> {
+    let failed = |source: io::Error| {
+        if source.kind() == io::ErrorKind::UnexpectedEof {
+            Error::Closed { after }
         } else {
-            format!("reading the reply to {after} failed: {e}")
+            Error::Read { after, source }
         }
     };
     let first = conn.read_u8().await.map_err(failed)?;
@@ -325,10 +367,10 @@ async fn read<S: AsyncRead + Unpin>(
         }
     }
     if !complete {
-        return Err("the broker sent a malformed packet length".to_owned());
+        return Err(Error::MalformedLength);
     }
     if len > MAX_PACKET {
-        return Err(format!("the broker sent a {len}-byte packet, over the 1 MiB limit"));
+        return Err(Error::Oversized(len));
     }
     let mut body = vec![0; len];
     conn.read_exact(&mut body).await.map_err(failed)?;
@@ -578,14 +620,14 @@ mod tests {
 
     #[test]
     fn urls_parse_into_targets() {
-        let plain = target("mqtt://broker").unwrap();
+        let plain = target("mqtt://broker").unwrap().endpoint;
         assert_eq!((plain.host.as_str(), plain.port, plain.tls), ("broker", DEFAULT_PORT, false));
-        assert!(plain.login.is_none());
-        let secure = target("mqtts://broker").unwrap();
+        assert!(target("mqtt://broker").unwrap().login.is_none());
+        let secure = target("mqtts://broker").unwrap().endpoint;
         assert_eq!((secure.port, secure.tls), (DEFAULT_TLS_PORT, true));
-        assert_eq!(target("mqtts://broker:8884").unwrap().port, 8884);
+        assert_eq!(target("mqtts://broker:8884").unwrap().endpoint.port, 8884);
         let full = target("mqtt://:p%3Aw@[::1]:1884/").unwrap();
-        assert_eq!((full.host.as_str(), full.port), ("::1", 1884));
+        assert_eq!((full.endpoint.host.as_str(), full.endpoint.port), ("::1", 1884));
         assert_eq!(full.login, Some((String::new(), Some("p:w".to_owned()))));
         for (url, error) in [
             ("mqtt:///x", "no host"),
@@ -593,7 +635,7 @@ mod tests {
             ("mqtt://broker:99999", "invalid port number"),
             ("ws://broker", "the scheme must be mqtt or mqtts, not ws"),
         ] {
-            assert_eq!(target(url).err().as_deref(), Some(error), "{url}");
+            assert_eq!(target(url).err().map(|e| e.to_string()).as_deref(), Some(error), "{url}");
         }
     }
 

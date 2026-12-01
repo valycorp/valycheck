@@ -12,10 +12,9 @@ use hickory_resolver::{
     net::{NetError, runtime::TokioRuntimeProvider},
     proto::rr::RecordType as WireType,
 };
-use tokio::time;
 use valycheck_core::{DnsCheck, Outcome, RecordType};
 
-use crate::{down, up};
+use crate::{down, up, within};
 
 /// Looks up the check's name and judges the answer.
 pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
@@ -25,13 +24,12 @@ pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
         Err(err) => return down(format!("cannot set up the DNS resolver: {err}")),
     };
     let start = Instant::now();
-    let lookup = match time::timeout(timeout, resolver.lookup(check.name.as_str(), record)).await {
-        Ok(Ok(lookup)) => lookup,
-        Ok(Err(err)) => return down(format!("{record} lookup of {} failed: {err}", check.name)),
-        Err(_elapsed) => {
-            return down(format!("{record} lookup of {} timed out after {timeout:?}", check.name));
-        }
-    };
+    let what = format!("{record} lookup of {}", check.name);
+    let lookup =
+        match within(timeout, Some(&what), resolver.lookup(check.name.as_str(), record)).await {
+            Ok(lookup) => lookup,
+            Err(outcome) => return outcome,
+        };
     let latency = start.elapsed();
     // A lookup that followed a CNAME also answers with the CNAME: keep only the
     // records of the type asked for.

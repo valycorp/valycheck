@@ -1,7 +1,7 @@
 //! The WebSocket check: the upgrade handshake on a fresh connection then,
 //! when the check asks for it, one text message sent and one reply read.
 //!
-//! TLS (`wss://`) is set up here with tokio-rustls on the ring provider,
+//! TLS (`wss://`) is set up by [`crate::tls`], offering HTTP/1.1 in ALPN and
 //! verifying with the platform verifier as the HTTP check's reqwest does, so
 //! the server certificate's expiry is seen as the HTTP check sees it.
 //! tungstenite only speaks the WebSocket protocol over the stream. The
@@ -10,149 +10,122 @@
 //! are capped at [`MAX_BODY`]; the check's timeout covers everything from
 //! the TCP connect to the reply.
 
-use std::{
-    sync::{Arc, LazyLock},
-    time::Instant,
-};
+use std::{fmt, time::Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use jiff::Timestamp;
-use rustls::{
-    ClientConfig, DigitallySignedStruct, SignatureScheme,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::WebPkiSupportedAlgorithms,
-    pki_types::{CertificateDer, ServerName, UnixTime},
-};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-    time,
-};
-use tokio_rustls::TlsConnector;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::{
     WebSocketStream, client_async_with_config,
     tungstenite::{
         self, Message,
         client::IntoClientRequest,
+        http::StatusCode,
         protocol::{CloseFrame, WebSocketConfig},
     },
 };
 use url::Url;
-use valycheck_core::{Outcome, TlsPolicy, Verdict, WebSocketCheck};
+use valycheck_core::{Outcome, WebSocketCheck};
 
 use crate::{
     down,
-    http::{MAX_BODY, header_map},
-    not_after,
+    endpoint::{ConnectError, Endpoint, Schemes},
+    finish,
+    http::{HeaderError, MAX_BODY, header_map},
+    tls::Alpn,
 };
 
 /// The most characters of a reply a down reason quotes.
 const MAX_SHOWN: usize = 100;
 
-/// One TLS configuration per policy, built on first use and shared.
-static VERIFYING: LazyLock<Result<Arc<ClientConfig>, String>> =
-    LazyLock::new(|| tls_config(TlsPolicy::Verify));
-static INSECURE: LazyLock<Result<Arc<ClientConfig>, String>> =
-    LazyLock::new(|| tls_config(TlsPolicy::Insecure));
+/// `ws://`, and `wss://` over TLS, on the HTTP ports.
+const SCHEMES: Schemes = Schemes { plain: "ws", secure: "wss", port: 80, secure_port: 443 };
 
-/// Where the URL points.
-struct Target {
-    /// The URL as parsed, so a Unicode host name is in its Punycode form.
-    url: Url,
-    host: String,
-    port: u16,
-    tls: bool,
+/// Why the check is down; its `Display` is the reason.
+#[derive(Debug)]
+enum Error {
+    Connect(ConnectError),
+    Request(Box<tungstenite::Error>),
+    Header(HeaderError),
+    /// The server answered the upgrade with this status instead.
+    Rejected(StatusCode),
+    Handshake(Box<tungstenite::Error>),
+    Send(Box<tungstenite::Error>),
+    Read(Box<tungstenite::Error>),
+    /// The reply, which lacks the expected text.
+    Mismatch {
+        reply: String,
+        expected: String,
+    },
+    /// The server closed the connection, with this close frame if any.
+    Closed(Option<CloseFrame>),
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect(err) => write!(f, "{err}"),
+            Self::Request(err) => write!(f, "invalid upgrade request: {err}"),
+            Self::Header(err) => write!(f, "{err}"),
+            Self::Rejected(status) => {
+                write!(f, "the server answered {status} instead of switching protocols")
+            }
+            Self::Handshake(err) => write!(f, "the WebSocket handshake failed: {err}"),
+            Self::Send(err) => write!(f, "sending the message failed: {err}"),
+            Self::Read(err) => write!(f, "reading the reply failed: {err}"),
+            Self::Mismatch { reply, expected } => {
+                write!(f, "the reply `{}` does not contain `{expected}`", shown(reply))
+            }
+            Self::Closed(frame) => closed(f, frame.as_ref()),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Connects to the check's URL, upgrades and, when asked, exchanges one
 /// message.
 pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
-    let target = match target(&check.url) {
-        Ok(target) => target,
+    let endpoint = match Endpoint::parse(&check.url, SCHEMES) {
+        Ok(endpoint) => endpoint,
         Err(reason) => return down(format!("invalid WebSocket URL: {reason}")),
     };
-    let timeout = check.timeout.as_duration();
     let start = Instant::now();
     // Set once TLS is up, so a check that fails after it still reports the
     // certificate's expiry, as the HTTP check does.
     let mut cert_expires_at = None;
-    let verdict = match time::timeout(timeout, session(check, &target, &mut cert_expires_at)).await
-    {
-        Ok(Ok(())) => Verdict::Up,
-        Ok(Err(reason)) => Verdict::Down { reason },
-        Err(_elapsed) => Verdict::Down { reason: format!("timed out after {timeout:?}") },
+    let session = async {
+        let (stream, expires_at) =
+            endpoint.connect(check.tls, Alpn::Http1).await.map_err(Error::Connect)?;
+        cert_expires_at = expires_at;
+        exchange(check, &endpoint.url, stream).await
     };
-    let latency = (verdict == Verdict::Up).then(|| start.elapsed());
-    Outcome { verdict, latency, cert_expires_at }
-}
-
-fn target(url: &str) -> Result<Target, String> {
-    let url = Url::parse(url).map_err(|e| e.to_string())?;
-    let tls = match url.scheme() {
-        "ws" => false,
-        "wss" => true,
-        other => return Err(format!("the scheme must be ws or wss, not {other}")),
-    };
-    let host = url.host_str().filter(|h| !h.is_empty()).ok_or("no host")?;
-    let port = url.port_or_known_default().ok_or("no port")?;
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_owned();
-    Ok(Target { url, host, port, tls })
-}
-
-/// Connects, over TLS for `wss://`, and runs the exchange, setting
-/// `cert_expires_at` to the server certificate's expiry once TLS is up.
-async fn session(
-    check: &WebSocketCheck,
-    target: &Target,
-    cert_expires_at: &mut Option<Timestamp>,
-) -> Result<(), String> {
-    let host = target.host.as_str();
-    let tcp = TcpStream::connect((host, target.port))
-        .await
-        .map_err(|e| format!("connecting to {host}:{} failed: {e}", target.port))?;
-    if !target.tls {
-        return exchange(check, &target.url, tcp).await;
-    }
-    let config = match check.tls {
-        TlsPolicy::Verify => &*VERIFYING,
-        TlsPolicy::Insecure => &*INSECURE,
-    };
-    let config = config.as_ref().map_err(|e| format!("cannot set up TLS: {e}"))?;
-    let name = ServerName::try_from(host.to_owned())
-        .map_err(|e| format!("`{host}` is not a TLS server name: {e}"))?;
-    let tls = TlsConnector::from(Arc::clone(config))
-        .connect(name, tcp)
-        .await
-        .map_err(|e| format!("TLS handshake failed: {e}"))?;
-    *cert_expires_at =
-        tls.get_ref().1.peer_certificates().and_then(<[_]>::first).and_then(|der| not_after(der));
-    exchange(check, &target.url, tls).await
+    let mut outcome = finish(check.timeout.as_duration(), start, session).await;
+    outcome.cert_expires_at = cert_expires_at;
+    outcome
 }
 
 /// The upgrade handshake on `stream`, then the message and the reply the
 /// check asks for.
-async fn exchange<S>(check: &WebSocketCheck, url: &Url, stream: S) -> Result<(), String>
+async fn exchange<S>(check: &WebSocketCheck, url: &Url, stream: S) -> Result<(), Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut request =
-        url.as_str().into_client_request().map_err(|e| format!("invalid upgrade request: {e}"))?;
+        url.as_str().into_client_request().map_err(|e| Error::Request(Box::new(e)))?;
     // Replaces a header the request already has (`Host`); `check_rules`
     // keeps the handshake's own out.
-    request.headers_mut().extend(header_map(&check.headers)?);
+    request.headers_mut().extend(header_map(&check.headers).map_err(Error::Header)?);
     let config =
         WebSocketConfig::default().max_message_size(Some(MAX_BODY)).max_frame_size(Some(MAX_BODY));
     let (mut ws, _response) =
         client_async_with_config(request, stream, Some(config)).await.map_err(handshake_failed)?;
     if let Some(text) = &check.send {
-        ws.send(Message::text(text.as_str()))
-            .await
-            .map_err(|e| format!("sending the message failed: {e}"))?;
+        ws.send(Message::text(text.as_str())).await.map_err(|e| Error::Send(Box::new(e)))?;
     }
     if let Some(expected) = &check.expect {
         let reply = first_reply(&mut ws).await?;
         if !reply.contains(expected.as_str()) {
-            return Err(format!("the reply `{}` does not contain `{expected}`", shown(&reply)));
+            return Err(Error::Mismatch { reply, expected: expected.clone() });
         }
     }
     // The check has passed: a server that drops the connection without
@@ -161,38 +134,37 @@ where
     Ok(())
 }
 
-fn handshake_failed(err: tungstenite::Error) -> String {
+fn handshake_failed(err: tungstenite::Error) -> Error {
     match err {
-        tungstenite::Error::Http(response) => {
-            format!("the server answered {} instead of switching protocols", response.status())
-        }
-        err => format!("the WebSocket handshake failed: {err}"),
+        tungstenite::Error::Http(response) => Error::Rejected(response.status()),
+        err => Error::Handshake(Box::new(err)),
     }
 }
 
 /// The first text or binary message (binary read as UTF-8, lossily);
 /// pings and pongs are skipped.
-async fn first_reply<S>(ws: &mut WebSocketStream<S>) -> Result<String, String>
+async fn first_reply<S>(ws: &mut WebSocketStream<S>) -> Result<String, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     while let Some(message) = ws.next().await {
-        match message.map_err(|e| format!("reading the reply failed: {e}"))? {
+        match message.map_err(|e| Error::Read(Box::new(e)))? {
             Message::Text(text) => return Ok(text.as_str().to_owned()),
             Message::Binary(data) => return Ok(String::from_utf8_lossy(&data).into_owned()),
-            Message::Close(frame) => return Err(closed(frame.as_ref())),
+            Message::Close(frame) => return Err(Error::Closed(frame)),
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
         }
     }
-    Err(closed(None))
+    Err(Error::Closed(None))
 }
 
-fn closed(frame: Option<&CloseFrame>) -> String {
+/// Writes why the exchange ended with the server closing the connection.
+fn closed(f: &mut fmt::Formatter<'_>, frame: Option<&CloseFrame>) -> fmt::Result {
     let reason = "the server closed the connection before replying";
     match frame {
-        Some(frame) if frame.reason.is_empty() => format!("{reason} (code {})", frame.code),
-        Some(frame) => format!("{reason} (code {}: {})", frame.code, shown(&frame.reason)),
-        None => reason.to_owned(),
+        Some(frame) if frame.reason.is_empty() => write!(f, "{reason} (code {})", frame.code),
+        Some(frame) => write!(f, "{reason} (code {}: {})", frame.code, shown(&frame.reason)),
+        None => f.write_str(reason),
     }
 }
 
@@ -201,67 +173,6 @@ fn shown(text: &str) -> String {
     match text.char_indices().nth(MAX_SHOWN) {
         Some((end, _)) => format!("{}…", text.get(..end).unwrap_or(text)),
         None => text.to_owned(),
-    }
-}
-
-fn tls_config(policy: TlsPolicy) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier: Arc<dyn ServerCertVerifier> = match policy {
-        TlsPolicy::Verify => Arc::new(
-            rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
-                .map_err(|e| e.to_string())?,
-        ),
-        TlsPolicy::Insecure => Arc::new(AcceptAnyCert(provider.signature_verification_algorithms)),
-    };
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    // The upgrade is an HTTP/1.1 request.
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
-}
-
-/// The `insecure` policy: any certificate is accepted (self-signed,
-/// expired, another host's), though the handshake signatures are still
-/// checked against it.
-#[derive(Debug)]
-struct AcceptAnyCert(WebPkiSupportedAlgorithms);
-
-impl ServerCertVerifier for AcceptAnyCert {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_schemes()
     }
 }
 
@@ -281,8 +192,9 @@ mod tests {
         response::IntoResponse,
         routing::get,
     };
-    use tokio::net::TcpListener;
-    use valycheck_core::Interval;
+    use jiff::Timestamp;
+    use tokio::{net::TcpListener, time};
+    use valycheck_core::{Interval, TlsPolicy, Verdict};
 
     use super::*;
     use crate::{
@@ -480,6 +392,10 @@ mod tests {
         assert!(!reason(&outcome).contains("s3cret"), "{outcome:?}");
     }
 
+    fn target(url: &str) -> Result<Endpoint, crate::endpoint::UrlError> {
+        Endpoint::parse(url, SCHEMES)
+    }
+
     #[test]
     fn urls_parse_into_targets() {
         let plain = target("ws://example.com/ws").unwrap();
@@ -488,7 +404,7 @@ mod tests {
         assert_eq!((secure.host.as_str(), secure.port, secure.tls), ("::1", 443, true));
         assert_eq!(target("wss://h:8443").unwrap().port, 8443);
         assert_eq!(
-            target("http://h/ws").err().as_deref(),
+            target("http://h/ws").err().map(|e| e.to_string()).as_deref(),
             Some("the scheme must be ws or wss, not http")
         );
         assert!(target("ws//h").is_err());

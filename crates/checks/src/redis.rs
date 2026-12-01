@@ -5,21 +5,25 @@
 //! client library. A `rediss://` URL connects over TLS, checking the
 //! certificate as the check's `tls` policy says, and records its expiry.
 
-use std::time::Instant;
+use std::{fmt, io, time::Instant};
 
 use jiff::Timestamp;
-use percent_encoding::percent_decode_str;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::TcpStream,
-};
-use url::Url;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use valycheck_core::{Outcome, RedisCheck, TlsPolicy};
 
-use crate::{down, sql::finish, tls};
+use crate::{
+    down,
+    endpoint::{ConnectError, Endpoint, Schemes, UrlError},
+    finish,
+    tls::Alpn,
+};
 
 /// The port of a URL that names none, with or without TLS.
 const DEFAULT_PORT: u16 = 6379;
+
+/// `redis://`, and `rediss://` over TLS.
+const SCHEMES: Schemes =
+    Schemes { plain: "redis", secure: "rediss", port: DEFAULT_PORT, secure_port: DEFAULT_PORT };
 
 /// The longest reply line read; a longer one is cut there.
 const MAX_REPLY: u64 = 1024;
@@ -27,15 +31,70 @@ const MAX_REPLY: u64 = 1024;
 /// What the URL asks for: where to connect, and the commands to send before
 /// `PING`.
 struct Target {
-    host: String,
-    port: u16,
-    /// Whether to connect over TLS (`rediss://`).
-    tls: bool,
+    endpoint: Endpoint,
     /// `AUTH` arguments: the username (when not blank) and the password.
     auth: Option<(Option<String>, String)>,
     /// The database to `SELECT`, when the URL has a path.
     db: Option<u32>,
 }
+
+/// Why the check is down; its `Display` is the reason.
+#[derive(Debug)]
+enum Error {
+    Url(UrlError),
+    Database(String),
+    Connect(ConnectError),
+    Send {
+        command: String,
+        source: io::Error,
+    },
+    Read {
+        command: String,
+        source: io::Error,
+    },
+    Closed {
+        command: String,
+    },
+    Incomplete {
+        command: String,
+        reply: String,
+    },
+    /// The server answered with an error reply, as it wrote it.
+    Refused {
+        command: String,
+        error: String,
+    },
+    Unexpected {
+        command: String,
+        reply: String,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Url(err) => write!(f, "{err}"),
+            Self::Database(db) => write!(f, "`{db}` is not a database number"),
+            Self::Connect(err) => write!(f, "{err}"),
+            Self::Send { command, source } => write!(f, "sending {command} failed: {source}"),
+            Self::Read { command, source } => {
+                write!(f, "reading the {command} reply failed: {source}")
+            }
+            Self::Closed { command } => {
+                write!(f, "the server closed the connection after {command}")
+            }
+            Self::Incomplete { command, reply } => {
+                write!(f, "incomplete {command} reply `{reply}`")
+            }
+            Self::Refused { command, error } => write!(f, "{command} failed: {error}"),
+            Self::Unexpected { command, reply } => {
+                write!(f, "unexpected {command} reply `{reply}`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Connects to the check's Redis server and sends `PING`.
 pub(crate) async fn run(check: &RedisCheck) -> Outcome {
@@ -53,35 +112,20 @@ pub(crate) async fn run(check: &RedisCheck) -> Outcome {
     outcome
 }
 
-fn target(url: &str) -> Result<Target, String> {
-    let url = Url::parse(url).map_err(|e| e.to_string())?;
-    let tls = match url.scheme() {
-        "redis" => false,
-        "rediss" => true,
-        other => return Err(format!("the scheme must be redis or rediss, not {other}")),
-    };
-    let host = url.host_str().filter(|h| !h.is_empty()).ok_or("no host")?;
-    let decode = |text: &str| {
-        percent_decode_str(text).decode_utf8().map(String::from).map_err(|e| e.to_string())
-    };
-    let auth = match url.password() {
+fn target(url: &str) -> Result<Target, Error> {
+    let endpoint = Endpoint::parse(url, SCHEMES).map_err(Error::Url)?;
+    let auth = match endpoint.password().map_err(Error::Url)? {
         Some(password) => {
-            let user = Some(decode(url.username())?).filter(|u| !u.is_empty());
-            Some((user, decode(password)?))
+            let user = Some(endpoint.username().map_err(Error::Url)?).filter(|u| !u.is_empty());
+            Some((user, password))
         }
         None => None,
     };
-    let db = match url.path().trim_start_matches('/') {
+    let db = match endpoint.url.path().trim_start_matches('/') {
         "" => None,
-        db => Some(db.parse().map_err(|_| format!("`{db}` is not a database number"))?),
+        db => Some(db.parse().map_err(|_| Error::Database(db.to_owned()))?),
     };
-    Ok(Target {
-        host: host.trim_start_matches('[').trim_end_matches(']').to_owned(),
-        port: url.port().unwrap_or(DEFAULT_PORT),
-        tls,
-        auth,
-        db,
-    })
+    Ok(Target { endpoint, auth, db })
 }
 
 /// Connects, over TLS for `rediss://`, and sends the commands, setting
@@ -90,16 +134,10 @@ async fn session(
     target: &Target,
     policy: TlsPolicy,
     cert_expires_at: &mut Option<Timestamp>,
-) -> Result<(), String> {
-    let addr = format!("{}:{}", target.host, target.port);
-    let tcp = TcpStream::connect((target.host.as_str(), target.port))
-        .await
-        .map_err(|e| format!("connecting to {addr} failed: {e}"))?;
-    if !target.tls {
-        return commands(target, tcp).await;
-    }
-    let stream = tls::connect(tcp, &target.host, policy).await?;
-    *cert_expires_at = tls::expiry(&stream);
+) -> Result<(), Error> {
+    let (stream, expires_at) =
+        target.endpoint.connect(policy, Alpn::None).await.map_err(Error::Connect)?;
+    *cert_expires_at = expires_at;
     commands(target, stream).await
 }
 
@@ -107,7 +145,7 @@ async fn session(
 async fn commands<S: AsyncRead + AsyncWrite + Unpin>(
     target: &Target,
     stream: S,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let mut conn = BufReader::new(stream);
     if let Some((user, password)) = &target.auth {
         let mut args = vec!["AUTH"];
@@ -127,30 +165,33 @@ async fn expect<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     args: &[&str],
     want: &str,
-) -> Result<(), String> {
-    let command = args.first().copied().unwrap_or_default();
+) -> Result<(), Error> {
+    let command = args.first().copied().unwrap_or_default().to_owned();
     let stream = conn.get_mut();
-    stream.write_all(&encode(args)).await.map_err(|e| format!("sending {command} failed: {e}"))?;
-    // A TLS stream holds written data until flushed.
-    stream.flush().await.map_err(|e| format!("sending {command} failed: {e}"))?;
+    let sent = async {
+        stream.write_all(&encode(args)).await?;
+        // A TLS stream holds written data until flushed.
+        stream.flush().await
+    };
+    if let Err(source) = sent.await {
+        return Err(Error::Send { command, source });
+    }
     let mut line = Vec::new();
-    (&mut *conn)
-        .take(MAX_REPLY)
-        .read_until(b'\n', &mut line)
-        .await
-        .map_err(|e| format!("reading the {command} reply failed: {e}"))?;
+    if let Err(source) = (&mut *conn).take(MAX_REPLY).read_until(b'\n', &mut line).await {
+        return Err(Error::Read { command, source });
+    }
     if line.is_empty() {
-        return Err(format!("the server closed the connection after {command}"));
+        return Err(Error::Closed { command });
     }
     let Some(reply) = line.strip_suffix(b"\r\n") else {
-        let partial = String::from_utf8_lossy(&line);
-        return Err(format!("incomplete {command} reply `{}`", partial.trim_end()));
+        let reply = String::from_utf8_lossy(&line).trim_end().to_owned();
+        return Err(Error::Incomplete { command, reply });
     };
     let reply = String::from_utf8_lossy(reply);
     match reply.split_at_checked(1) {
         Some(("+", text)) if text == want => Ok(()),
-        Some(("-", error)) => Err(format!("{command} failed: {error}")),
-        _ => Err(format!("unexpected {command} reply `{reply}`")),
+        Some(("-", error)) => Err(Error::Refused { command, error: error.to_owned() }),
+        _ => Err(Error::Unexpected { command, reply: reply.into_owned() }),
     }
 }
 
@@ -317,21 +358,22 @@ mod tests {
     #[test]
     fn urls_parse_into_targets() {
         let plain = target("redis://cache").unwrap();
-        assert_eq!((plain.host.as_str(), plain.port, plain.db), ("cache", DEFAULT_PORT, None));
+        let at = |target: &Target| (target.endpoint.host.clone(), target.endpoint.port, target.db);
+        assert_eq!(at(&plain), ("cache".to_owned(), DEFAULT_PORT, None));
         assert!(plain.auth.is_none());
         let full = target("redis://:pw@[::1]:7000/0").unwrap();
-        assert_eq!((full.host.as_str(), full.port, full.db), ("::1", 7000, Some(0)));
+        assert_eq!(at(&full), ("::1".to_owned(), 7000, Some(0)));
         assert_eq!(full.auth, Some((None, "pw".to_owned())));
-        assert!(!plain.tls);
+        assert!(!plain.endpoint.tls);
         let secure = target("rediss://cache").unwrap();
-        assert_eq!((secure.port, secure.tls), (DEFAULT_PORT, true));
+        assert_eq!((secure.endpoint.port, secure.endpoint.tls), (DEFAULT_PORT, true));
         for (url, error) in [
             ("http://cache", "the scheme must be redis or rediss, not http"),
             ("redis:///0", "no host"),
             ("redis://cache/x", "`x` is not a database number"),
             ("redis://cache:99999", "invalid port number"),
         ] {
-            assert_eq!(target(url).err().as_deref(), Some(error), "{url}");
+            assert_eq!(target(url).err().map(|e| e.to_string()).as_deref(), Some(error), "{url}");
         }
     }
 

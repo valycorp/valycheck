@@ -1,29 +1,32 @@
 //! The TCP check: a connection to `host:port` opens within the timeout.
 
-use std::time::{Duration, Instant};
+use std::{
+    convert::identity,
+    time::{Duration, Instant},
+};
 
-use tokio::{net::TcpStream, time};
+use tokio::net::TcpStream;
 use valycheck_core::{Outcome, TcpCheck};
 
-use crate::{down, up};
+use crate::{up, within};
 
 /// Connects to the check's `host:port`, resolving the host first, and closes
 /// the connection at once. Up when the handshake completes within `timeout`.
 pub(crate) async fn run(check: &TcpCheck, timeout: Duration) -> Outcome {
-    let target = format!("{}:{}", check.host, check.port);
+    let what = format!("connecting to {}:{}", check.host, check.port);
     let start = Instant::now();
-    match time::timeout(timeout, TcpStream::connect((check.host.as_str(), check.port))).await {
-        Ok(Ok(_stream)) => up(start.elapsed()),
-        Ok(Err(err)) => down(format!("connecting to {target} failed: {err}")),
-        Err(_elapsed) => down(format!("connecting to {target} timed out after {timeout:?}")),
-    }
+    let connect = TcpStream::connect((check.host.as_str(), check.port));
+    within(timeout, Some(&what), connect).await.map_or_else(identity, |_stream| up(start.elapsed()))
 }
 
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
 
-    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::{
+        net::{TcpListener, TcpSocket},
+        time,
+    };
     use valycheck_core::Verdict;
 
     use super::*;

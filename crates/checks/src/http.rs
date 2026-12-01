@@ -5,12 +5,18 @@
 //! certificate are seen every time) and reads at most [`MAX_BODY`] bytes of
 //! the body. The check's timeout covers the whole exchange, body included.
 
-use std::{collections::BTreeMap, error::Error, sync::LazyLock, time::Instant};
+use std::{
+    collections::BTreeMap,
+    error::Error as _,
+    fmt,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 use jiff::Timestamp;
 use reqwest::{
     Client, Response,
-    header::{HeaderMap, HeaderName, HeaderValue},
+    header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue},
     redirect,
     tls::TlsInfo,
 };
@@ -32,30 +38,83 @@ static DEFAULT_ASSERTIONS: LazyLock<Vec<Assertion>> =
     LazyLock::new(|| "2xx".parse().map(Assertion::Status).into_iter().collect());
 
 /// One client per TLS policy, built on first use and shared by every check.
-static VERIFYING: LazyLock<Result<Client, String>> = LazyLock::new(|| client(TlsPolicy::Verify));
-static INSECURE: LazyLock<Result<Client, String>> = LazyLock::new(|| client(TlsPolicy::Insecure));
+static VERIFYING: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| client(TlsPolicy::Verify));
+static INSECURE: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| client(TlsPolicy::Insecure));
+
+/// A header the check cannot send; its `Display` names the header but never
+/// quotes its value.
+#[derive(Debug)]
+pub(crate) enum HeaderError {
+    Name { name: String, source: InvalidHeaderName },
+    Value { name: String, source: InvalidHeaderValue },
+}
+
+impl fmt::Display for HeaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name { name, source } => write!(f, "invalid header name {name:?}: {source}"),
+            Self::Value { name, source } => {
+                write!(f, "invalid value for header {name:?}: {source}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HeaderError {}
+
+/// Why the request got no response; its `Display` is the reason the check is
+/// down.
+#[derive(Debug)]
+enum Error {
+    Header(HeaderError),
+    TimedOut {
+        method: reqwest::Method,
+        timeout: Duration,
+    },
+    /// The request failed; the error holds no URL, which may hold a password.
+    Failed {
+        method: reqwest::Method,
+        source: reqwest::Error,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Header(err) => write!(f, "{err}"),
+            Self::TimedOut { method, timeout } => {
+                write!(f, "{method} request timed out after {timeout:?}")
+            }
+            Self::Failed { method, source } => {
+                write!(f, "{method} request failed: {}", describe(source))
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Sends the check's request and judges the response.
 pub(crate) async fn run(check: &HttpCheck) -> Outcome {
     let client = match shared(check.tls) {
         Ok(client) => client,
-        Err(err) => return down(format!("cannot set up the HTTP client: {err}")),
+        Err(err) => return down(format!("cannot set up the HTTP client: {}", describe(err))),
     };
     match fetch(client, check).await {
         Ok(response) => judge(&check.assertions, &response, Timestamp::now()),
-        Err(reason) => down(reason),
+        Err(err) => down(err.to_string()),
     }
 }
 
-fn shared(tls: TlsPolicy) -> Result<&'static Client, &'static str> {
+fn shared(tls: TlsPolicy) -> Result<&'static Client, &'static reqwest::Error> {
     let client = match tls {
         TlsPolicy::Verify => &*VERIFYING,
         TlsPolicy::Insecure => &*INSECURE,
     };
-    client.as_ref().map_err(String::as_str)
+    client.as_ref()
 }
 
-fn client(tls: TlsPolicy) -> Result<Client, String> {
+fn client(tls: TlsPolicy) -> reqwest::Result<Client> {
     // reqwest is built without a bundled crypto provider and uses the process
     // default. The error only says one is installed already, which is kept.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -65,7 +124,6 @@ fn client(tls: TlsPolicy) -> Result<Client, String> {
         .redirect(redirect::Policy::limited(MAX_REDIRECTS))
         .pool_max_idle_per_host(0)
         .build()
-        .map_err(describe)
 }
 
 /// The outcome of `response`: up when it meets every assertion (a 2xx status
@@ -79,21 +137,21 @@ fn judge(assertions: &[Assertion], response: &HttpResponse, now: Timestamp) -> O
     Outcome { verdict, latency: Some(response.elapsed), cert_expires_at: response.cert_expires_at }
 }
 
-/// Sends the request and reads the response; the error is the reason the
-/// check is down.
-async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, String> {
+/// Sends the request and reads the response.
+async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, Error> {
     let method = method(check.method);
     let timeout = check.timeout.as_duration();
     let failed = |err: reqwest::Error| {
+        let method = method.clone();
         if err.is_timeout() {
-            format!("{method} request timed out after {timeout:?}")
+            Error::TimedOut { method, timeout }
         } else {
-            format!("{method} request failed: {}", describe(err))
+            Error::Failed { method, source: err.without_url() }
         }
     };
     let request = client
         .request(method.clone(), &check.url)
-        .headers(header_map(&check.headers)?)
+        .headers(header_map(&check.headers).map_err(Error::Header)?)
         .timeout(timeout);
     let start = Instant::now();
     let mut response = request.send().await.map_err(failed)?;
@@ -122,14 +180,14 @@ fn method(method: Method) -> reqwest::Method {
 /// `headers` as a header map; the first invalid name or value is the
 /// error, which names the header but never quotes its value. The WebSocket
 /// check sends its headers through this too.
-pub(crate) fn header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap, String> {
+pub(crate) fn header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap, HeaderError> {
     headers
         .iter()
         .map(|(name, value)| {
             let header = HeaderName::try_from(name.as_str())
-                .map_err(|err| format!("invalid header name {name:?}: {err}"))?;
+                .map_err(|source| HeaderError::Name { name: name.clone(), source })?;
             let value = HeaderValue::try_from(value.as_str())
-                .map_err(|err| format!("invalid value for header {name:?}: {err}"))?;
+                .map_err(|source| HeaderError::Value { name: name.clone(), source })?;
             Ok((header, value))
         })
         .collect()
@@ -149,9 +207,9 @@ async fn read_capped(response: &mut Response) -> reqwest::Result<Vec<u8>> {
 }
 
 /// `err` and its sources, outermost first: reqwest's own message rarely
-/// says what went wrong.
-fn describe(err: reqwest::Error) -> String {
-    let err = err.without_url();
+/// says what went wrong. A request's error is stripped of its URL before it
+/// gets here.
+fn describe(err: &reqwest::Error) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
     while let Some(err) = source {

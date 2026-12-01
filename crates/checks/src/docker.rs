@@ -21,11 +21,10 @@ use serde::Deserialize;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpStream, UnixStream},
-    time,
 };
 use valycheck_core::{DockerCheck, DockerHost, Outcome};
 
-use crate::{down, up};
+use crate::{down, up, within};
 
 /// The most of a response body read; an inspect answer is a few KiB.
 const MAX_BODY: usize = 1 << 20;
@@ -38,12 +37,10 @@ const MAX_MESSAGE: usize = 256;
 /// down, so the monitor's retries decide how long it may take.
 pub(crate) async fn run(check: &DockerCheck, timeout: Duration) -> Outcome {
     let start = Instant::now();
-    let answer = match time::timeout(timeout, inspect(check)).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(err)) => return down(format!("asking Docker at {} failed: {err}", check.host)),
-        Err(_elapsed) => {
-            return down(format!("asking Docker at {} timed out after {timeout:?}", check.host));
-        }
+    let what = format!("asking Docker at {}", check.host);
+    let answer = match within(timeout, Some(&what), inspect(check)).await {
+        Ok(answer) => answer,
+        Err(outcome) => return outcome,
     };
     let latency = start.elapsed();
     match failure(check, &answer) {
@@ -191,6 +188,7 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, UnixListener},
+        time,
     };
     use valycheck_core::{ContainerName, Verdict};
 
