@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -22,7 +22,7 @@ use serde::Deserialize;
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
-use valycheck_web::StatusPage;
+use valycheck_web::{BaseUrl, StatusPage};
 
 use crate::{app, backup::BackupSettings};
 
@@ -48,9 +48,16 @@ pub struct Settings {
     /// Log filter, such as `info` or `valycheck=debug,warn`.
     #[arg(long, env = "VALYCHECK_LOG", default_value = "info")]
     pub log: String,
-    /// The public URL valycheck is reached at, for links in notifications.
+    /// The public URL valycheck is reached at, for links in notifications,
+    /// push URLs and form posts behind a proxy: an absolute `http` or
+    /// `https` URL, such as `https://status.example.com`.
     #[arg(long, env = "VALYCHECK_BASE_URL")]
-    pub base_url: Option<String>,
+    pub base_url: Option<BaseUrl>,
+    /// Reverse proxies (IP addresses, comma-separated) whose
+    /// `X-Forwarded-For` names the client that login rate limiting counts
+    /// against; without any, every client counts as its peer address.
+    #[arg(long = "trusted-proxy", env = "VALYCHECK_TRUSTED_PROXIES", value_delimiter = ',')]
+    pub trusted_proxies: Vec<IpAddr>,
     /// Path to `valycheck.toml`; without one, no monitors come from a file.
     #[arg(long, env = "VALYCHECK_CONFIG")]
     pub config: Option<PathBuf>,
@@ -192,13 +199,15 @@ impl Settings {
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
         let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
         let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
+        let proxies: Vec<String> = self.trusted_proxies.iter().map(ToString::to_string).collect();
         let mut out = String::new();
         for (key, value) in [
             ("data_dir", self.data_dir.display().to_string()),
             ("database", self.database().to_string()),
             ("listen", self.listen.to_string()),
             ("log", self.log.clone()),
-            ("base_url", self.base_url.clone().unwrap_or_else(none)),
+            ("base_url", self.base_url.as_ref().map_or_else(none, ToString::to_string)),
+            ("trusted_proxies", proxies.join(", ")),
             ("config", self.config.as_ref().map_or_else(none, |p| p.display().to_string())),
             ("retention", self.retention.to_string()),
             ("secure_cookie", self.secure_cookie.to_string()),

@@ -3,11 +3,12 @@
 
 use std::{fs, path::PathBuf, process::Command};
 
-const VARS: [&str; 8] = [
+const VARS: [&str; 9] = [
     "VALYCHECK_DATA_DIR",
     "VALYCHECK_LISTEN",
     "VALYCHECK_LOG",
     "VALYCHECK_BASE_URL",
+    "VALYCHECK_TRUSTED_PROXIES",
     "VALYCHECK_CONFIG",
     "VALYCHECK_RETENTION",
     "VALYCHECK_SECURE_COOKIE",
@@ -117,4 +118,7 @@ fn invalid_env_value_fails_startup() {
     let (ok, _, err) = run(&[("VALYCHECK_LISTEN", "nowhere")], &[]);
     assert!(!ok);
     assert!(err.contains("--listen"), "{err}");
+    let (ok, _, err) = run(&[("VALYCHECK_BASE_URL", "status.example.com")], &[]);
+    assert!(!ok);
+    assert!(err.contains("VALYCHECK_BASE_URL"), "{err}");
 }

@@ -66,6 +66,9 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · valycheck" }
+                // No inline <style> from htmx: the content security policy
+                // allows styles from the stylesheet only.
+                meta name="htmx-config" content=r#"{"includeIndicatorStyles":false}"#;
                 link rel="stylesheet" href=(assets::url(assets::STYLESHEET));
                 script src=(assets::url(assets::HTMX)) defer {}
                 script src=(assets::url(assets::HTMX_SSE)) defer {}

@@ -1,10 +1,17 @@
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::response::Response;
 use tempfile::TempDir;
+use tokio::task::JoinSet;
 use tower::ServiceExt;
 use valycheck_store::{Admin, Store};
 
@@ -12,34 +19,63 @@ mod totp;
 
 use super::limiter::MAX_FAILURES;
 use super::{
-    AuthConfig, NewAdmin, SetupForm, hash_password, is_base_origin, is_public, is_same_origin,
-    verify_password,
+    AuthConfig, Clock, HashGate, NewAdmin, SetupForm, client_ip, hash_password, is_base_origin,
+    is_public, is_same_origin, verify_password,
 };
-use crate::test_support::state;
-use crate::{AppState, router};
+use crate::test_support::{capture_logs, state};
+use crate::{AppState, BaseUrl, router};
 
 const HOST: &str = "valycheck.test";
 const ORIGIN: &str = "http://valycheck.test";
 const USERNAME: &str = "admin";
 const PASSWORD: &str = "correct horse battery";
 
+/// A clock that follows the system's until a test pins it.
+#[derive(Debug, Default)]
+struct TestClock(Mutex<Option<SystemTime>>);
+
+impl TestClock {
+    fn set(&self, at: SystemTime) {
+        *self.0.lock().unwrap() = Some(at);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> SystemTime {
+        self.0.lock().unwrap().unwrap_or_else(SystemTime::now)
+    }
+}
+
 struct App {
     router: Router,
     store: Store,
+    clock: Arc<TestClock>,
     _dir: TempDir,
 }
 
 impl App {
     async fn new(config: AuthConfig) -> Self {
+        Self::build(config, |state| state).await
+    }
+
+    /// An app over the state `setup` makes of the default one.
+    async fn build(config: AuthConfig, setup: impl FnOnce(AppState) -> AppState) -> Self {
         let (state, dir) = state().await;
         let store = state.store;
-        Self { router: router(AppState::new(store.clone(), config)), store, _dir: dir }
+        let clock = Arc::new(TestClock::default());
+        let mut state = setup(AppState::new(store.clone(), config));
+        state.clock = clock.clone();
+        Self { router: router(state), store, clock, _dir: dir }
     }
 
     /// An app whose admin's hash uses the cheapest argon2id parameters, so
     /// tests that log in stay fast in debug builds.
     async fn with_admin(config: AuthConfig) -> Self {
-        let app = Self::new(config).await;
+        Self::with_admin_in(Self::new(config).await).await
+    }
+
+    /// `app` with the admin of [`App::with_admin`].
+    async fn with_admin_in(app: Self) -> Self {
         let params = Params::new(Params::MIN_M_COST, 1, 1, None).unwrap();
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
         let password_hash = argon2.hash_password(PASSWORD.as_bytes()).unwrap().to_string();
@@ -58,13 +94,16 @@ impl App {
 
     /// A form post from one of valycheck's own pages: `Origin` matches `Host`.
     async fn post(&self, uri: &str, form: &str, cookie: Option<&str>) -> Response {
-        let request = with_cookie(Request::post(uri), cookie)
-            .header(header::HOST, HOST)
-            .header(header::ORIGIN, ORIGIN)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(form.to_owned()))
-            .unwrap();
-        self.send(request).await
+        self.send(form_post(uri, form, cookie)).await
+    }
+
+    /// Sends every request at once and returns the statuses.
+    async fn send_all(&self, requests: impl Iterator<Item = Request<Body>>) -> Vec<StatusCode> {
+        let mut set = JoinSet::new();
+        for request in requests {
+            set.spawn(self.router.clone().oneshot(request));
+        }
+        set.join_all().await.into_iter().map(|response| response.unwrap().status()).collect()
     }
 
     async fn login(&self, password: &str) -> Response {
@@ -77,6 +116,26 @@ impl App {
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         session_cookie(response.headers())
     }
+}
+
+fn form_post(uri: &str, form: &str, cookie: Option<&str>) -> Request<Body> {
+    with_cookie(Request::post(uri), cookie)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_owned()))
+        .unwrap()
+}
+
+/// How many of `statuses` are `401`s, checking the rest are `429`s.
+fn refused_after_checking(statuses: &[StatusCode]) -> usize {
+    for status in statuses {
+        assert!(
+            matches!(*status, StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS),
+            "{statuses:?}"
+        );
+    }
+    statuses.iter().filter(|status| **status == StatusCode::UNAUTHORIZED).count()
 }
 
 fn with_cookie(
@@ -185,6 +244,115 @@ async fn repeated_failures_lock_the_login_even_with_the_right_password() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(response.headers().contains_key(header::RETRY_AFTER));
     assert!(response.headers().get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn concurrent_wrong_logins_reach_verification_at_most_max_failures_times() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    let attempts = MAX_FAILURES * 3;
+    let requests = (0..attempts).map(|_| form_post("/login", "username=admin&password=x", None));
+    let statuses = app.send_all(requests).await;
+    assert_eq!(statuses.len(), usize::try_from(attempts).unwrap());
+    let verified = refused_after_checking(&statuses);
+    assert_eq!(verified, usize::try_from(MAX_FAILURES).unwrap(), "{statuses:?}");
+}
+
+#[tokio::test]
+async fn argon2_jobs_never_run_past_the_gate_bound() {
+    const BOUND: usize = 2;
+    let gate: &'static HashGate = Box::leak(Box::new(HashGate::new(BOUND)));
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let mut set = JoinSet::new();
+    for _ in 0..BOUND * 4 {
+        let (running, most) = (running.clone(), most.clone());
+        set.spawn(gate.run(move || {
+            let now = running.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            most.fetch_max(now, Ordering::SeqCst);
+            // Stands in for a hash, so the jobs overlap if the gate lets them.
+            std::thread::sleep(Duration::from_millis(20));
+            running.fetch_sub(1, Ordering::SeqCst);
+        }));
+    }
+    for result in set.join_all().await {
+        result.unwrap();
+    }
+    let most = most.load(Ordering::SeqCst);
+    assert!((1..=BOUND).contains(&most), "{most} jobs ran at once");
+}
+
+#[tokio::test]
+async fn a_store_failure_during_login_is_logged_once() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    app.store.close().await;
+    let (_guard, logs) = capture_logs();
+    let response = app.login(PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = logs.text();
+    let errors =
+        logs.lines().filter(|line| line.contains("ERROR") && line.contains("auth: ")).count();
+    assert_eq!(errors, 1, "{logs}");
+    assert!(!body(response).await.contains("closed"), "the cause stays out of the page");
+}
+
+#[test]
+fn the_client_is_the_peer_unless_the_peer_is_a_trusted_proxy() {
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    let forwarded = |value: &'static str| {
+        let mut map = HeaderMap::new();
+        map.insert("x-forwarded-for", HeaderValue::from_static(value));
+        map
+    };
+    let (proxy, client, forged) = (ip("10.0.0.1"), ip("203.0.113.7"), ip("198.51.100.9"));
+    let trusted = [proxy, ip("10.0.0.2")];
+
+    // Off by default: the header is ignored, the peer is the client.
+    assert_eq!(client_ip(Some(proxy), &forwarded("203.0.113.7"), &[]), Some(proxy));
+    // A trusted proxy names the client.
+    assert_eq!(client_ip(Some(proxy), &forwarded("203.0.113.7"), &trusted), Some(client));
+    assert_eq!(
+        client_ip(Some(ip("::ffff:10.0.0.1")), &forwarded("203.0.113.7"), &trusted),
+        Some(client)
+    );
+    assert_eq!(client_ip(Some(proxy), &forwarded("203.0.113.7, 10.0.0.2"), &trusted), Some(client));
+    // A forged header from an untrusted peer is ignored.
+    assert_eq!(client_ip(Some(client), &forwarded("198.51.100.9"), &trusted), Some(client));
+    // So is what the client wrote before the proxy appended its address.
+    assert_eq!(
+        client_ip(Some(proxy), &forwarded("198.51.100.9, 203.0.113.7"), &trusted),
+        Some(client)
+    );
+    assert_ne!(
+        client_ip(Some(proxy), &forwarded("198.51.100.9, 203.0.113.7"), &trusted),
+        Some(forged)
+    );
+    // Nothing usable forwarded: the proxy itself.
+    assert_eq!(client_ip(Some(proxy), &forwarded("unknown"), &trusted), Some(proxy));
+    assert_eq!(client_ip(Some(proxy), &HeaderMap::new(), &trusted), Some(proxy));
+    assert_eq!(client_ip(None, &forwarded("203.0.113.7"), &trusted), None);
+}
+
+#[tokio::test]
+async fn behind_a_trusted_proxy_each_forwarded_client_has_its_own_limit() {
+    let proxy: IpAddr = "10.0.0.1".parse().unwrap();
+    let app =
+        App::build(AuthConfig::default(), |state| state.with_trusted_proxies(vec![proxy])).await;
+    let app = App::with_admin_in(app).await;
+    let login = |password: &str, client: &'static str| {
+        let mut request =
+            form_post("/login", &format!("username={USERNAME}&password={password}"), None);
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::new(proxy, 40000)));
+        request.headers_mut().insert("x-forwarded-for", HeaderValue::from_static(client));
+        request
+    };
+    for _ in 0..MAX_FAILURES {
+        let response = app.send(login("wrong", "203.0.113.7")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = app.send(login("correct+horse+battery", "203.0.113.7")).await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let other = app.send(login("correct+horse+battery", "203.0.113.8")).await;
+    assert_eq!(other.status(), StatusCode::SEE_OTHER, "another client behind the proxy");
 }
 
 #[tokio::test]
@@ -302,20 +470,21 @@ fn base_origin_is_the_scheme_and_authority_of_the_base_url() {
         map.insert(header::ORIGIN, HeaderValue::from_static(value));
         map
     };
-    let base = Some("https://status.example/valycheck");
+    let base: BaseUrl = "https://status.example/valycheck".parse().unwrap();
+    let base = Some(&base);
+    let plain: BaseUrl = "https://status.example".parse().unwrap();
     assert!(is_base_origin(&origin("https://status.example"), base));
-    assert!(is_base_origin(&origin("https://Status.Example"), Some("https://status.example")));
+    assert!(is_base_origin(&origin("https://Status.Example"), Some(&plain)));
     assert!(!is_base_origin(&origin("http://status.example"), base));
     assert!(!is_base_origin(&origin("https://status.example.evil"), base));
     assert!(!is_base_origin(&origin("https://status.example"), None));
-    assert!(!is_base_origin(&origin("https://status.example"), Some("status.example")));
     assert!(!is_base_origin(&HeaderMap::new(), base));
 }
 
 #[tokio::test]
 async fn a_form_post_through_a_proxy_passes_with_the_base_url() {
     let (state, _dir) = state().await;
-    let app = router(state.with_base_url("https://status.example/"));
+    let app = router(state.with_base_url("https://status.example/".parse().unwrap()));
     let post = |origin: &'static str| {
         Request::post("/logout")
             .header(header::HOST, "127.0.0.1:3001")

@@ -10,6 +10,7 @@ mod api;
 mod assets;
 mod auth;
 mod badge;
+mod base_url;
 mod control;
 mod detail;
 mod list;
@@ -24,12 +25,14 @@ pub mod views;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::extract::{MatchedPath, Request};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
+use axum::response::Response;
 use axum::routing::get;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -41,6 +44,7 @@ use valycheck_store::Store;
 
 pub use crate::alerts::{AlertChanged, TEST_GROUP_KEY, TestFuture, TestSender};
 pub use crate::auth::{AuthConfig, check_credentials, hash_password};
+pub use crate::base_url::{BaseUrl, InvalidBaseUrl};
 pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
 pub use crate::metrics::Metrics;
@@ -66,8 +70,14 @@ pub struct AppState {
     /// one, changes reach the scheduler when it next starts.
     control: Option<Arc<dyn MonitorControl>>,
     /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
-    /// without a trailing slash, for push URLs and the CSRF origin check.
-    base_url: Option<Arc<str>>,
+    /// for push URLs and the CSRF origin check.
+    base_url: Option<BaseUrl>,
+    /// The reverse proxies whose `X-Forwarded-For` names the client that
+    /// login rate limiting counts against; none by default.
+    trusted_proxies: Arc<[IpAddr]>,
+    /// The wall clock the second factor reads: its pending-login expiry and
+    /// TOTP steps.
+    clock: Arc<dyn auth::Clock>,
     /// The public status pages, from `valycheck.toml`.
     status_pages: Arc<[StatusPage]>,
     /// The bearer token the metrics endpoints require, besides API tokens
@@ -103,6 +113,8 @@ impl AppState {
             events,
             control: None,
             base_url: None,
+            trusted_proxies: Arc::new([]),
+            clock: Arc::new(auth::SystemClock),
             status_pages: Arc::new([]),
             metrics_token: None,
             alerts: broadcast::channel(1).0,
@@ -147,8 +159,18 @@ impl AppState {
     /// `https://status.example.com`; push URLs are shown under it, and form
     /// posts from its origin pass the CSRF check behind a proxy.
     #[must_use]
-    pub fn with_base_url(mut self, base_url: &str) -> Self {
-        self.base_url = Some(base_url.trim_end_matches('/').into());
+    pub fn with_base_url(mut self, base_url: BaseUrl) -> Self {
+        self.base_url = Some(base_url);
+        self
+    }
+
+    /// Trusts `proxies` to name the client in `X-Forwarded-For`: a request
+    /// from one of them counts against the forwarded address in login rate
+    /// limiting, instead of the proxy's own. Without this every request
+    /// counts against its peer address, which behind a proxy is the proxy.
+    #[must_use]
+    pub fn with_trusted_proxies(mut self, proxies: Vec<IpAddr>) -> Self {
+        self.trusted_proxies = proxies.into_iter().map(|ip| ip.to_canonical()).collect();
         self
     }
 
@@ -202,8 +224,14 @@ impl AppState {
     }
 }
 
+/// The `Content-Security-Policy` of every response that sets none itself.
+/// Pages load scripts, styles and images from valycheck only, connect only
+/// back to it (the live views' event streams) and are never framed.
+const CONTENT_SECURITY_POLICY: &str =
+    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 /// Builds the application router: every route, behind the CSRF check and the
-/// admin guard, with sessions and request tracing.
+/// admin guard, with sessions, security headers and request tracing.
 ///
 /// Embedded assets are under `/assets/`; any unknown path gets the HTML
 /// `404` page (after login, so the guard gives nothing away), except under
@@ -230,16 +258,42 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))
         .layer(sessions)
-        .layer(TraceLayer::new_for_http())
+        .layer(middleware::map_response(security_headers))
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .layer(middleware::from_fn_with_state(tracked, metrics::track))
         .with_state(state)
+}
+
+/// Adds the content security policy, `nosniff` and a referrer policy to
+/// `response`, keeping any a handler set itself (the badge's stricter one).
+async fn security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        // Push URLs, with their tokens, are shown on pages.
+        (header::REFERRER_POLICY, "same-origin"),
+    ] {
+        headers.entry(name).or_insert(HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// The trace span of `request`: its method and matched route, never the
+/// path itself, which for `/push/{token}` is the credential.
+fn request_span(request: &Request) -> tracing::Span {
+    let route =
+        request.extensions().get::<MatchedPath>().map_or("<unmatched>", MatchedPath::as_str);
+    tracing::debug_span!("request", method = %request.method(), route)
 }
 
 /// Serves [`router`] on `listener` until `shutdown` is cancelled.
 ///
 /// On cancellation the server stops accepting connections, ends the live
 /// event streams and returns once the in-flight requests have finished. Each
-/// request carries its peer address, which login rate limiting keys on.
+/// request carries its peer address, which login rate limiting keys on (or
+/// on the forwarded address, for a peer set with
+/// [`AppState::with_trusted_proxies`]).
 ///
 /// # Errors
 ///
@@ -261,7 +315,12 @@ async fn healthz() -> (StatusCode, &'static str) {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
     use tempfile::TempDir;
+    use tracing::subscriber::DefaultGuard;
+    use tracing_subscriber::fmt::MakeWriter;
     use valycheck_core::{Check, Labels, Monitor, MonitorId, Source, TcpCheck};
     use valycheck_store::Store;
 
@@ -288,6 +347,47 @@ pub(crate) mod test_support {
         let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
         (AppState::new(store, AuthConfig::default()), dir)
     }
+
+    /// What was logged on this thread, as formatted lines.
+    #[derive(Clone, Debug, Default)]
+    pub struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl Logs {
+        pub fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Logs {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Captures every event at `DEBUG` and above logged on this thread
+    /// (a `#[tokio::test]` runs its requests on it) while the guard lives.
+    pub fn capture_logs() -> (DefaultGuard, Logs) {
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        (tracing::subscriber::set_default(subscriber), logs)
+    }
 }
 
 #[cfg(test)]
@@ -296,13 +396,13 @@ mod tests {
     use std::time::Duration;
 
     use axum::body::{Body, to_bytes};
-    use axum::http::{Request, StatusCode};
+    use axum::http::{Request, StatusCode, header};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt;
 
-    use super::test_support::state;
+    use super::test_support::{capture_logs, state};
     use super::{router, serve};
 
     async fn get(uri: &str) -> (StatusCode, String) {
@@ -322,6 +422,37 @@ mod tests {
     #[tokio::test]
     async fn unknown_route_needs_login() {
         assert_eq!(get("/nope").await.0, StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn the_request_span_names_the_route_not_the_push_token() {
+        let (state, _dir) = state().await;
+        let (_guard, logs) = capture_logs();
+        let request = Request::get("/push/s3cr3t-push-token").body(Body::empty()).unwrap();
+        router(state).oneshot(request).await.unwrap();
+        let logs = logs.text();
+        assert!(logs.contains(r#"route="/push/{token}""#), "{logs}");
+        assert!(!logs.contains("s3cr3t-push-token"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn pages_and_error_pages_carry_the_security_headers() {
+        let (state, _dir) = state().await;
+        let app = router(state);
+        // No admin yet: the setup page. A post from nowhere: the CSRF error page.
+        let page = Request::get("/setup").body(Body::empty()).unwrap();
+        let error = Request::post("/logout").body(Body::empty()).unwrap();
+        for (request, status) in [(page, StatusCode::OK), (error, StatusCode::FORBIDDEN)] {
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status);
+            let headers = response.headers();
+            let csp = headers.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+            for directive in ["default-src 'self'", "frame-ancestors 'none'"] {
+                assert!(csp.contains(directive), "{status}: {csp}");
+            }
+            assert_eq!(headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+            assert_eq!(headers.get(header::REFERRER_POLICY).unwrap(), "same-origin");
+        }
     }
 
     async fn http_get(addr: SocketAddr, path: &str) -> String {

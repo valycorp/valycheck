@@ -1,13 +1,14 @@
 //! Handler tests for the TOTP second factor: enrolment, the login code
 //! step, wrong codes, replays, recovery codes and rate limiting.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 
-use super::{App, PASSWORD, body, location, session_cookie};
+use super::{App, PASSWORD, body, form_post, location, refused_after_checking, session_cookie};
 use crate::auth::AuthConfig;
 use crate::auth::limiter::MAX_FAILURES;
+use crate::auth::second_factor::PENDING_SECS;
 use crate::auth::totp::{RECOVERY_CODES, Secret, recovery_hash, step_at};
 
 const KEY: &[u8] = b"12345678901234567890";
@@ -120,6 +121,65 @@ async fn wrong_codes_are_rate_limited_like_passwords() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     // The count is the login's: the password is refused too.
     assert_eq!(app.login(PASSWORD).await.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn concurrent_wrong_codes_reach_verification_at_most_max_failures_times() {
+    let app = App::with_totp().await;
+    let pending = app.password_step().await;
+    let attempts = MAX_FAILURES * 3;
+    let form = format!("code={}", wrong_code(&key()));
+    let requests = (0..attempts).map(|_| form_post("/login/code", &form, Some(&pending)));
+    let statuses = app.send_all(requests).await;
+    assert_eq!(statuses.len(), usize::try_from(attempts).unwrap());
+    let verified = refused_after_checking(&statuses);
+    assert_eq!(verified, usize::try_from(MAX_FAILURES).unwrap(), "{statuses:?}");
+}
+
+#[tokio::test]
+async fn a_pending_login_expires_at_its_deadline() {
+    let app = App::with_totp().await;
+    let start = SystemTime::now();
+    app.clock.set(start);
+    let pending = app.password_step().await;
+    let after = |secs: i64| start.checked_add(Duration::from_secs(secs.unsigned_abs())).unwrap();
+
+    app.clock.set(after(PENDING_SECS - 1));
+    assert_eq!(app.get("/login/code", Some(&pending)).await.status(), StatusCode::OK);
+
+    app.clock.set(after(PENDING_SECS));
+    let response = app.get("/login/code", Some(&pending)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/login");
+    let right = code(&key(), step_at(after(PENDING_SECS)));
+    let response = app.submit_code(&pending, &right).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/login");
+    assert_eq!(app.store.totp().await.unwrap().unwrap().last_step, 0, "the code was not used");
+}
+
+#[tokio::test]
+async fn a_code_is_checked_against_the_clock_at_a_step_boundary() {
+    // The first second of step `STEP`, pinned so the codes never vary.
+    const STEP: u64 = 60_000_000;
+    let boundary = UNIX_EPOCH.checked_add(Duration::from_secs(STEP * 30)).unwrap();
+    let before = boundary.checked_sub(Duration::from_secs(1)).unwrap();
+    assert_eq!((step_at(before), step_at(boundary)), (STEP - 1, STEP));
+    let app = App::with_totp().await;
+    let ahead = code(&key(), STEP + 1);
+
+    // A second before the boundary the code is two steps ahead.
+    app.clock.set(before);
+    let pending = app.password_step().await;
+    let response = app.submit_code(&pending, &ahead).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(body(response).await.contains("That code is not right."));
+
+    // At the boundary it is one step ahead, which is accepted.
+    app.clock.set(boundary);
+    let response = app.submit_code(&pending, &ahead).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
 }
 
 #[tokio::test]

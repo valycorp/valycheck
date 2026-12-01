@@ -8,6 +8,7 @@ expression: "render(\"Monitors\", None)"
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitors · valycheck</title>
+<meta name="htmx-config" content="{&quot;includeIndicatorStyles&quot;:false}">
 <link rel="stylesheet" href="/assets/app.css?v=[version]">
 <script src="/assets/htmx.min.js?v=[version]" defer>
 </script>

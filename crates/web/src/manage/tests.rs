@@ -70,7 +70,8 @@ impl App {
         let (state, dir) = state().await;
         let store = state.store.clone();
         let control = Arc::new(Recorder::default());
-        let state = state.with_monitor_control(control.clone()).with_base_url(BASE_URL);
+        let state =
+            state.with_monitor_control(control.clone()).with_base_url(BASE_URL.parse().unwrap());
         // The cheapest argon2id parameters keep the login fast in debug builds.
         let params = Params::new(Params::MIN_M_COST, 1, 1, None).unwrap();
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);

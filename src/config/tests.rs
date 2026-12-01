@@ -61,6 +61,7 @@ fn defaults_apply_without_flags() {
     assert_eq!(s.data_dir, PathBuf::from("data"));
     assert_eq!(s.log, "info");
     assert_eq!(s.base_url, None);
+    assert_eq!(s.trusted_proxies, Vec::<IpAddr>::new());
     assert_eq!(s.config, None);
     assert_eq!(s.retention.as_duration(), Duration::from_hours(30 * 24));
     assert!(s.secure_cookie);
@@ -77,18 +78,23 @@ fn flags_parse_into_types() {
         "--base-url=https://up.example.com",
         "--config=/etc/valycheck.toml",
         "--retention=720h",
+        "--trusted-proxy=10.0.0.1,::1",
     ]);
     assert_eq!(s.listen, "0.0.0.0:8080".parse().unwrap());
     assert_eq!(s.data_dir, PathBuf::from("/var/lib/valycheck"));
-    assert_eq!(s.base_url.as_deref(), Some("https://up.example.com"));
+    assert_eq!(s.base_url.as_ref().map(BaseUrl::as_str), Some("https://up.example.com"));
     assert_eq!(s.config, Some(PathBuf::from("/etc/valycheck.toml")));
     assert_eq!(s.retention.as_duration(), Duration::from_hours(720));
+    let proxies: Vec<IpAddr> = vec!["10.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+    assert_eq!(s.trusted_proxies, proxies);
 }
 
 #[test]
 fn bad_flag_values_are_rejected() {
     let parse = |arg: &str| Settings::try_parse_from(["valycheck", arg]).unwrap_err().to_string();
     assert!(parse("--listen=localhost").contains("--listen"));
+    assert!(parse("--base-url=up.example.com").contains("VALYCHECK_BASE_URL"));
+    assert!(parse("--trusted-proxy=proxy.local").contains("--trusted-proxy"));
     for bad in ["--retention=0d", "--retention=soon", "--retention=-1d"] {
         let err = parse(bad);
         assert!(err.contains("\"30d\""), "{bad}: {err}");

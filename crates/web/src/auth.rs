@@ -29,8 +29,10 @@ mod limiter;
 mod second_factor;
 mod totp;
 
+use std::error::Error;
+use std::fmt::{self, Display};
 use std::net::{IpAddr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
@@ -44,6 +46,7 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use maud::Markup;
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 use tower_sessions::cookie::SameSite;
 use tower_sessions::cookie::time::Duration as CookieDuration;
 use tower_sessions::session_store::ExpiredDeletion;
@@ -51,8 +54,8 @@ use tower_sessions::{Expiry, Session, SessionManagerLayer};
 use valycheck_store::{Admin, Sessions, Store};
 
 pub(crate) use self::limiter::Limiter;
-use crate::AppState;
 use crate::views::{self, Flash, FlashKind};
+use crate::{AppState, BaseUrl};
 
 /// The session cookie's name.
 const SESSION_COOKIE: &str = "valycheck_session";
@@ -67,6 +70,12 @@ const MIN_PASSWORD_CHARS: usize = 12;
 const MAX_PASSWORD_BYTES: usize = 1024;
 /// The longest username, in characters.
 const MAX_USERNAME_CHARS: usize = 64;
+/// Argon2 hashes and verifications run at once, process-wide. Each takes
+/// about 19 MiB and a core, and login and setup are open to anyone.
+const MAX_CONCURRENT_HASHES: usize = 2;
+
+/// The gate every argon2 job of the login and setup pages goes through.
+static HASHING: HashGate = HashGate::new(MAX_CONCURRENT_HASHES);
 
 /// How the session cookie is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +124,7 @@ pub(crate) async fn csrf(State(state): State<AppState>, request: Request, next: 
     if exempt
         || is_htmx(headers)
         || is_same_origin(headers)
-        || is_base_origin(headers, state.base_url.as_deref())
+        || is_base_origin(headers, state.base_url.as_ref())
     {
         return next.run(request).await;
     }
@@ -164,22 +173,11 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
 /// Whether the `Origin` header is the origin of `base_url`, the public URL
 /// valycheck is reached at, so form posts pass behind a proxy that rewrites
 /// `Host`.
-fn is_base_origin(headers: &HeaderMap, base_url: Option<&str>) -> bool {
-    let (Some(origin), Some(base)) = (headers.get(header::ORIGIN), base_url.and_then(origin_of))
-    else {
+fn is_base_origin(headers: &HeaderMap, base_url: Option<&BaseUrl>) -> bool {
+    let (Some(origin), Some(base)) = (headers.get(header::ORIGIN), base_url) else {
         return false;
     };
-    origin.to_str().is_ok_and(|origin| origin.eq_ignore_ascii_case(base))
-}
-
-/// The `scheme://authority` part of `url`, or `None` when it has no scheme.
-fn origin_of(url: &str) -> Option<&str> {
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if scheme.is_empty() || authority.is_empty() {
-        return None;
-    }
-    url.get(..scheme.len().saturating_add(3).saturating_add(authority.len()))
+    origin.to_str().is_ok_and(|origin| origin.eq_ignore_ascii_case(base.origin()))
 }
 
 fn to_login(headers: &HeaderMap) -> Response {
@@ -219,25 +217,73 @@ impl IntoResponse for Failure {
     }
 }
 
-/// [`Failure::Internal`], for `map_err`. The cause is not shown: it may name
-/// database internals.
-fn internal<E>(_cause: E) -> Failure {
+/// [`Failure::Internal`], for `map_err`. The cause is logged here, where
+/// the error is handled, and not shown: it may name database internals.
+fn internal(cause: impl Display) -> Failure {
+    tracing::error!("auth: {cause}");
     Failure::Internal
 }
 
-/// The client's address, when the server was started with connection info.
+/// Where the current time comes from: the system clock, or a fixed one in
+/// tests, so expiry and TOTP steps can be checked at their boundaries.
+pub(crate) trait Clock: fmt::Debug + Send + Sync {
+    /// The current time.
+    fn now(&self) -> SystemTime;
+}
+
+/// The system's wall clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// The client's address, when the server was started with connection info:
+/// the peer's, or, when the peer is a trusted proxy, the address it
+/// forwarded (see [`client_ip`]).
 struct ClientIp(Option<IpAddr>);
 
-impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+impl FromRequestParts<AppState> for ClientIp {
     type Rejection = std::convert::Infallible;
 
     fn from_request_parts(
         parts: &mut Parts,
-        _state: &S,
+        state: &AppState,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let ip = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+        let ip = client_ip(peer, &parts.headers, &state.trusted_proxies);
         std::future::ready(Ok(Self(ip)))
     }
+}
+
+/// The client behind `peer`. A peer that is not one of `trusted` is the
+/// client, whatever it sends. A trusted proxy's `X-Forwarded-For` is read
+/// from the right, skipping the trusted proxies, so a value the client wrote
+/// itself further left is ignored; without a usable one the peer is the
+/// client.
+fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr> {
+    let peer = peer.map(|ip| ip.to_canonical())?;
+    if !trusted.contains(&peer) {
+        return Some(peer);
+    }
+    let hops: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .collect();
+    for hop in hops.into_iter().rev() {
+        match hop.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+            Ok(ip) if trusted.contains(&ip) => {}
+            Ok(ip) => return Some(ip),
+            Err(_) => break,
+        }
+    }
+    Some(peer)
 }
 
 #[derive(Deserialize)]
@@ -294,7 +340,8 @@ pub fn check_credentials(username: &str, password: &str) -> Result<(), &'static 
 }
 
 /// Hashes `password` with argon2id at the crate's default parameters, as
-/// a PHC string. Slow on purpose: async callers run it on a blocking thread.
+/// a PHC string. Slow on purpose: async callers run it on a blocking
+/// thread, a bounded number at a time.
 ///
 /// # Errors
 ///
@@ -303,18 +350,51 @@ pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Er
     Argon2::default().hash_password(password.as_bytes()).map(|hash| hash.to_string())
 }
 
-/// Whether `password` matches the PHC string `hash`, on a blocking thread
+/// Bounds how many argon2 jobs run at once, so a burst of unauthenticated
+/// logins cannot fill the blocking pool and memory with them: past the
+/// bound, requests wait their turn.
+#[derive(Debug)]
+struct HashGate(Semaphore);
+
+/// Why a gated job did not run to its end.
+type GateError = Box<dyn Error + Send + Sync>;
+
+impl HashGate {
+    const fn new(permits: usize) -> Self {
+        Self(Semaphore::const_new(permits))
+    }
+
+    /// Runs `job` on a blocking thread once a permit is free. The permit
+    /// goes with the job, so a request dropped while it runs still holds
+    /// its place until the job ends.
+    async fn run<T: Send + 'static>(
+        &'static self,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, GateError> {
+        let permit = self.0.acquire().await?;
+        let result = tokio::task::spawn_blocking(move || {
+            let value = job();
+            drop(permit);
+            value
+        })
+        .await?;
+        Ok(result)
+    }
+}
+
+/// Whether `password` matches the PHC string `hash`, through [`HASHING`]
 /// since argon2 is slow on purpose.
-async fn verify_password(password: String, hash: String) -> Result<bool, tokio::task::JoinError> {
+async fn verify_password(password: String, hash: String) -> Result<bool, GateError> {
     if password.len() > MAX_PASSWORD_BYTES {
         return Ok(false);
     }
-    tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&hash).is_ok_and(|parsed| {
-            Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+    HASHING
+        .run(move || {
+            PasswordHash::new(&hash).is_ok_and(|parsed| {
+                Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+            })
         })
-    })
-    .await
+        .await
 }
 
 /// Marks `session` as the admin's under a fresh id, so an id planted before
@@ -349,28 +429,33 @@ async fn login(
         return Ok(Redirect::to("/setup").into_response());
     };
     let username = form.username.trim();
-    let now = Instant::now();
-    if let Err(wait) = state.limiter.check(client, now) {
-        let flash = Flash::new(FlashKind::Error, "Too many failed logins. Try again later.");
-        return Ok(too_many_failures(wait, views::auth::login(Some(&flash), username)));
-    }
+    // Counted as a failure until the password proves right, so guesses sent
+    // at once cannot all pass before the first failures land.
+    let attempt = match state.limiter.attempt(client, Instant::now()) {
+        Ok(attempt) => attempt,
+        Err(wait) => {
+            let flash = Flash::new(FlashKind::Error, "Too many failed logins. Try again later.");
+            return Ok(too_many_failures(wait, views::auth::login(Some(&flash), username)));
+        }
+    };
     // The hash is checked even for a wrong username, so the two failures
     // take the same time.
     let password_ok =
         verify_password(form.password, admin.password_hash).await.map_err(internal)?;
     if !(password_ok && username == admin.username) {
-        state.limiter.fail(client, now);
+        attempt.fail();
         let flash = Flash::new(FlashKind::Error, "Wrong username or password.");
         let page = views::auth::login(Some(&flash), username);
         return Ok((StatusCode::UNAUTHORIZED, page).into_response());
     }
-    // With TOTP on the code is still to come, and the failure count stays
+    // With TOTP on the code is still to come, and the earlier failures stay
     // until it is right.
     if state.store.totp().await.map_err(internal)?.is_some() {
-        second_factor::await_code(&session).await?;
+        attempt.release();
+        second_factor::await_code(&session, state.clock.now()).await?;
         return Ok(Redirect::to("/login/code").into_response());
     }
-    state.limiter.succeed(client);
+    attempt.succeed();
     sign_in(&state.store, &session).await?;
     Ok(Redirect::to("/").into_response())
 }
@@ -418,10 +503,8 @@ async fn setup(
         }
     };
     let password = new.password;
-    let password_hash = tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
+    let password_hash =
+        HASHING.run(move || hash_password(&password)).await.map_err(internal)?.map_err(internal)?;
     let admin = Admin { username: new.username, password_hash };
     // Another request may have created the admin since the check above.
     if !state.store.create_admin(&admin).await.map_err(internal)? {

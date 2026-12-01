@@ -185,7 +185,7 @@ impl Parts {
     ) -> Result<Self, String> {
         let metrics = Metrics::default();
         let clock = Clock::system();
-        let base_url = settings.base_url.clone().unwrap_or_default();
+        let base_url = settings.base_url.as_ref().map_or_else(String::new, ToString::to_string);
         let maintenance = Maintenance::start(store.clone(), file.maintenance.clone()).await;
         let wiring = Wiring {
             store: store.clone(),
@@ -227,9 +227,10 @@ fn web_state(
         .with_events(handle.events())
         .with_push(handle.pushes())
         .with_monitor_control(Arc::new(control))
-        .with_status_pages(file.status_pages.clone());
+        .with_status_pages(file.status_pages.clone())
+        .with_trusted_proxies(settings.trusted_proxies.clone());
     if let Some(base_url) = &settings.base_url {
-        state = state.with_base_url(base_url);
+        state = state.with_base_url(base_url.clone());
     }
     if let Some(token) = &settings.metrics_token {
         state = state.with_metrics_token(token.expose());

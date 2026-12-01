@@ -152,7 +152,7 @@ fn push_url(state: &AppState, monitor: &Monitor) -> Option<PushUrl> {
     let Check::Push(push) = &monitor.check else { return None };
     let path = format!("/push/{}", push.token);
     Some(match &state.base_url {
-        Some(base) => PushUrl { url: format!("{base}{path}"), absolute: true },
+        Some(base) => PushUrl { url: format!("{}{path}", base.as_str()), absolute: true },
         None => PushUrl { url: path, absolute: false },
     })
 }
