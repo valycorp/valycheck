@@ -97,7 +97,7 @@ impl Maintenance {
                     .filter_map(|(id, stored)| {
                         Window::from_stored(&stored)
                             .inspect_err(|e| {
-                                tracing::error!(window = id, "maintenance window skipped: {e}");
+                                tracing::error!(window = id, error = %e, "maintenance window skipped");
                             })
                             .ok()
                     })
@@ -106,7 +106,8 @@ impl Maintenance {
             }
             Err(e) => {
                 tracing::error!(
-                    "cannot read the maintenance windows, keeping the stored ones last read: {e}"
+                    error = %e,
+                    "cannot read the maintenance windows, keeping the stored ones last read"
                 );
                 Err(e)
             }

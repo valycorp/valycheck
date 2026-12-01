@@ -260,16 +260,13 @@ pub async fn log_transitions(mut events: broadcast::Receiver<Event>, shutdown: C
         match event {
             Ok(Event::Transition { monitor, transition }) => tracing::info!(
                 monitor = %monitor,
-                "{:?} -> {:?}",
-                transition.from,
-                transition.to
+                from = ?transition.from,
+                to = ?transition.to,
+                "health changed"
             ),
             Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(missed)) => {
-                tracing::warn!(
-                    missed,
-                    "the transition log fell behind: {missed} events not logged"
-                );
+                tracing::warn!(missed, "the transition log fell behind: events not logged");
             }
             Err(broadcast::error::RecvError::Closed) => return,
         }
@@ -387,7 +384,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
                     self.start(monitor).await;
                 }
             }
-            Err(e) => tracing::error!("cannot load monitors: {e}"),
+            Err(e) => tracing::error!(error = %e, "cannot load monitors"),
         }
         loop {
             tokio::select! {
@@ -406,7 +403,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
             Command::Restart(id) => match self.shared.repo.monitor(&id).await {
                 Ok(Some(monitor)) => self.start(monitor).await,
                 Ok(None) => self.stop(&id).await,
-                Err(e) => tracing::error!(monitor = %id, "cannot restart: {e}"),
+                Err(e) => tracing::error!(monitor = %id, error = %e, "cannot restart"),
             },
             Command::Remove(id) => self.stop(&id).await,
         }
@@ -450,7 +447,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
     async fn failed(&mut self, error: &JoinError) {
         let (panic, cancelled) = (error.is_panic(), error.is_cancelled());
         let Some(running) = self.running.values().find(|r| r.task == error.id()) else {
-            tracing::error!(panic, cancelled, "a stopped monitor task failed: {error}");
+            tracing::error!(panic, cancelled, error = %error, "a stopped monitor task failed");
             return;
         };
         let monitor = running.monitor.clone();
@@ -458,7 +455,9 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
             monitor = %monitor.id,
             panic,
             cancelled,
-            "monitor task failed, restarting it in {RESTART_BACKOFF:?}: {error}"
+            backoff = ?RESTART_BACKOFF,
+            error = %error,
+            "monitor task failed, restarting it after the backoff"
         );
         self.start_after(monitor, RESTART_BACKOFF).await;
     }
@@ -565,7 +564,7 @@ async fn restore<S: Repo>(repo: &S, id: &MonitorId) -> Health {
     match repo.state(id).await {
         Ok(health) => health.unwrap_or(Health::Up),
         Err(e) => {
-            tracing::error!(monitor = %id, "cannot restore health, starting up: {e}");
+            tracing::error!(monitor = %id, error = %e, "cannot restore health, starting up");
             Health::Up
         }
     }
@@ -583,7 +582,7 @@ impl<S: Repo, R: Runner> Shared<S, R> {
         let stored = self.repo.append_beat(&beat).await;
         self.metrics.observe_store_query("append_beat", started.elapsed());
         if let Err(e) = stored {
-            tracing::error!(monitor = %monitor.id, "cannot store beat: {e}");
+            tracing::error!(monitor = %monitor.id, error = %e, "cannot store beat");
         }
         self.publish(Event::Beat(beat));
         if let Some(transition) = transition {
@@ -610,7 +609,11 @@ impl<S, R> Shared<S, R> {
             (_, false) => prev,
         };
         if next != prev {
-            tracing::info!(monitor = %monitor.id, "{}", if covered { "entering maintenance" } else { "leaving maintenance" });
+            if covered {
+                tracing::info!(monitor = %monitor.id, "entering maintenance");
+            } else {
+                tracing::info!(monitor = %monitor.id, "leaving maintenance");
+            }
             self.publish(Event::State { monitor: monitor.id.clone(), health: next });
         }
         next
@@ -673,11 +676,11 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
     let mut commands = Vec::new();
     for monitor in diff.added {
         if let Err(e) = store.upsert_file_monitor(&monitor).await {
-            tracing::error!(monitor = %monitor.id, "cannot add file monitor: {e}");
+            tracing::error!(monitor = %monitor.id, error = %e, "cannot add file monitor");
             continue;
         }
         if let Err(e) = revive(store, &monitor.id).await {
-            tracing::error!(monitor = %monitor.id, "cannot resume file monitor: {e}");
+            tracing::error!(monitor = %monitor.id, error = %e, "cannot resume file monitor");
             continue;
         }
         commands.push(Command::Add(monitor));
@@ -685,13 +688,15 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
     for monitor in diff.changed {
         match store.upsert_file_monitor(&monitor).await {
             Ok(()) => commands.push(Command::Restart(monitor.id)),
-            Err(e) => tracing::error!(monitor = %monitor.id, "cannot update file monitor: {e}"),
+            Err(e) => {
+                tracing::error!(monitor = %monitor.id, error = %e, "cannot update file monitor");
+            }
         }
     }
     for id in diff.removed {
         match store.set_state(&id, Health::Paused).await {
             Ok(()) => commands.push(Command::Remove(id)),
-            Err(e) => tracing::error!(monitor = %id, "cannot pause file monitor: {e}"),
+            Err(e) => tracing::error!(monitor = %id, error = %e, "cannot pause file monitor"),
         }
     }
     commands
@@ -713,20 +718,20 @@ pub async fn reload(current: &mut FileConfig, path: &Path, store: &Store, handle
     let diff = match config::reload(current, path).await {
         Ok(diff) => diff,
         Err(e) => {
-            tracing::error!("reload failed, keeping the running config: {e}");
+            tracing::error!(error = %e, "reload failed, keeping the running config");
             return;
         }
     };
     if diff.is_empty() {
-        tracing::info!("reloaded {}: no monitor changed", path.display());
+        tracing::info!(path = %path.display(), "reloaded: no monitor changed");
         return;
     }
     tracing::info!(
-        "reloaded {}: {} added, {} changed, {} removed",
-        path.display(),
-        diff.added.len(),
-        diff.changed.len(),
-        diff.removed.len()
+        path = %path.display(),
+        added = diff.added.len(),
+        changed = diff.changed.len(),
+        removed = diff.removed.len(),
+        "reloaded"
     );
     for command in sync_file_monitors(store, diff).await {
         if handle.send(command).await.is_err() {

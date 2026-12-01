@@ -61,7 +61,7 @@ impl Tasks {
         while let Some((name, joined)) = self.join_next().await {
             let ended = outcome(name, joined);
             if let Err(e) = &ended {
-                tracing::error!(task = name, "{e}");
+                tracing::error!(task = name, error = %e, "task failed");
             }
             first = first.and(ended);
         }

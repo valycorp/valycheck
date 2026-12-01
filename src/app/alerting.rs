@@ -296,7 +296,7 @@ impl Alerts {
         let (mailer, senders) = match built {
             Ok(built) => built,
             Err(e) => {
-                tracing::error!("receivers not reloaded, keeping the running ones: {e}");
+                tracing::error!(error = %e, "receivers not reloaded, keeping the running ones");
                 return;
             }
         };
@@ -306,7 +306,8 @@ impl Alerts {
             return;
         }
         self.applied = Applied { alerting: file.alerting.clone(), smtp: file.smtp.clone(), mailer };
-        tracing::info!("reloaded {} receivers and their routes", file.alerting.receivers().len());
+        let receivers = file.alerting.receivers().len();
+        tracing::info!(receivers, "reloaded the receivers and their routes");
     }
 }
 
@@ -354,7 +355,7 @@ impl Forwarder {
                 Err(RecvError::Lagged(missed)) => {
                     tracing::warn!(
                         missed,
-                        "alerting fell behind and missed {missed} scheduler events; resynchronizing from the store"
+                        "alerting fell behind and missed scheduler events; resynchronizing from the store"
                     );
                     self.metrics.record_missed_events(missed);
                     self.resync().await
@@ -378,7 +379,7 @@ impl Forwarder {
                 // Deleted meanwhile: its alerts went with it.
                 Ok(None) => Ok(()),
                 Err(e) => {
-                    tracing::error!(monitor = %monitor, "transition not alerted: {e}");
+                    tracing::error!(monitor = %monitor, error = %e, "transition not alerted");
                     Ok(())
                 }
             },
@@ -400,7 +401,7 @@ impl Forwarder {
             match (self.store.monitors().await, AlertStore::open_alerts(&self.store).await) {
                 (Ok(monitors), Ok(open)) => (monitors, open),
                 (Err(e), _) | (_, Err(e)) => {
-                    tracing::error!("alerting not resynchronized: {e}");
+                    tracing::error!(error = %e, "alerting not resynchronized");
                     return Ok(());
                 }
             };
@@ -409,7 +410,7 @@ impl Forwarder {
             let down = match self.store.state(&monitor.id).await {
                 Ok(health) => health == Some(Health::Down),
                 Err(e) => {
-                    tracing::error!(monitor = %monitor.id, "alert not resynchronized: {e}");
+                    tracing::error!(monitor = %monitor.id, error = %e, "alert not resynchronized");
                     continue;
                 }
             };
