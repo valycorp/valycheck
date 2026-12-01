@@ -1,17 +1,16 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use valycheck_core::{Health, Labels, Monitor, MonitorId, Transition};
+use valycheck_core::{Health, Labels, Monitor, Transition};
 
 use super::*;
-use crate::SendLog;
-use crate::{Alert, AlertStore, Clock, Dispatcher, Fingerprint, GroupKey, NamedReceiver, RouteDef};
+use crate::dispatch::fake::SendHistory;
+use crate::{Alert, Clock, Dispatcher, GroupKey, NamedReceiver, RouteDef};
 
 #[derive(Debug, Deserialize)]
 struct File {
@@ -139,6 +138,20 @@ fn quoted_printable_decoded(text: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
+#[tokio::test]
+async fn a_server_that_never_answers_fails_the_send_at_the_deadline() {
+    // Connections complete in the listen backlog; nothing ever answers them.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (smtp, alerting) = config(port, "timeout = \"200ms\"", "");
+    let notifier = EmailNotifier::new(Mailer::new(&smtp).unwrap(), &alerting, "");
+    let notification = notification("mail");
+    let send = notifier.notify(&notification);
+    let err = tokio::time::timeout(Duration::from_secs(10), send).await.unwrap().unwrap_err();
+    assert_eq!(err, format!("SMTP 127.0.0.1:{port}: timed out after 200ms"));
+    drop(listener);
+}
+
 /// A port on localhost nothing listens on.
 async fn closed_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -149,6 +162,9 @@ async fn closed_port() -> u16 {
 fn smtp_tables_parse_with_defaults() {
     let plain = smtp("mail.example.com", "valycheck@example.com", "").unwrap();
     assert_eq!((plain.port, plain.tls, plain.auth), (587, SmtpTls::Starttls, None));
+    assert_eq!(plain.timeout, DEFAULT_SMTP_TIMEOUT);
+    let slow = smtp("mail.example.com", "a@b", "timeout = \"2m\"").unwrap();
+    assert_eq!(slow.timeout, Duration::from_mins(2));
     assert_eq!(plain.from.email.to_string(), "valycheck@example.com");
     for (extra, port, tls) in [
         ("tls = \"tls\"", 465, SmtpTls::Tls),
@@ -179,6 +195,7 @@ fn bad_smtp_tables_are_rejected_with_a_useful_error() {
         ("h", "a@b", "username = \"u\"\npassword_env = \" \"", "must not be blank"),
         ("h", "a@b", "tls = \"ssl\"", "unknown variant `ssl`"),
         ("h", "a@b", "pass = \"p\"", "unknown field `pass`"),
+        ("h", "a@b", "timeout = \"0s\"", "greater than zero"),
     ] {
         let err = smtp(host, from, extra).unwrap_err();
         assert!(err.contains(needle), "{extra}: {err}");
@@ -262,37 +279,6 @@ async fn a_refused_connection_fails_the_send() {
     assert_eq!(err, "`hook` is not an email receiver");
 }
 
-/// An [`AlertStore`] that keeps only the send log.
-#[derive(Debug, Default)]
-struct SendHistory(Mutex<Vec<SendLog>>);
-
-#[allow(clippy::unused_async_trait_impl, reason = "the trait's futures, ready at once")]
-impl AlertStore for Arc<SendHistory> {
-    async fn save_alert(&self, _: &MonitorId, _: &Alert) -> valycheck_store::Result<()> {
-        Ok(())
-    }
-
-    async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-        Ok(Vec::new())
-    }
-
-    async fn latest_alerts(
-        &self,
-        _: &[Fingerprint],
-    ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-        Ok(Vec::new())
-    }
-
-    async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
-        self.0.lock().unwrap().push(send.clone());
-        Ok(())
-    }
-
-    async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
-        Ok(Vec::new())
-    }
-}
-
 #[tokio::test]
 async fn a_connection_error_is_recorded_in_the_send_history() {
     let port = closed_port().await;
@@ -311,15 +297,7 @@ async fn a_connection_error_is_recorded_in_the_send_history() {
     let down = Transition { from: Health::Up, to: Health::Down, at: Timestamp::now() };
     handle.transition(&monitor(), down).await.unwrap();
 
-    let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
-    let send = loop {
-        let first = history.0.lock().unwrap().first().cloned();
-        if let Some(send) = first {
-            break send;
-        }
-        assert!(Instant::now() < deadline, "nothing was sent");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let send = history.first().await;
     cancel.cancel();
     task.await.unwrap();
     assert_eq!(send.receiver, "mail");

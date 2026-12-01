@@ -160,11 +160,13 @@ check = { websocket = { url = "wss://example.com/live", send = "ping", expect = 
 # The SMTP server every email receiver sends through; required when there is
 # one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
 # password out of this file with `password_env`, read once at startup.
+# `timeout` (default 30s) bounds one whole send.
 [smtp]
 host = "smtp.example.com"
 from = "valycheck <valycheck@example.com>"
 # username = "valycheck"
 # password_env = "VALYCHECK_SMTP_PASSWORD"
+# timeout = "30s"
 
 # Where alerts go. Without receivers, alerts show in the web UI only.
 [[receiver]]

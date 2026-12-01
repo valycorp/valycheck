@@ -8,18 +8,26 @@
 //! [`Notifier`] for the email receivers: it renders a notification with the
 //! receiver's templates and sends it as `multipart/alternative` (plain text
 //! and HTML). A send that fails, from a refused connection to a rejected
-//! recipient, is an error the dispatcher records in the send history.
+//! recipient, is an error the dispatcher records in the send history. A
+//! send has one deadline for the whole SMTP transaction, `timeout` in the
+//! table ([`DEFAULT_SMTP_TIMEOUT`] when unset).
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Duration;
 
 use lettre::message::{Mailbox, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde::Deserialize;
+use valycheck_core::Interval;
 
 use crate::{Alerting, Context, EmailMessage, EmailReceiver, Notification, Notifier, Receiver};
+
+/// How long one SMTP send may take, from connecting to the server's answer
+/// to the message, when `[smtp]` sets no `timeout`.
+pub const DEFAULT_SMTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The `[smtp]` table: the server every email receiver sends through.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -36,6 +44,9 @@ pub struct Smtp {
     pub from: Mailbox,
     /// The login, if the server wants one.
     pub auth: Option<SmtpAuth>,
+    /// How long one send may take, the whole SMTP transaction;
+    /// [`DEFAULT_SMTP_TIMEOUT`] when unset.
+    pub timeout: Duration,
 }
 
 /// How the SMTP connection is secured.
@@ -101,6 +112,7 @@ struct SmtpDef {
     username: Option<String>,
     password: Option<String>,
     password_env: Option<String>,
+    timeout: Option<Interval>,
 }
 
 impl TryFrom<SmtpDef> for Smtp {
@@ -134,7 +146,8 @@ impl TryFrom<SmtpDef> for Smtp {
             (None, Some(_)) => return Err("smtp: a password needs a `username`".to_owned()),
         };
         let port = def.port.unwrap_or_else(|| def.tls.default_port());
-        Ok(Self { host: def.host, port, tls: def.tls, from, auth })
+        let timeout = def.timeout.map_or(DEFAULT_SMTP_TIMEOUT, Interval::as_duration);
+        Ok(Self { host: def.host, port, tls: def.tls, from, auth, timeout })
     }
 }
 
@@ -144,6 +157,7 @@ pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
     server: String,
+    timeout: Duration,
 }
 
 impl fmt::Debug for Mailer {
@@ -151,6 +165,7 @@ impl fmt::Debug for Mailer {
         f.debug_struct("Mailer")
             .field("server", &self.server)
             .field("from", &self.from)
+            .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
@@ -193,6 +208,7 @@ impl Mailer {
             transport: transport.build(),
             from: smtp.from.clone(),
             server: format!("{}:{}", smtp.host, smtp.port),
+            timeout: smtp.timeout,
         })
     }
 
@@ -201,7 +217,8 @@ impl Mailer {
     /// # Errors
     ///
     /// An invalid recipient, or the SMTP error: a connection that fails, a
-    /// login or recipient the server rejects.
+    /// login or recipient the server rejects, or a send that takes longer
+    /// than the `[smtp]` `timeout`.
     pub async fn send(&self, to: &[String], message: &EmailMessage) -> Result<(), String> {
         let mut builder = Message::builder().from(self.from.clone()).subject(&message.subject);
         for address in to {
@@ -212,7 +229,12 @@ impl Mailer {
         }
         let parts = MultiPart::alternative_plain_html(message.body.clone(), message.html.clone());
         let email = builder.multipart(parts).map_err(|e| format!("cannot build the email: {e}"))?;
-        self.transport.send(email).await.map(drop).map_err(|e| format!("SMTP {}: {e}", self.server))
+        let server = &self.server;
+        match tokio::time::timeout(self.timeout, self.transport.send(email)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(format!("SMTP {server}: {e}")),
+            Err(_) => Err(format!("SMTP {server}: timed out after {:?}", self.timeout)),
+        }
     }
 }
 

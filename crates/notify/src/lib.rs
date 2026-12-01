@@ -36,7 +36,7 @@ pub use alert::{
 };
 pub use alertmanager::AlertmanagerNotifier;
 pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stopped};
-pub use email::{EmailNotifier, Mailer, Password, Smtp, SmtpAuth, SmtpTls};
+pub use email::{DEFAULT_SMTP_TIMEOUT, EmailNotifier, Mailer, Password, Smtp, SmtpAuth, SmtpTls};
 pub use group::{GroupKey, Notification, SendLog, TEST_ALERTNAME, TEST_GROUP_KEY, needs_update};
 pub use http::Retries;
 pub use maintenance::{Recurrence, Schedule, Window, Windows};
