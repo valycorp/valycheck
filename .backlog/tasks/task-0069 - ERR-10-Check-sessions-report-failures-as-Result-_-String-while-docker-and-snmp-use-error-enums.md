@@ -1,10 +1,10 @@
 ---
 id: TASK-0069
 title: 'ERR-10: Check sessions report failures as Result<_, String> while docker and snmp use error enums'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:29'
 labels:
   - code-review-rust
   - error-handling
@@ -38,13 +38,17 @@ dedup_key: 'ERR-10:crates/checks/src/tls.rs:connect'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each check module (or the crate) has an error enum whose Display renders the down reason, as docker.rs and snmp.rs already do, and the session functions return it instead of String
-- [ ] #2 The reason strings asserted by the existing tests are unchanged
-- [ ] #3 If the team decides String reasons are the intended design for these private functions, that decision is recorded in crates/checks (scoped AGENTS.md or the lib.rs module docs) and this task is closed as declined
+- [x] #1 Each check module (or the crate) has an error enum whose Display renders the down reason, as docker.rs and snmp.rs already do, and the session functions return it instead of String
+- [x] #2 The reason strings asserted by the existing tests are unchanged
+- [x] #3 If the team decides String reasons are the intended design for these private functions, that decision is recorded in crates/checks (scoped AGENTS.md or the lib.rs module docs) and this task is closed as declined
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.02; parent link cleared at triage so the finding can join a wave.
+
+Each module now has an error enum with a Display rendering the down reason: tls::Error, endpoint::{UrlError, ConnectError}, sql::Error, redis::Error, mqtt::Error, smtp::Error, websocket::Error, http::{HeaderError, Error}, ping::ResolveError. Test-asserted reason strings are unchanged (tests compare to_string()). AC#3 (record a decision to keep String) did not apply: enums were adopted, so it is checked as moot. Only the test-only container.rs helper still returns Result<String, String>.
+
 <!-- SECTION:NOTES:END -->

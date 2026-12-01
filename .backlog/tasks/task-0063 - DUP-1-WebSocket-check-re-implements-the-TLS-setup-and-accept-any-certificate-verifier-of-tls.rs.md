@@ -1,10 +1,10 @@
 ---
 id: TASK-0063
 title: 'DUP-1: WebSocket check re-implements the TLS setup and accept-any-certificate verifier of tls.rs'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:29'
 labels:
   - code-review-rust
   - duplication
@@ -30,13 +30,17 @@ dedup_key: 'DUP-1:crates/checks/src/websocket.rs:AcceptAnyCert'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 websocket.rs builds its TLS connection through crate::tls (for example a connect variant or config constructor taking the ALPN protocols) instead of its own statics and connector code
-- [ ] #2 Exactly one accept-any-certificate ServerCertVerifier implementation remains in the crate
-- [ ] #3 The existing wss tests (verify rejects self-signed, insecure accepts and records expiry) still pass via ops test
+- [x] #1 websocket.rs builds its TLS connection through crate::tls (for example a connect variant or config constructor taking the ALPN protocols) instead of its own statics and connector code
+- [x] #2 Exactly one accept-any-certificate ServerCertVerifier implementation remains in the crate
+- [x] #3 The existing wss tests (verify rejects self-signed, insecure accepts and records expiry) still pass via ops test
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.02; parent link cleared at triage so the finding can join a wave.
+
+websocket.rs now connects through crate::tls (tls::connect gained an Alpn argument; Alpn::Http1 configs are separate LazyLock statics) via endpoint::Endpoint::connect. AcceptAnyCert and the websocket statics/tls_config are removed; tls::AnyCertificate is the only accept-any verifier. wss tests pass under the full suite (cargo test --workspace, only the pre-existing TASK-0163 tcp failure on macOS).
+
 <!-- SECTION:NOTES:END -->

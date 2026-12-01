@@ -1,10 +1,10 @@
 ---
 id: TASK-0154
 title: 'code-review-plan-wave2'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:31'
 labels:
   - code-review-wave
 dependencies:
@@ -49,4 +49,8 @@ Grouping: valycheck-checks: dedupe TLS/target/timeout plumbing, typed session er
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0155 (crates/checks/src/http.rs, crates/checks/src/mqtt.rs, crates/checks/src/ping.rs, crates/checks/src/redis.rs, crates/checks/src/smtp.rs)
+
+Branch: code-review/TASK-0154
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0154
+
 <!-- SECTION:NOTES:END -->

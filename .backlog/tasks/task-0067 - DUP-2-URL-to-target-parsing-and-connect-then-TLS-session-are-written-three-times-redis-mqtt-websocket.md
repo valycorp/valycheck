@@ -1,10 +1,10 @@
 ---
 id: TASK-0067
 title: 'DUP-2: URL-to-target parsing and connect-then-TLS session are written three times (redis, mqtt, websocket)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:29'
 labels:
   - code-review-rust
   - duplication
@@ -31,13 +31,17 @@ dedup_key: 'DUP-2:crates/checks/src/redis.rs:target'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One shared helper parses a check URL into scheme-derived TLS flag, bracket-free host, port (with a caller-supplied default) and percent-decoded credentials; redis, mqtt and websocket use it
-- [ ] #2 The TCP connect plus optional TLS upgrade plus certificate-expiry capture exists once and is reused by the redis and mqtt sessions
-- [ ] #3 The existing urls_parse_into_targets tests keep passing for all three checks
+- [x] #1 One shared helper parses a check URL into scheme-derived TLS flag, bracket-free host, port (with a caller-supplied default) and percent-decoded credentials; redis, mqtt and websocket use it
+- [x] #2 The TCP connect plus optional TLS upgrade plus certificate-expiry capture exists once and is reused by the redis and mqtt sessions
+- [x] #3 The existing urls_parse_into_targets tests keep passing for all three checks
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.02; parent link cleared at triage so the finding can join a wave.
+
+New crate::endpoint module: Endpoint::parse(url, Schemes) yields the TLS flag, bracket-free host, port with caller default, and percent-decoded username()/password(); Endpoint::connect does TCP + optional TLS + expiry once. redis, mqtt and websocket use both. urls_parse_into_targets tests pass for all three (adapted to the endpoint field and to_string on errors; strings unchanged).
+
 <!-- SECTION:NOTES:END -->
