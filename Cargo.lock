@@ -3418,6 +3418,7 @@ dependencies = [
  "jiff",
  "lettre",
  "minijinja",
+ "proptest",
  "reqwest",
  "rustls",
  "serde",
