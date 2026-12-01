@@ -1,0 +1,17 @@
+Package: valycheck
+Version: @VERSION@
+Architecture: @ARCH@
+Section: net
+Priority: optional
+Depends: @DEPENDS@
+Maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+Homepage: https://github.com/valycorp/valycheck
+Installed-Size: @SIZE@
+Description: Self-hosted uptime monitor
+ valycheck checks HTTP(S), TCP, DNS, ping, push, databases, MQTT, WebSocket,
+ SMTP, SNMP and Docker targets on a schedule, alerts through Alertmanager-style
+ routes (email, webhook, Alertmanager), and serves a dashboard, public status
+ pages, badges and Prometheus metrics, from one binary and one SQLite file.
+ .
+ This package installs it as the valycheck systemd service, run by the
+ valycheck system user, with its settings in /etc/valycheck.

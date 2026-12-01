@@ -1,0 +1,39 @@
+name: Bump
+
+# After CI passes on main, forge's bump.yml asks cocogitto (cog.toml) whether
+# the conventional commits since the last tag call for a release. If they do,
+# it writes the version (`cargo set-version`), pushes the commit and the
+# `v<version>` tag as the my-cloud-ci GitHub App, and dispatches release.yml
+# with that tag. `chore`, `docs`, `ci` and the like alone release nothing.
+#
+# The push goes straight to main. main has no ruleset today; adding one means
+# giving the App a bypass on it too (an `Integration` bypass actor, as
+# dbsec.tf does in my-cloud), or every bump fails at the push with "Changes
+# must be made through a pull request", on a workflow no pull request shows.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    uses: rsvalerio/forge/.github/workflows/bump.yml@v1
+    # Read only: the commit, the tag and the dispatch use the App token forge
+    # mints, not GITHUB_TOKEN. A caller can only lower a reusable workflow's
+    # permissions, and this is what forge's declares.
+    permissions:
+      contents: read
+    with:
+      branch: ${{ github.event.workflow_run.head_branch }}
+      release-workflow: release.yml
+      # forge's default owner is rsvalerio; the App token must be minted for
+      # the installation on valycorp.
+      owner: ${{ github.repository_owner }}
+      app-client-id: ${{ vars.GH_APP_CLIENT_ID }}
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}

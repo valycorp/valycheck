@@ -6,7 +6,14 @@ authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "A self-hosted uptime monitor"
+homepage.workspace = true
+repository.workspace = true
 publish = false
+
+# Not on crates.io, but released as binaries, .debs and an image: dist skips
+# `publish = false` packages unless told otherwise.
+[package.metadata.dist]
+dist = true
 
 [lints]
 workspace = true
@@ -46,6 +53,8 @@ members = [
 
 [workspace.package]
 authors = ["Rodrigo Valeri <rsvalerio@gmail.com>"]
+homepage = "https://github.com/valycorp/valycheck"
+repository = "https://github.com/valycorp/valycheck"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100.0"

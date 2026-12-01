@@ -1,0 +1,56 @@
+[Unit]
+Description=valycheck uptime monitor
+Documentation=https://github.com/valycorp/valycheck
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=valycheck
+Group=valycheck
+EnvironmentFile=/etc/valycheck/valycheck.env
+ExecStart=/usr/bin/valycheck
+# SIGHUP reloads /etc/valycheck/valycheck.toml without a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# The SQLite file and scheduled backups.
+StateDirectory=valycheck
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/valycheck
+UMask=0027
+
+# Ping checks use an unprivileged ICMP socket when net.ipv4.ping_group_range
+# allows one, and a raw socket otherwise, which needs CAP_NET_RAW. It is the
+# only capability the service gets.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+# Sandboxing: valycheck listens on a socket, makes outbound connections and
+# writes only its state directory. Docker checks need the socket's group:
+#   sudo systemctl edit valycheck   ->   [Service] SupplementaryGroups=docker
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

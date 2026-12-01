@@ -1,8 +1,9 @@
 name: CI
 
-# CI runs the two gates a developer runs before pushing, `ops verify` and `ops qa`,
-# as .ops.toml defines them, with the tools mise.toml pins. A check is added there,
-# never here.
+# `rust / verify` runs `ops verify` and `rust / qa` runs `ops qa`, through
+# forge's rust-ci: the two gates a developer runs before pushing, as
+# .ops.toml defines them, with the tools mise.toml pins. A check is added
+# there, never here. The `deb` job below is what neither gate covers.
 on:
   push:
     branches: [main]
@@ -16,57 +17,99 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
-  # .cargo/config.toml sets sccache as the rustc-wrapper. A hosted runner starts on a
-  # fresh disk, so sccache's local cache would hold nothing; target/ is cached with
-  # Swatinem/rust-cache instead and the wrapper is switched off.
-  RUSTC_WRAPPER: ""
-
-# Each job: check out, install mise.toml's tools (jdx/mise-action caches them and
-# trusts the checkout's config), install ops (not pinned in mise.toml), cache target/
-# after mise so the key sees the pinned toolchain, then run one gate.
-#
-# jdx/mise-action's `version` pins mise itself and setup-ops's `version` pins ops;
-# Dependabot moves neither, so bump them by hand.
 jobs:
-  verify:
-    name: ops verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
-        with:
-          version: 2026.11.10
-      - name: Install ops
-        uses: rsvalerio/forge/actions/setup-ops@e63b91a8c5f245be0885f453d1d77722151ef182 # v1
-        with:
-          version: 0.95.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: verify
-      - run: ops verify
+  rust:
+    uses: rsvalerio/forge/.github/workflows/rust-ci.yml@v1
+    # A called workflow can only narrow what its caller grants; forge's
+    # declares the same read-only scope.
+    permissions:
+      contents: read
 
-  qa:
-    name: ops qa
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+  # The service package, installed on the runner (which runs systemd) the way
+  # apt installs it: the user, the conffiles' modes, the unit under its
+  # sandbox answering /healthz, a ping check through CAP_NET_RAW (the one
+  # capability the unit grants), reload, upgrade and purge. The release
+  # workflow packages dist's binaries with the same packaging/deb/build.sh.
+  deb:
+    name: deb package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      # .cargo/config.toml makes sccache the rustc wrapper; target/ is cached
+      # with rust-cache instead, as a fresh runner's sccache holds nothing.
+      RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Lint the maintainer scripts
+        run: shellcheck packaging/deb/build.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.11.10
-      - name: Install ops
-        uses: rsvalerio/forge/actions/setup-ops@e63b91a8c5f245be0885f453d1d77722151ef182 # v1
-        with:
-          version: 0.95.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: qa
-      - run: ops qa
+          shared-key: deb
+      - name: Build the release binary
+        run: cargo build --release --locked --bin valycheck
+      - name: Build the .deb
+        run: |
+          deb=$(packaging/deb/build.sh target/release/valycheck 0.0.0~ci amd64 "$RUNNER_TEMP/debs")
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          echo "DEB=$deb" >>"$GITHUB_ENV"
+      - name: Install it
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends "$DEB"
+          getent passwd valycheck
+          test "$(stat -c '%U:%G %a' /etc/valycheck/valycheck.toml)" = "root:valycheck 640"
+          test "$(stat -c '%U:%G %a' /etc/valycheck/valycheck.env)" = "root:root 640"
+          test "$(stat -c '%U:%G %a' /var/lib/valycheck)" = "valycheck:valycheck 750"
+          systemctl is-enabled valycheck
+          # Not started on a fresh install. (`! cmd` would not trip set -e.)
+          if systemctl is-active --quiet valycheck; then echo "started on install" >&2; exit 1; fi
+          systemd-analyze verify /usr/lib/systemd/system/valycheck.service
+      - name: Start it with a ping and a TCP check
+        run: |
+          set -euo pipefail
+          # Unprivileged ICMP sockets off, so the ping check needs the raw
+          # socket CAP_NET_RAW allows.
+          sudo sysctl -w net.ipv4.ping_group_range="1 0"
+          sudo tee /etc/valycheck/valycheck.toml >/dev/null <<'EOF'
+          [[monitor]]
+          name = "loopback-ping"
+          interval = "10s"
+          check = { ping = { host = "127.0.0.1" } }
+
+          [[monitor]]
+          name = "loopback-tcp"
+          interval = "10s"
+          check = { tcp = { host = "127.0.0.1", port = 3001 } }
+          EOF
+          sudo -u valycheck valycheck --check-config --config /etc/valycheck/valycheck.toml
+          sudo systemctl start valycheck
+          up() { curl -fsS http://127.0.0.1:3001/metrics/monitors | grep -Eq "^valycheck_monitor_up\{[^}]*\"$1\"[^}]*\} 1"; }
+          for _ in $(seq 1 60); do
+            if up loopback-ping && up loopback-tcp; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:3001/healthz
+          up loopback-ping
+          up loopback-tcp
+      - name: Reload, upgrade and purge
+        run: |
+          set -euo pipefail
+          sudo systemctl reload valycheck
+          systemctl is-active valycheck
+          sudo apt-get install -y --reinstall "$DEB"
+          systemctl is-active valycheck
+          # sudo: the state directory is 0750 valycheck:valycheck.
+          sudo test -f /var/lib/valycheck/valycheck.db
+          sudo apt-get purge -y valycheck
+          test ! -e /var/lib/valycheck
+          test ! -e /usr/lib/systemd/system/valycheck.service
+      - name: Service log
+        if: ${{ always() }}
+        run: sudo journalctl -u valycheck --no-pager -n 200 || true

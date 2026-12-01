@@ -1,0 +1,26 @@
+# Conventional-commit versioning with cocogitto, run by the Bump workflow
+# (.github/workflows/bump.yml, forge's bump.yml). `feat` bumps the minor
+# version and `fix` the patch while the major is 0; other types release
+# nothing on their own.
+tag_prefix = "v"
+branch_whitelist = ["main"]
+# GitHub's "Merge pull request #n from ..." is not a conventional commit.
+ignore_merge_commits = true
+skip_ci = "[skip ci]"
+
+pre_bump_hooks = [
+    # Every crate takes the workspace version; this also updates Cargo.lock.
+    "cargo set-version {{version}}",
+]
+# None on purpose: forge's workflow pushes cog's local commit and tag through
+# the GitHub API, so they land signed. A `git push` hook would push an unsigned
+# copy first and make that fail, and forge refuses a cog.toml with one.
+post_bump_hooks = []
+
+[changelog]
+path = "CHANGELOG.md"
+template = "remote"
+remote = "github.com"
+owner = "valycorp"
+repository = "valycheck"
+authors = [{ signature = "Rodrigo Valeri", username = "rsvalerio" }]
