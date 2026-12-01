@@ -1,10 +1,10 @@
 ---
 id: TASK-0156
 title: 'code-review-plan-wave4'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:16'
 labels:
   - code-review-wave
 dependencies:
@@ -45,4 +45,8 @@ Grouping: valycheck-notify dispatcher: cancellation, clock, send deadlines, memo
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0157 (crates/notify/src/dispatch.rs, crates/notify/src/email.rs, crates/notify/src/receiver.rs, crates/notify/src/webhook.rs)
+
+Branch: code-review/TASK-0156
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0156
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0074
 title: 'CONC-14: Dispatcher does not observe cancellation while sending, so shutdown drain is unbounded'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:16'
 labels:
   - code-review-rust
   - conc
@@ -29,13 +29,17 @@ dedup_key: 'CONC-14:crates/notify/src/dispatch.rs:Dispatcher::run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A cancelled token ends `Dispatcher::run` within a bounded time even while a send is in flight (e.g. race the send against `cancel.cancelled()` and stop iterating due groups once cancelled)
-- [ ] #2 A send abandoned at shutdown is treated as not done, so it is not recorded as a successful send
-- [ ] #3 A paused-clock test cancels during a hanging `Notifier::notify` and asserts `run` returns
+- [x] #1 A cancelled token ends `Dispatcher::run` within a bounded time even while a send is in flight (e.g. race the send against `cancel.cancelled()` and stop iterating due groups once cancelled)
+- [x] #2 A send abandoned at shutdown is treated as not done, so it is not recorded as a successful send
+- [x] #3 A paused-clock test cancels during a hanging `Notifier::notify` and asserts `run` returns
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0156: Dispatcher::send races Notifier::notify against the cancel token and returns None when cancelled (send abandoned, not logged, group not marked flushed); flush_due stops iterating due groups once cancelled; run returns after any wake once cancelled. Store writes (save_alert/record_send) stay un-raced: they are local DB writes. Test: dispatch::tests::cancelling_abandons_a_send_in_flight (paused clock, hanging notifier).
+
 <!-- SECTION:NOTES:END -->

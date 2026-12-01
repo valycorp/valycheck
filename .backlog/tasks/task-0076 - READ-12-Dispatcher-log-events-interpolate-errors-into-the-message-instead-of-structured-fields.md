@@ -1,10 +1,10 @@
 ---
 id: TASK-0076
 title: 'READ-12: Dispatcher log events interpolate errors into the message instead of structured fields'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:16'
 labels:
   - code-review-rust
   - read
@@ -35,12 +35,16 @@ dedup_key: 'READ-12:crates/notify/src/dispatch.rs:Dispatcher'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each event has a constant message and records the error as a named field (e.g. `error = %e`)
-- [ ] #2 Field names are consistent across the six events (`receiver`, `group`, `monitor`, `error`)
+- [x] #1 Each event has a constant message and records the error as a named field (e.g. `error = %e`)
+- [x] #2 Field names are consistent across the six events (`receiver`, `group`, `monitor`, `error`)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0156: all six events use constant messages with error = %e; receiver/group/monitor field names consistent (cannot log notification now also carries receiver).
+
 <!-- SECTION:NOTES:END -->
