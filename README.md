@@ -89,7 +89,8 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_DATABASE_URL` | Keep the store in Postgres (`postgres://...`) instead of the SQLite file (default: unset, SQLite) |
 | `VALYCHECK_LISTEN` | Listen address (default `127.0.0.1:3001`) |
 | `VALYCHECK_LOG` | tracing filter |
-| `VALYCHECK_BASE_URL` | Public URL, used for links in notifications |
+| `VALYCHECK_BASE_URL` | Public URL (an absolute `http(s)://` URL), used for links in notifications, push URLs and form posts behind a proxy |
+| `VALYCHECK_TRUSTED_PROXIES` | Comma-separated reverse-proxy IP addresses whose `X-Forwarded-For` names the client for login rate limiting (default: none). Behind a proxy without it, every visitor shares the proxy's limit of 5 failed logins per 15 minutes, so anyone can lock the admin out |
 | `VALYCHECK_CONFIG` | Path to `valycheck.toml` |
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |

@@ -560,6 +560,14 @@ own random token.
     reinstall, purge).
   - GHCR: `ghcr.io/valycorp/valycheck:<version>` and `:latest`, the Dockerfile built on native amd64 and arm64
     runners and joined into one manifest.
+- 2026-12-01: hardening of web auth (code-review wave 9). New setting `VALYCHECK_TRUSTED_PROXIES`
+  (`--trusted-proxy`, comma-separated IPs, default none): a request from one of them counts against the rightmost
+  untrusted `X-Forwarded-For` address in login rate limiting; without it the peer address is used, so behind a proxy
+  every visitor shares one limit. `VALYCHECK_BASE_URL` is now parsed at startup (an absolute `http(s)` URL with a
+  host, no query or fragment) and refused otherwise. The limiter counts an attempt before verifying it (reserve, then
+  clear or keep), at most two argon2 jobs run at once process-wide, and every response carries a
+  `default-src 'self'; frame-ancestors 'none'` policy, `nosniff` and `Referrer-Policy: same-origin` (a handler's own
+  policy, the badge's, wins). The request trace span records the matched route, never the raw path.
 
 ## Handoff: next session
 
