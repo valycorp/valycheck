@@ -10,7 +10,11 @@ skip_ci = "[skip ci]"
 
 pre_bump_hooks = [
     # Every crate takes the workspace version; this also updates Cargo.lock.
-    "cargo set-version {{version}}",
+    # .cargo/config.toml makes sccache the rustc wrapper, and forge's bump
+    # runner has no sccache: set-version runs `cargo metadata`, which probes
+    # rustc through the wrapper and fails. `env` because cog runs a hook
+    # without a shell.
+    "env RUSTC_WRAPPER= cargo set-version {{version}}",
 ]
 # None on purpose: forge's workflow pushes cog's local commit and tag through
 # the GitHub API, so they land signed. A `git push` hook would push an unsigned
