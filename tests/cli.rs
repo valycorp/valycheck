@@ -1,29 +1,25 @@
 //! The binary's flags, environment and startup checks, run as a process so the
 //! environment can be set per case.
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, net::TcpListener, path::PathBuf, process::Command};
 
-const VARS: [&str; 9] = [
-    "VALYCHECK_DATA_DIR",
-    "VALYCHECK_LISTEN",
-    "VALYCHECK_LOG",
-    "VALYCHECK_BASE_URL",
-    "VALYCHECK_TRUSTED_PROXIES",
-    "VALYCHECK_CONFIG",
-    "VALYCHECK_RETENTION",
-    "VALYCHECK_SECURE_COOKIE",
-    "VALYCHECK_METRICS_TOKEN",
-];
+use tempfile::TempDir;
+
+/// The binary with every `VALYCHECK_*` variable of the test's own
+/// environment removed and `env` set.
+fn valycheck(env: &[(&str, &str)]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_valycheck"));
+    for (var, _) in std::env::vars().filter(|(var, _)| var.starts_with("VALYCHECK_")) {
+        cmd.env_remove(var);
+    }
+    cmd.envs(env.iter().copied());
+    cmd
+}
 
 /// Runs `valycheck --check-config <args>` with only `env` set of the
 /// `VALYCHECK_*` variables; returns success, stdout and stderr.
 fn run(env: &[(&str, &str)], args: &[&str]) -> (bool, String, String) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_valycheck"));
-    for var in VARS {
-        cmd.env_remove(var);
-    }
-    cmd.envs(env.iter().copied()).arg("--check-config").args(args);
-    let out = cmd.output().expect("run valycheck");
+    let out = valycheck(env).arg("--check-config").args(args).output().expect("run valycheck");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("utf-8 output");
     (out.status.success(), text(out.stdout), text(out.stderr))
 }
@@ -33,12 +29,13 @@ fn line(stdout: &str, key: &str) -> String {
     stdout.lines().find_map(|l| l.strip_prefix(&prefix)).unwrap_or_default().to_owned()
 }
 
-fn temp_file(name: &str, text: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("valycheck-cli-{}-{name}", std::process::id()));
-    fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("valycheck.toml");
+/// `text` written to a `valycheck.toml` in a directory deleted when the
+/// returned [`TempDir`] is dropped.
+fn temp_file(text: &str) -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("valycheck.toml");
     fs::write(&path, text).expect("write config");
-    path
+    (dir, path)
 }
 
 #[test]
@@ -72,8 +69,7 @@ fn defaults_then_env_then_flags() {
 
 #[test]
 fn config_comes_from_env_or_flag() {
-    let good = temp_file(
-        "good",
+    let (_dir, good) = temp_file(
         "[[monitor]]\nname = \"api\"\ninterval = \"30s\"\ncheck = { tcp = { host = \"h\", port = 1 } }\n",
     );
     let path = good.to_str().expect("utf-8 path");
@@ -88,8 +84,7 @@ fn config_comes_from_env_or_flag() {
 
 #[test]
 fn invalid_file_fails_startup_with_a_pointed_error() {
-    let bad = temp_file(
-        "bad",
+    let (_dir, bad) = temp_file(
         "[[monitor]]\nname = \"api\"\ninterval = \"soon\"\ncheck = { tcp = { host = \"h\", port = 1 } }\n",
     );
     let path = bad.to_str().expect("utf-8 path");
@@ -121,4 +116,42 @@ fn invalid_env_value_fails_startup() {
     let (ok, _, err) = run(&[("VALYCHECK_BASE_URL", "status.example.com")], &[]);
     assert!(!ok);
     assert!(err.contains("VALYCHECK_BASE_URL"), "{err}");
+}
+
+#[test]
+fn an_invalid_log_filter_fails_check_config() {
+    let (ok, out, err) = run(&[], &["--log=valycheck=nope"]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("--log"), "{err}");
+    let (ok, out, err) = run(&[("VALYCHECK_LOG", "valycheck=nope")], &[]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("--log") && err.contains("level"), "{err}");
+}
+
+#[test]
+fn an_unset_smtp_password_variable_fails_check_config() {
+    let var = "VALYCHECK_TEST_UNSET_SMTP_PASSWORD";
+    let (_dir, config) = temp_file(&format!(
+        "[smtp]\nhost = \"mail.example.com\"\nfrom = \"a@example.com\"\n\
+         username = \"u\"\npassword_env = \"{var}\"\n"
+    ));
+    let path = config.to_str().expect("utf-8 path");
+    let (ok, out, err) = run(&[("VALYCHECK_CONFIG", path)], &[]);
+    assert!(!ok, "{out}");
+    assert!(err.contains(var), "{err}");
+    let (ok, _, err) = run(&[("VALYCHECK_CONFIG", path), (var, "hunter2")], &[]);
+    assert!(ok, "{err}");
+}
+
+#[test]
+fn a_taken_listen_address_is_named_in_the_startup_error() {
+    let taken = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = taken.local_addr().expect("address").to_string();
+    let data = tempfile::tempdir().expect("temp dir");
+    let data_dir = data.path().to_str().expect("utf-8 path");
+    let env = [("VALYCHECK_LISTEN", addr.as_str()), ("VALYCHECK_DATA_DIR", data_dir)];
+    let out = valycheck(&env).output().expect("run valycheck");
+    assert!(!out.status.success());
+    let output = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(output.contains(&format!("cannot listen on {addr}")), "{output}");
 }
