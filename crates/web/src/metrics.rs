@@ -28,7 +28,6 @@
 //! without that scope.
 
 use std::fmt;
-use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -47,6 +46,8 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::ConstGauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use valycheck_core::{Beat, Check, Health, Monitor, RESERVED_LABELS, Verdict, label_name};
 use valycheck_store::{Scope, Store};
 
@@ -361,15 +362,12 @@ fn unavailable(e: &valycheck_store::Error) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "cannot check the token\n").into_response()
 }
 
-/// Whether `given` is `expected`, in a time that does not depend on where
-/// they first differ; only a length mismatch returns early.
+/// Whether `given` is `expected`, in a time that depends neither on where
+/// they first differ nor on their lengths: their SHA-256 digests are
+/// compared in constant time.
 fn same_token(expected: &str, given: &str) -> bool {
-    let (expected, given) = (expected.as_bytes(), given.as_bytes());
-    if expected.len() != given.len() {
-        return false;
-    }
-    let diff = expected.iter().zip(given).fold(0, |acc, (a, b)| acc | (a ^ b));
-    black_box(diff) == 0
+    let (expected, given) = (Sha256::digest(expected), Sha256::digest(given));
+    expected.as_slice().ct_eq(given.as_slice()).into()
 }
 
 fn exposition(text: Result<String, fmt::Error>) -> Response {
