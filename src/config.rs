@@ -19,6 +19,7 @@ use std::{
 use clap::{Parser, Subcommand, builder::BoolishValueParser};
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
+use tracing_subscriber::{EnvFilter, filter::ParseError};
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
@@ -47,7 +48,7 @@ pub struct Settings {
     pub listen: SocketAddr,
     /// Log filter, such as `info` or `valycheck=debug,warn`.
     #[arg(long, env = "VALYCHECK_LOG", default_value = "info")]
-    pub log: String,
+    pub log: LogFilter,
     /// The public URL valycheck is reached at, for links in notifications,
     /// push URLs and form posts behind a proxy: an absolute `http` or
     /// `https` URL, such as `https://status.example.com`.
@@ -218,7 +219,7 @@ impl Settings {
             ("data_dir", self.data_dir.display().to_string()),
             ("database", self.database().to_string()),
             ("listen", self.listen.to_string()),
-            ("log", self.log.clone()),
+            ("log", self.log.to_string()),
             ("base_url", self.base_url.as_ref().map_or_else(none, ToString::to_string)),
             ("trusted_proxies", proxies.join(", ")),
             ("config", self.config.as_ref().map_or_else(none, |p| p.display().to_string())),
@@ -243,6 +244,34 @@ impl Settings {
             let _ = writeln!(out, "{key} = {value}");
         }
         out
+    }
+}
+
+/// A log filter, such as `info` or `valycheck=debug,warn`, checked when
+/// parsed so an invalid one fails argument parsing and `--check-config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilter(String);
+
+impl LogFilter {
+    /// The filter for the log subscriber.
+    pub fn env_filter(&self) -> EnvFilter {
+        // Checked by `from_str`, so no directive is dropped here.
+        EnvFilter::new(&self.0)
+    }
+}
+
+impl FromStr for LogFilter {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        EnvFilter::try_new(s)?;
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl fmt::Display for LogFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

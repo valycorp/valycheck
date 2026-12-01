@@ -309,7 +309,7 @@ own random token.
   accepts an `Origin` equal to the base URL's origin, so plain form posts work behind a proxy that rewrites `Host`.
   `valycheck admin set-password [--username]` reads the password as one line from stdin (shown as typed on a terminal:
   no tty dependency), applies the setup page's rules, replaces the admin and deletes every session. The binary installs
-  rustls' ring provider at startup and logs `listening on http://<addr>`, so `--listen 127.0.0.1:0` works. End-to-end
+  rustls' ring provider at startup and logs `listening server.address=<addr>`, so `--listen 127.0.0.1:0` works. End-to-end
   tests (`tests/e2e`) run the real binary per check kind with 1-second monitors against local fixtures and read the
   store (its database file) and the event stream (the logged transitions); ping is skipped where no ICMP socket is
   allowed and has no failure fixture, and TCP has no slow case (a connect cannot be slowed short of its 10s timeout).

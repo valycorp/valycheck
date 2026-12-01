@@ -112,9 +112,9 @@ impl Valycheck {
         collect(child.stderr.take().unwrap(), Arc::clone(&output));
         let mut app = Self { child, addr: ([0, 0, 0, 0], 0).into(), output, sandbox };
         app.addr = eventually("valycheck to listen", async || {
-            app.lines()
-                .iter()
-                .find_map(|line| line.split("listening on http://").nth(1)?.parse().ok())
+            app.lines().iter().find_map(|line| {
+                line.split("server.address=").nth(1)?.split_whitespace().next()?.parse().ok()
+            })
         })
         .await;
         app
@@ -219,17 +219,18 @@ fn collect(pipe: impl Read + Send + 'static, lines: Arc<Mutex<Vec<String>>>) {
 }
 
 /// The transition a scheduler log line reports for `monitor`, if it is one:
-/// `... valycheck::scheduler: Pending { attempt: 1 } -> Down monitor=api`.
+/// `... valycheck::scheduler: health changed monitor=api from=Pending { attempt: 1 } to=Down`.
 fn transition_in(line: &str, monitor: &str) -> Option<(String, String)> {
-    let message = line.split_once("valycheck::scheduler: ")?.1;
+    let fields = line.split_once("valycheck::scheduler: health changed ")?.1;
     let tag = format!("monitor={monitor}");
-    if !message.split_whitespace().any(|word| word == tag) {
+    if !fields.split_whitespace().any(|word| word == tag) {
         return None;
     }
-    let message = message.replace(&tag, "");
-    let (from, to) = message.split_once(" -> ")?;
-    let first_word = |text: &str| text.split_whitespace().next().unwrap_or_default().to_owned();
-    Some((first_word(from), first_word(to)))
+    let field = |name: &str| -> Option<String> {
+        let value = fields.split_once(&format!(" {name}="))?.1;
+        Some(value.split_whitespace().next()?.to_owned())
+    };
+    Some((field("from")?, field("to")?))
 }
 
 /// The transitions a run of health kinds implies, starting from Up.

@@ -50,16 +50,23 @@ pub const DB_FILE: &str = "valycheck.db";
 #[tokio::main]
 pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
     let store = open_store(&settings).await?;
-    tracing::info!("store: {}", settings.database());
-    scheduler::sync_at_startup(&store, &file).await?;
+    tracing::info!(database = %settings.database(), "store opened");
+    scheduler::sync_at_startup(&store, &file)
+        .await
+        .map_err(|e| format!("cannot sync the file monitors into the store: {e}"))?;
 
     let mut signals = Signals {
-        interrupt: signal(SignalKind::interrupt())?,
-        terminate: signal(SignalKind::terminate())?,
+        interrupt: handler(SignalKind::interrupt(), "SIGINT")?,
+        terminate: handler(SignalKind::terminate(), "SIGTERM")?,
     };
-    let hangup = signal(SignalKind::hangup())?;
-    let listener = TcpListener::bind(settings.listen).await?;
-    tracing::info!("listening on http://{}", listener.local_addr()?);
+    let hangup = handler(SignalKind::hangup(), "SIGHUP")?;
+    let listen = settings.listen;
+    let listener =
+        TcpListener::bind(listen).await.map_err(|e| format!("cannot listen on {listen}: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("cannot read the address listening on {listen}: {e}"))?;
+    tracing::info!(server.address = %addr, "listening");
 
     let shutdown = CancellationToken::new();
     let mut tasks = Tasks::default();
@@ -95,6 +102,11 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     Ok(stopped?)
 }
 
+/// A handler for the signal `kind`, called `name`, registered now.
+fn handler(kind: SignalKind, name: &str) -> Result<Signal, String> {
+    signal(kind).map_err(|e| format!("cannot set up the {name} handler: {e}"))
+}
+
 /// SIGINT and SIGTERM, registered for the whole run so that one arriving
 /// during the drain is seen too.
 struct Signals {
@@ -120,11 +132,11 @@ impl Signals {
 async fn stop(tasks: &mut Tasks, signals: &mut Signals, shutdown: &CancellationToken) -> Outcome {
     let early = tokio::select! {
         signal = signals.next() => {
-            tracing::info!("{signal}: shutting down");
+            tracing::info!(signal, "shutting down");
             None
         }
         ended = tasks.first_ended() => {
-            tracing::error!("{ended}: shutting down");
+            tracing::error!(reason = %ended, "a task ended on its own: shutting down");
             Some(ended)
         }
     };
@@ -133,12 +145,12 @@ async fn stop(tasks: &mut Tasks, signals: &mut Signals, shutdown: &CancellationT
         drained = tokio::time::timeout(DRAIN_DEADLINE, tasks.drain()) => {
             let drained = drained.ok();
             if drained.is_none() {
-                tracing::warn!("still stopping after {DRAIN_DEADLINE:?}: aborting the rest");
+                tracing::warn!(deadline = ?DRAIN_DEADLINE, "still stopping at the drain deadline: aborting the rest");
             }
             drained
         }
         signal = signals.next() => {
-            tracing::warn!("{signal} again: aborting the rest");
+            tracing::warn!(signal, "second signal: aborting the rest");
             None
         }
     };
@@ -157,7 +169,10 @@ async fn stop(tasks: &mut Tasks, signals: &mut Signals, shutdown: &CancellationT
 pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
     let database = settings.database();
     if let Database::Sqlite(_) = &database {
-        tokio::fs::create_dir_all(&settings.data_dir).await?;
+        let dir = &settings.data_dir;
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
     }
     Ok(Store::connect(&database).await?)
 }
@@ -270,5 +285,25 @@ impl Reloader {
                 tracing::warn!("SIGHUP: no config file to reload");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_data_directory_that_cannot_be_created_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let not_a_dir = tmp.path().join("file");
+        std::fs::write(&not_a_dir, "").unwrap();
+        let data_dir = not_a_dir.join("data");
+        let flag = format!("--data-dir={}", data_dir.display());
+        let mut settings =
+            <Settings as clap::Parser>::try_parse_from(["valycheck", &flag]).unwrap();
+        settings.database_url = None;
+        let err = open_store(&settings).await.unwrap_err().to_string();
+        let expected = format!("cannot create data directory {}: ", data_dir.display());
+        assert!(err.starts_with(&expected), "{err}");
     }
 }

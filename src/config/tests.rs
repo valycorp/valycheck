@@ -59,7 +59,7 @@ fn defaults_apply_without_flags() {
     let s = settings(&[]);
     assert_eq!(s.listen, "127.0.0.1:3001".parse().unwrap());
     assert_eq!(s.data_dir, PathBuf::from("data"));
-    assert_eq!(s.log, "info");
+    assert_eq!(s.log.to_string(), "info");
     assert_eq!(s.base_url, None);
     assert_eq!(s.trusted_proxies, Vec::<IpAddr>::new());
     assert_eq!(s.config, None);
@@ -264,8 +264,8 @@ fn invalid_files_get_a_pointed_error() {
 
 #[test]
 fn load_names_the_file_in_its_errors() {
-    let dir = std::env::temp_dir().join(format!("valycheck-config-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let path = dir.join("bad.toml");
     fs::write(&path, format!("{API}{API}")).unwrap();
     let err = FileConfig::load(&path).unwrap_err().to_string();
@@ -273,7 +273,6 @@ fn load_names_the_file_in_its_errors() {
     let missing = dir.join("missing.toml");
     let err = FileConfig::load(&missing).unwrap_err().to_string();
     assert!(err.starts_with(&format!("cannot read {}: ", missing.display())), "{err}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -319,9 +318,8 @@ fn diff_ignores_ui_monitors() {
 
 #[tokio::test]
 async fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
-    let dir = std::env::temp_dir().join(format!("valycheck-reload-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("valycheck.toml");
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("valycheck.toml");
     fs::write(&path, API).unwrap();
     let mut current = FileConfig::load(&path).unwrap();
 
@@ -338,7 +336,6 @@ async fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
     fs::remove_file(&path).unwrap();
     assert!(matches!(reload(&mut current, &path).await, Err(ConfigError::Read { .. })));
     assert_eq!(current, before);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 const STATUS_PAGE: &str = r#"
