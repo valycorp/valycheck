@@ -1,10 +1,10 @@
 ---
 id: TASK-0116
 title: 'CONC-5: Store::backup calls blocking std::fs functions inside an async fn'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - idioms
@@ -29,12 +29,16 @@ dedup_key: 'CONC-5:crates/store/src/backup.rs:Store::backup'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The filesystem calls in `Store::backup` go through `tokio::fs` or one `spawn_blocking` block
-- [ ] #2 Existing backup tests still pass through `ops test`
+- [x] #1 The filesystem calls in `Store::backup` go through `tokio::fs` or one `spawn_blocking` block
+- [x] #2 Existing backup tests still pass through `ops test`
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+All filesystem calls in Store::backup go through tokio::fs (store crate gains tokio with the fs feature). Store backup tests pass under ops test.
+
 <!-- SECTION:NOTES:END -->

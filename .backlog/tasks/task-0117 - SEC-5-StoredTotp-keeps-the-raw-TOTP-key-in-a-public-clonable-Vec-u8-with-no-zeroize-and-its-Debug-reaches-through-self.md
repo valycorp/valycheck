@@ -1,10 +1,10 @@
 ---
 id: TASK-0117
 title: 'SEC-5: StoredTotp keeps the raw TOTP key in a public, clonable Vec<u8> with no zeroize, and its Debug reaches through self'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - security
@@ -29,13 +29,17 @@ dedup_key: 'SEC-5:crates/store/src/totp.rs:StoredTotp'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The key lives in a dedicated secret type (private field, redacting `Debug`, zeroized on drop) and `StoredTotp` can go back to a derived `Debug`, or its hand-written `Debug` destructures `self`
-- [ ] #2 `Clone` on the secret is removed or made explicit at the call sites that need it
-- [ ] #3 The existing `debug_hides_the_secret` test still passes
+- [x] #1 The key lives in a dedicated secret type (private field, redacting `Debug`, zeroized on drop) and `StoredTotp` can go back to a derived `Debug`, or its hand-written `Debug` destructures `self`
+- [x] #2 `Clone` on the secret is removed or made explicit at the call sites that need it
+- [x] #3 The existing `debug_hides_the_secret` test still passes
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+New public TotpKey(Zeroizing<Vec<u8>>): private field, Debug writes [redacted], no Clone, expose() for reads; StoredTotp now derives Debug and drops Clone/PartialEq/Eq. The web crate copies explicitly with expose().to_vec() where totp-rs needs owned bytes.
+
 <!-- SECTION:NOTES:END -->

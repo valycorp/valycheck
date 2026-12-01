@@ -1,10 +1,10 @@
 ---
 id: TASK-0130
 title: 'DUP-3: alerts.rs repeats the alerts and notifications SELECT column lists that decode_alert and decode_send read by name'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - duplication
@@ -29,12 +29,16 @@ dedup_key: 'DUP-3:crates/store/src/alerts.rs:Store::open_alerts'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each decoder's column list is defined once next to the decoder (a `const` or `concat!`-based macro) and every query that feeds it uses that definition
-- [ ] #2 No query text changes on the wire; the store suite passes on both backends
+- [x] #1 Each decoder's column list is defined once next to the decoder (a `const` or `concat!`-based macro) and every query that feeds it uses that definition
+- [x] #2 No query text changes on the wire; the store suite passes on both backends
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+select_alerts! and select_sends! (concat!-based) beside decode_alert/decode_send hold the column lists; every feeding query uses them; the produced SQL strings are byte-identical to before. Store suite passed on both backends.
+
 <!-- SECTION:NOTES:END -->

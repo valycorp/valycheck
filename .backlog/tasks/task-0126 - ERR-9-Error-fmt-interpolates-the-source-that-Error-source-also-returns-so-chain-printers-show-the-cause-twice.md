@@ -1,10 +1,10 @@
 ---
 id: TASK-0126
 title: 'ERR-9: Error::fmt interpolates the source that Error::source also returns, so chain printers show the cause twice'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - idioms
@@ -29,13 +29,17 @@ dedup_key: 'ERR-9:crates/store/src/error.rs:Error::fmt'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each of the three variants either says only what this layer was doing and leaves the cause to `source()`, or stops returning it from `source()`; not both
-- [ ] #2 Call sites that log store errors with `{e}` are updated so the cause is still visible in the log line
-- [ ] #3 A test pins the rendered message and the chain for `Error::Backup`
+- [x] #1 Each of the three variants either says only what this layer was doing and leaves the cause to `source()`, or stops returning it from `source()`; not both
+- [x] #2 Call sites that log store errors with `{e}` are updated so the cause is still visible in the log line
+- [x] #3 A test pins the rendered message and the chain for `Error::Backup`
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+Took the AC1 option of keeping the cause in the message and no longer returning it from source() (impl std::error::Error for Error {} with a comment saying why). So AC2 holds with the existing `{e}` call sites unchanged: the cause stays in their log lines. error::tests::a_backup_error_says_its_cause_once pins the Backup message and that source() is None.
+
 <!-- SECTION:NOTES:END -->
