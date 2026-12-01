@@ -1,10 +1,10 @@
 ---
 id: TASK-0089
 title: 'ERR-13: open_store propagates a create_dir_all error without the data directory path'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:37'
 labels:
   - code-review-rust
   - error-handling
@@ -29,12 +29,16 @@ dedup_key: 'ERR-13:src/app.rs:open_store'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The error names the data directory and the operation ("cannot create data directory <path>: ...")
-- [ ] #2 A test asserts the path appears in the message
+- [x] #1 The error names the data directory and the operation ("cannot create data directory <path>: ...")
+- [x] #2 A test asserts the path appears in the message
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+open_store maps the create_dir_all error to "cannot create data directory <path>: <cause>"; test app::tests::a_data_directory_that_cannot_be_created_is_named.
+
 <!-- SECTION:NOTES:END -->

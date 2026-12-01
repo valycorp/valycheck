@@ -1,10 +1,10 @@
 ---
 id: TASK-0097
 title: 'TEST-23: tests/cli.rs clears a stale hard-coded list of VALYCHECK_* variables, so ambient environment leaks into the binary under test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:37'
 labels:
   - code-review-rust
   - test-quality
@@ -29,12 +29,16 @@ dedup_key: 'TEST-23:tests/cli.rs:run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 run removes every VALYCHECK_* variable of the inherited environment (as tests/e2e/harness.rs does) instead of a fixed list
-- [ ] #2 The VARS constant is gone
+- [x] #1 run removes every VALYCHECK_* variable of the inherited environment (as tests/e2e/harness.rs does) instead of a fixed list
+- [x] #2 The VARS constant is gone
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+tests/cli.rs: valycheck() helper removes every inherited VALYCHECK_* variable, as tests/e2e/harness.rs does; VARS removed.
+
 <!-- SECTION:NOTES:END -->

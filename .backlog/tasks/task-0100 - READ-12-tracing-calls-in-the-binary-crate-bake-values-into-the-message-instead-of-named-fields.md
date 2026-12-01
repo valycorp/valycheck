@@ -1,10 +1,10 @@
 ---
 id: TASK-0100
 title: 'READ-12: tracing calls in the binary crate bake values into the message instead of named fields'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:38'
 labels:
   - code-review-rust
   - readability
@@ -37,12 +37,16 @@ dedup_key: 'READ-12:src:tracing-call-sites'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Errors are recorded as an error field and values (paths, counts, from/to health, missed) as named fields, with a constant message
-- [ ] #2 The e2e harness transition parser still works or reads the fields
+- [x] #1 Errors are recorded as an error field and values (paths, counts, from/to health, missed) as named fields, with a constant message
+- [x] #2 The e2e harness transition parser still works or reads the fields
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+All listed events (plus app/tasks.rs) record errors as error=%e and values as named fields (path, deleted, added/changed/removed, missed, receivers, from/to, server.address, signal, deadline, backoff) with constant messages. The transition event is "health changed" with from/to fields; tests/e2e/harness.rs transition_in and the listen-address parser read the fields; plans/PLAN.md wording updated.
+
 <!-- SECTION:NOTES:END -->

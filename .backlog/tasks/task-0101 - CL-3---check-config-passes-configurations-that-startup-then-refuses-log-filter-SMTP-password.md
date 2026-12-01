@@ -1,10 +1,10 @@
 ---
 id: TASK-0101
 title: 'CL-3: --check-config passes configurations that startup then refuses (log filter, SMTP password)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:38'
 labels:
   - code-review-rust
   - cognitive-load
@@ -34,13 +34,17 @@ Confirm which EnvFilter directives `try_new` rejects before writing the test.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 --log is parsed into its filter type by clap (a value_parser), so an invalid filter fails argument parsing and --check-config
-- [ ] #2 --check-config reports an [smtp] table whose password variable is unset, or the summary states that it was not checked
-- [ ] #3 tests/cli.rs covers an invalid --log under --check-config
+- [x] #1 --log is parsed into its filter type by clap (a value_parser), so an invalid filter fails argument parsing and --check-config
+- [x] #2 --check-config reports an [smtp] table whose password variable is unset, or the summary states that it was not checked
+- [x] #3 tests/cli.rs covers an invalid --log under --check-config
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+The --log flag is a config::LogFilter parsed by clap through FromStr (EnvFilter::try_new), so an invalid filter fails argument parsing and --check-config. The text is kept and turned into an EnvFilter at subscriber init because EnvFilter is not Clone and Settings is. main builds the Mailer (reading password_env) before the --check-config exit, so an unset variable fails it. tests/cli.rs covers both (an_invalid_log_filter_fails_check_config, an_unset_smtp_password_variable_fails_check_config).
+
 <!-- SECTION:NOTES:END -->

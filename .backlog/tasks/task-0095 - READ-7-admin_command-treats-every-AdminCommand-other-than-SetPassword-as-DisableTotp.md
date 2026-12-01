@@ -1,10 +1,10 @@
 ---
 id: TASK-0095
 title: 'READ-7: admin_command treats every AdminCommand other than SetPassword as DisableTotp'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:37'
 labels:
   - code-review-rust
   - readability
@@ -29,12 +29,16 @@ dedup_key: 'READ-7:src/main.rs:admin_command'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 admin_command matches AdminCommand exhaustively with no wildcard or let-else fallthrough
-- [ ] #2 Each variant is handled by its own named function
+- [x] #1 admin_command matches AdminCommand exhaustively with no wildcard or let-else fallthrough
+- [x] #2 Each variant is handled by its own named function
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+admin_command is an exhaustive match dispatching to set_password_command and disable_totp_command.
+
 <!-- SECTION:NOTES:END -->
