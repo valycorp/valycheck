@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.1.1](https://github.com/valycorp/valycheck/compare/64606bb1e9306370a62aaf4d50a81d4347515e64..v0.1.1) - 2026-12-01
+#### Bug Fixes
+- (**release**) define the dist profile release builds use - ([64606bb](https://github.com/valycorp/valycheck/commit/64606bb1e9306370a62aaf4d50a81d4347515e64)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Style
+- end CHANGELOG.md with a newline - ([005d479](https://github.com/valycorp/valycheck/commit/005d47927d3c5e41aa1e09e7e8031c83fecda190)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.1.0](https://github.com/valycorp/valycheck/compare/398f9fa6bebb2558ba88758abfbe2d383ce324b8..v0.1.0) - 2026-12-01
 #### Features
 - (**auth**) regenerate TOTP recovery codes without turning TOTP off - ([1a52c3b](https://github.com/valycorp/valycheck/commit/1a52c3b6833764b6171b60f3c790ff85d10b7a35)) - [@rsvalerio](https://github.com/rsvalerio)
