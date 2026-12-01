@@ -1,10 +1,10 @@
 ---
 id: TASK-0147
 title: 'READ-12: Log events interpolate errors into the message instead of recording fields'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - structure
@@ -38,8 +38,9 @@ dedup_key: 'READ-12:crates/web/src/sse.rs:tracing-calls'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each listed call records the cause as a field (`error = %e`) and identifiers (`slug`, `monitor`, `receiver`) as fields, with a constant message
-- [ ] #2 No call passes a preformatted `format!` string into a tracing macro
+- [x] #1 Each listed call records the cause as a field (`error = %e`) and identifiers (`slug`, `monitor`, `receiver`) as fields, with a constant message
+- [x] #2 No call passes a preformatted `format!` string into a tracing macro
+
 <!-- AC:END -->
 
 ## Implementation Notes

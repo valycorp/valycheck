@@ -1,10 +1,10 @@
 ---
 id: TASK-0136
 title: 'ERR-10: TestSender and MaintenanceControl report failure as Result<(), String>'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - idioms
@@ -30,11 +30,15 @@ dedup_key: 'ERR-10:crates/web/src/alerts.rs:TestFuture'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both traits return an error type implementing `std::error::Error` (a boxed `dyn Error + Send + Sync` or a small enum), and the web renders it with `Display` where it shows or records the message
+- [x] #1 Both traits return an error type implementing `std::error::Error` (a boxed `dyn Error + Send + Sync` or a small enum), and the web renders it with `Display` where it shows or records the message
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+New valycheck_web::ControlError = Box<dyn Error + Send + Sync>; TestFuture and MaintenanceControl::refresh return it. Binary maintenance refresh/publish now return valycheck_store::Result and pass the store error through; the TestSender impl boxes the notifier String (Notifier itself is out of scope).
+
 <!-- SECTION:NOTES:END -->

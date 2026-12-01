@@ -1,10 +1,10 @@
 ---
 id: TASK-0131
 title: 'ERR-1: /metrics/monitors drops the store error it turns into a 500'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - idioms
@@ -29,7 +29,8 @@ dedup_key: 'ERR-1:crates/web/src/metrics.rs:monitors'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both 500 paths log their cause once with `tracing::error!`
+- [x] #1 Both 500 paths log their cause once with `tracing::error!`
+
 <!-- AC:END -->
 
 ## Implementation Notes

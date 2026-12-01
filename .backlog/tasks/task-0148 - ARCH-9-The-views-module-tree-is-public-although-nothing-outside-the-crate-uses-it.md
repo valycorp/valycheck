@@ -1,10 +1,10 @@
 ---
 id: TASK-0148
 title: 'ARCH-9: The views module tree is public although nothing outside the crate uses it'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - structure
@@ -30,8 +30,9 @@ dedup_key: 'ARCH-9:crates/web/src/lib.rs:views'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `views` and all its submodules are `pub(crate)` (or private), and the crate builds with no new `unreachable_pub`/dead-code warnings left unaddressed
-- [ ] #2 The crate-level docs describe the public surface as the root re-exports only
+- [x] #1 `views` and all its submodules are `pub(crate)` (or private), and the crate builds with no new `unreachable_pub`/dead-code warnings left unaddressed
+- [x] #2 The crate-level docs describe the public surface as the root re-exports only
+
 <!-- AC:END -->
 
 ## Implementation Notes

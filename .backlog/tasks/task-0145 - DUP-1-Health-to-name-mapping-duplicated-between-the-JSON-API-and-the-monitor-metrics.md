@@ -1,10 +1,10 @@
 ---
 id: TASK-0145
 title: 'DUP-1: Health-to-name mapping duplicated between the JSON API and the monitor metrics'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - duplication
@@ -30,8 +30,9 @@ dedup_key: 'DUP-1:crates/web/src/api.rs:health_name'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One function maps `Health` to its public name and both modules use it
-- [ ] #2 `STATES` is derived from, or checked by a test against, the same mapping
+- [x] #1 One function maps `Health` to its public name and both modules use it
+- [x] #2 `STATES` is derived from, or checked by a test against, the same mapping
+
 <!-- AC:END -->
 
 ## Implementation Notes
