@@ -1,10 +1,10 @@
 ---
 id: TASK-0127
 title: 'ERR-1: auth: store, session and argon2 failures become a 500 page with nothing logged'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - idioms
@@ -30,12 +30,16 @@ dedup_key: 'ERR-1:crates/web/src/auth.rs:internal'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `internal` takes `impl Display` (or `Error`) and logs the cause with `tracing::error!` before returning `Failure::Internal`, without putting it in the response
-- [ ] #2 A test or a captured-log assertion shows a store failure during login produces one error event
+- [x] #1 `internal` takes `impl Display` (or `Error`) and logs the cause with `tracing::error!` before returning `Failure::Internal`, without putting it in the response
+- [x] #2 A test or a captured-log assertion shows a store failure during login produces one error event
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+internal(cause: impl Display) logs tracing::error!("auth: {cause}") before returning Failure::Internal; the page is unchanged. Test a_store_failure_during_login_is_logged_once closes the store and asserts exactly one auth error event.
+
 <!-- SECTION:NOTES:END -->

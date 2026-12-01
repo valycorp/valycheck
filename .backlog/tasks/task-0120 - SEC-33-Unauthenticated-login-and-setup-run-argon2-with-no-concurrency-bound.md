@@ -1,10 +1,10 @@
 ---
 id: TASK-0120
 title: 'SEC-33: Unauthenticated login and setup run argon2 with no concurrency bound'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - security
@@ -29,12 +29,16 @@ dedup_key: 'SEC-33:crates/web/src/auth.rs:verify_password'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Password hashing and verification go through a bounded gate (for example a `tokio::sync::Semaphore` with a small named-constant permit count), and requests beyond it wait or get `429`/`503`
-- [ ] #2 A test shows that more concurrent logins than the bound never run more than the bound of argon2 jobs at once
+- [x] #1 Password hashing and verification go through a bounded gate (for example a `tokio::sync::Semaphore` with a small named-constant permit count), and requests beyond it wait or get `429`/`503`
+- [x] #2 A test shows that more concurrent logins than the bound never run more than the bound of argon2 jobs at once
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+argon2 verify (login) and hash (setup) go through a process-wide HashGate (tokio Semaphore, MAX_CONCURRENT_HASHES = 2); excess requests wait. The permit moves into the blocking job, so a dropped request cannot exceed the bound. AC #2 substitution: the test (argon2_jobs_never_run_past_the_gate_bound) drives the gate directly with 4x the bound of overlapping jobs and asserts at most the bound run at once, since a login-level test cannot observe argon2 concurrency without instrumenting production code.
+
 <!-- SECTION:NOTES:END -->

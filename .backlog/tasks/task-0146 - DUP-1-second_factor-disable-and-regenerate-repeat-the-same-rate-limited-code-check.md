@@ -1,10 +1,10 @@
 ---
 id: TASK-0146
 title: 'DUP-1: second_factor: disable and regenerate repeat the same rate-limited code check'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - duplication
@@ -29,11 +29,15 @@ dedup_key: 'DUP-1:crates/web/src/auth/second_factor.rs:disable'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One helper performs "require a valid second factor, rate-limited" and returns either the stored TOTP or the response to send; `disable` and `regenerate` (and, where it fits, `submit_code`) call it
+- [x] #1 One helper performs "require a valid second factor, rate-limited" and returns either the stored TOTP or the response to send; `disable` and `regenerate` (and, where it fits, `submit_code`) call it
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+verified_totp(state, client, session, typed) loads the stored TOTP, takes the rate-limited attempt and checks the code; it returns ControlFlow::Continue(totp) or Break(response). disable and regenerate both call it. submit_code stays separate, since its page, its "turned off meanwhile" case and its session handling differ.
+
 <!-- SECTION:NOTES:END -->

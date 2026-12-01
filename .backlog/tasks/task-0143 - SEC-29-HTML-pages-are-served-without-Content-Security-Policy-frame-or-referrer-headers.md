@@ -1,10 +1,10 @@
 ---
 id: TASK-0143
 title: 'SEC-29: HTML pages are served without Content-Security-Policy, frame or referrer headers'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - security
@@ -29,12 +29,16 @@ dedup_key: 'SEC-29:crates/web/src/lib.rs:router'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every HTML response carries a CSP that allows only same-origin scripts, styles and connections and forbids framing, plus `X-Content-Type-Options: nosniff` and a `Referrer-Policy`
-- [ ] #2 The htmx SSE pages and inline SVG charts still work under the policy (a test asserts the headers on a page and on an error page)
+- [x] #1 Every HTML response carries a CSP that allows only same-origin scripts, styles and connections and forbids framing, plus `X-Content-Type-Options: nosniff` and a `Referrer-Policy`
+- [x] #2 The htmx SSE pages and inline SVG charts still work under the policy (a test asserts the headers on a page and on an error page)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+A map_response layer adds Content-Security-Policy "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", X-Content-Type-Options: nosniff and Referrer-Policy: same-origin to every response that does not set its own (the badge keeps its stricter policy). The layout sets htmx-config includeIndicatorStyles=false so htmx does not inject an inline <style> the policy would block (no page uses indicators). Test pages_and_error_pages_carry_the_security_headers covers /setup and the CSRF 403 error page.
+
 <!-- SECTION:NOTES:END -->
