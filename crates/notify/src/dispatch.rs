@@ -20,11 +20,13 @@
 //! restart from notifying again about anything already sent.
 //!
 //! Sends run one at a time, in the dispatcher's task, so a slow receiver
-//! delays the groups due after it.
+//! delays the groups due after it. Cancelling stops a send in flight: it is
+//! abandoned unlogged, so its group is flushed again after a restart.
 //!
 //! Storage ([`AlertStore`], implemented by [`Store`]) and sending are
-//! traits, and time comes from a [`Clock`] that follows tokio's clock, so
-//! tests run under a paused clock with an in-memory store.
+//! traits, and time comes from a [`Clock`]: the system's wall clock in
+//! production, one that follows tokio's clock in tests, which run under a
+//! paused clock with an in-memory store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -152,42 +154,57 @@ impl AlertStore for Store {
     }
 }
 
-/// Wall-clock time that advances with tokio's clock: `origin` when built,
-/// then later by as much as tokio's clock has moved since. Under a paused
-/// tokio clock it moves only when tokio's does.
+/// The dispatcher's wall-clock time.
+///
+/// [`Clock::system`] reads the system's wall clock on every call, so it
+/// follows NTP steps and time lost while the host was suspended.
+/// [`Clock::starting_at`] reads a fixed origin plus however far tokio's
+/// clock has moved since, so under a paused tokio clock it moves only when
+/// tokio's does; it is meant for tests.
+///
+/// Deadlines are tokio (monotonic) instants, computed from the wall-clock
+/// distance at the moment they are set. A wall-clock step while the
+/// dispatcher sleeps towards one moves the wake-up by the step; the next
+/// wake-up reads the clock again, so the error does not accumulate.
 #[derive(Debug, Clone, Copy)]
-pub struct Clock {
-    origin: Timestamp,
-    start: Instant,
+pub struct Clock(Source);
+
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    System,
+    Tokio { origin: Timestamp, start: Instant },
 }
 
 impl Clock {
-    /// A clock that reads `origin` now.
+    /// A clock that reads `origin` now and then follows tokio's clock.
     #[must_use]
     pub fn starting_at(origin: Timestamp) -> Self {
-        Self { origin, start: Instant::now() }
+        Self(Source::Tokio { origin, start: Instant::now() })
     }
 
-    /// A clock that reads the system time now.
+    /// A clock that reads the system time.
     #[must_use]
-    pub fn system() -> Self {
-        Self::starting_at(Timestamp::now())
+    pub const fn system() -> Self {
+        Self(Source::System)
     }
 
     /// The time now.
     #[must_use]
     pub fn now(&self) -> Timestamp {
-        later(self.origin, self.start.elapsed())
+        match self.0 {
+            Source::System => Timestamp::now(),
+            Source::Tokio { origin, start } => later(origin, start.elapsed()),
+        }
     }
 
     /// The tokio instant at which the clock reads `at`; now for a time in
     /// the past.
     fn instant(&self, at: Timestamp) -> Instant {
-        let ahead = Duration::try_from(at.duration_since(self.origin)).unwrap_or_default();
-        self.start
-            .checked_add(ahead)
-            .or_else(|| Instant::now().checked_add(Duration::from_hours(24 * 365)))
-            .unwrap_or(self.start)
+        let now = Instant::now();
+        let ahead = Duration::try_from(at.duration_since(self.now())).unwrap_or_default();
+        now.checked_add(ahead)
+            .or_else(|| now.checked_add(Duration::from_hours(24 * 365)))
+            .unwrap_or(now)
     }
 }
 
@@ -403,6 +420,9 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                 Wake::Due => self.flush_due().await,
                 Wake::Recheck => self.unmute(),
             }
+            if cancel.is_cancelled() {
+                return;
+            }
         }
     }
 
@@ -414,10 +434,10 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                     self.last.insert((send.receiver.clone(), send.group_key.clone()), send);
                 }
             }
-            Err(e) => tracing::error!("cannot restore the notification log: {e}"),
+            Err(e) => tracing::error!(error = %e, "cannot restore the notification log"),
         }
         let open = self.store.open_alerts().await.unwrap_or_else(|e| {
-            tracing::error!("cannot restore open alerts: {e}");
+            tracing::error!(error = %e, "cannot restore open alerts");
             Vec::new()
         });
         let open_fps: BTreeSet<Fingerprint> = open.iter().map(|(_, a)| a.fingerprint()).collect();
@@ -432,7 +452,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             .into_iter()
             .collect();
         let resolved = self.store.latest_alerts(&told).await.unwrap_or_else(|e| {
-            tracing::error!("cannot restore resolved alerts: {e}");
+            tracing::error!(error = %e, "cannot restore resolved alerts");
             Vec::new()
         });
         for (monitor, alert) in open {
@@ -465,7 +485,8 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
     }
 
     /// Swaps in `routes` and puts every alert in a group, or open, into
-    /// the groups `routes` give it.
+    /// the groups `routes` give it. The log of a receiver and group that
+    /// `routes` no longer give any of those alerts is dropped.
     fn regroup(&mut self, routes: RouteTree) {
         let now = self.clock.now();
         let mut alerts = self.groups.alerts();
@@ -474,16 +495,19 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         }
         self.routes = routes;
         self.groups = Groups::default();
+        let mut live = BTreeSet::new();
         for alert in alerts.values() {
+            live.extend(Groups::keys(&self.routes, alert));
             self.group(alert, now);
         }
+        self.last.retain(|key, _| live.contains(key));
     }
 
     /// Records `alert`'s new state: in memory, in the store and in its
     /// groups.
     async fn update(&mut self, monitor: MonitorId, alert: Alert) {
         if let Err(e) = self.store.save_alert(&monitor, &alert).await {
-            tracing::error!(monitor = %monitor, "cannot store alert: {e}");
+            tracing::error!(monitor = %monitor, error = %e, "cannot store alert");
         }
         self.group(&alert, self.clock.now());
         match alert.state() {
@@ -492,25 +516,45 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         };
     }
 
+    /// Flushes the groups due now, until cancelled.
     async fn flush_due(&mut self) {
         let now = self.clock.now();
         for key in self.groups.due(now) {
+            if self.cancel.is_cancelled() {
+                return;
+            }
             let Some(batch) = self.groups.batch(&key) else {
                 continue;
             };
-            let last = self.last.get(&(batch.notification.receiver.clone(), key.clone()));
+            let log_key = (batch.notification.receiver.clone(), key.clone());
+            let last = self.last.get(&log_key);
             let done = if needs_update(last, &batch.firing, &batch.resolved, batch.repeat, now) {
-                self.send(batch, now).await
+                match self.send(batch, now).await {
+                    Some(sent) => sent,
+                    // Abandoned at shutdown: not done, and not logged.
+                    None => return,
+                }
             } else {
                 true
             };
             self.groups.flushed(&key, done, now);
+            // A finished group's last send reported nothing firing, so
+            // nothing needs it: a restart would not restore it either.
+            if !self.groups.contains(&key)
+                && self.last.get(&log_key).is_some_and(|send| send.firing.is_empty())
+            {
+                self.last.remove(&log_key);
+            }
         }
     }
 
-    /// Sends `batch` and logs the attempt; whether it was sent.
-    async fn send(&mut self, batch: Batch, now: Timestamp) -> bool {
-        let result = self.notifier.notify(&batch.notification).await;
+    /// Sends `batch` and logs the attempt; whether it was sent, or `None`
+    /// when cancelled first, the send abandoned and not logged.
+    async fn send(&mut self, batch: Batch, now: Timestamp) -> Option<bool> {
+        let result = tokio::select! {
+            () = self.cancel.cancelled() => return None,
+            result = self.notifier.notify(&batch.notification) => result,
+        };
         let Notification { receiver, group_key, .. } = batch.notification;
         let send = SendLog {
             receiver,
@@ -521,14 +565,24 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             error: result.err(),
         };
         if let Err(e) = self.store.record_send(&send).await {
-            tracing::error!(group = %send.group_key, "cannot log notification: {e}");
+            tracing::error!(
+                receiver = %send.receiver,
+                group = %send.group_key,
+                error = %e,
+                "cannot log notification"
+            );
         }
         if let Some(error) = &send.error {
-            tracing::warn!(receiver = %send.receiver, group = %send.group_key, "send failed: {error}");
-            return false;
+            tracing::warn!(
+                receiver = %send.receiver,
+                group = %send.group_key,
+                error = %error,
+                "send failed"
+            );
+            return Some(false);
         }
         self.last.insert((send.receiver.clone(), send.group_key.clone()), send);
-        true
+        Some(true)
     }
 }
 
@@ -540,5 +594,7 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod fake;
 #[cfg(test)]
 mod tests;

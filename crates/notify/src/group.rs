@@ -224,6 +224,18 @@ impl Groups {
         }
     }
 
+    /// The receiver and key of every group `routes` put `alert` in.
+    pub fn keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
+        let labels = alert.labels();
+        let groups = routes.matches(labels).into_iter();
+        groups.map(|route| (route.receiver().to_owned(), GroupKey::of(route, labels).0)).collect()
+    }
+
+    /// Whether the group `key` exists.
+    pub fn contains(&self, key: &GroupKey) -> bool {
+        self.groups.contains_key(key)
+    }
+
     /// Every alert in a group, once each.
     pub fn alerts(&self) -> BTreeMap<Fingerprint, Alert> {
         let all = self.groups.values().flat_map(|g| g.alerts.iter());

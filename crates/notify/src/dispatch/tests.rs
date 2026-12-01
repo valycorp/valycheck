@@ -525,3 +525,95 @@ async fn a_muted_resolution_stays_out_of_a_shared_group() {
     drop(windows);
     h.stop().await;
 }
+
+/// A [`Notifier`] whose sends never finish; it signals each one started.
+#[derive(Debug, Default)]
+struct Hanging(tokio::sync::Notify);
+
+impl Notifier for Arc<Hanging> {
+    async fn notify(&self, _: &Notification) -> Result<(), String> {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_abandons_a_send_in_flight() {
+    let store = Arc::new(Memory::default());
+    let notifier = Arc::new(Hanging::default());
+    let cancel = CancellationToken::new();
+    let clock = Clock::starting_at(origin());
+    let (dispatcher, handle) = Dispatcher::new(
+        route("group_wait = \"10s\""),
+        store.clone(),
+        notifier.clone(),
+        clock,
+        cancel.clone(),
+    );
+    let task = tokio::spawn(dispatcher.run());
+    let down = Transition { from: Health::Up, to: Health::Down, at: clock.now() };
+    handle.transition(&monitor("api", "core"), down).await.unwrap();
+    notifier.0.notified().await;
+    cancel.cancel();
+    // Under the paused clock a run that never returned would time out here.
+    tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
+    // Abandoned, so not logged as a send, failed or not.
+    assert_eq!(store.sends.lock().unwrap().len(), 0);
+}
+
+/// A dispatcher on `routes`, not running: the tests drive it by hand.
+fn idle(routes: RouteTree) -> Dispatcher<Arc<Memory>, Arc<Recorder>> {
+    let clock = Clock::starting_at(origin());
+    let parts = (Arc::default(), Arc::default(), clock, CancellationToken::new());
+    Dispatcher::new(routes, parts.0, parts.1, parts.2, parts.3).0
+}
+
+impl Dispatcher<Arc<Memory>, Arc<Recorder>> {
+    async fn go(&mut self, monitor: &Monitor, from: Health, to: Health) {
+        let transition = Transition { from, to, at: self.clock.now() };
+        self.handle(Input::Transition(Box::new(monitor.clone()), transition)).await;
+    }
+
+    /// Lets `secs` pass, then flushes what is due.
+    async fn after(&mut self, secs: u64) {
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        self.flush_due().await;
+    }
+
+    fn logged(&self) -> Vec<String> {
+        self.last.keys().map(|(receiver, _)| receiver.clone()).collect()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_group_leaves_no_log_entry() {
+    let mut d = idle(route("group_wait = \"10s\"\ngroup_interval = \"1m\""));
+    let api = monitor("api", "core");
+    d.go(&api, Health::Up, Health::Down).await;
+    d.after(10).await;
+    assert_eq!(d.logged(), ["pager"]);
+    d.go(&api, Health::Down, Health::Up).await;
+    d.after(60).await;
+    assert_eq!(d.notifier.sent.lock().unwrap().len(), 2);
+    assert_eq!(d.groups.next_due(), None);
+    assert_eq!(d.logged(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_routes_drop_the_log_of_groups_they_no_longer_give() {
+    let two = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n\
+               [[receiver]]\nname = \"chat\"\nwebhook = { url = \"http://chat\" }\n";
+    let to = |receiver: &str| {
+        routes(&format!("{two}[[route]]\nreceiver = \"{receiver}\"\ngroup_wait = \"10s\""))
+    };
+    let mut d = idle(to("pager"));
+    d.go(&monitor("api", "core"), Health::Up, Health::Down).await;
+    d.after(10).await;
+    // The same routes keep the log, so the group is not notified again.
+    d.regroup(to("pager"));
+    assert_eq!(d.logged(), ["pager"]);
+    d.after(3600).await;
+    assert_eq!(d.notifier.sent.lock().unwrap().len(), 1);
+    d.regroup(to("chat"));
+    assert_eq!(d.logged(), Vec::<String>::new());
+}

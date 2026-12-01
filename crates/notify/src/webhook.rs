@@ -119,18 +119,19 @@ impl Notifier for WebhookNotifier {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use jiff::Timestamp;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
-    use valycheck_core::{Health, Labels, Monitor, MonitorId, Transition};
+    use valycheck_core::{Health, Labels, Monitor, Transition};
 
     use super::*;
+    use crate::dispatch::fake::SendHistory;
     use crate::http::fixture;
     use crate::{
-        Alert, AlertStore, Alerting, Annotations, Clock, Dispatcher, Fingerprint, GroupKey,
-        NamedReceiver, Receiver, RouteDef, SendLog,
+        Alert, Alerting, Annotations, Clock, Dispatcher, GroupKey, NamedReceiver, Receiver,
+        RouteDef,
     };
 
     fn at(secs: i64) -> Timestamp {
@@ -245,33 +246,6 @@ mod tests {
         assert_eq!(err, "request timed out");
     }
 
-    /// An [`AlertStore`] keeping only the send log.
-    #[derive(Debug, Default)]
-    struct SendsOnly(Mutex<Vec<SendLog>>);
-
-    #[allow(clippy::unused_async_trait_impl, reason = "the trait's futures, ready at once")]
-    impl AlertStore for Arc<SendsOnly> {
-        async fn save_alert(&self, _: &MonitorId, _: &Alert) -> valycheck_store::Result<()> {
-            Ok(())
-        }
-        async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-            Ok(Vec::new())
-        }
-        async fn latest_alerts(
-            &self,
-            _: &[Fingerprint],
-        ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-            Ok(Vec::new())
-        }
-        async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
-            self.0.lock().unwrap().push(send.clone());
-            Ok(())
-        }
-        async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
-            Ok(Vec::new())
-        }
-    }
-
     #[tokio::test]
     async fn the_dispatcher_logs_a_non_2xx_answer_as_a_failed_send() {
         let server = fixture::serve(&[503]).await;
@@ -290,7 +264,7 @@ mod tests {
         let Some(Receiver::Webhook(hook)) = alerting.receiver("hook").cloned() else {
             panic!("no webhook");
         };
-        let store = Arc::new(SendsOnly::default());
+        let store = Arc::new(SendHistory::default());
         let cancel = CancellationToken::new();
         let (dispatcher, handle) = Dispatcher::new(
             alerting.routes().clone(),
@@ -310,15 +284,10 @@ mod tests {
             .transition(&monitor, Transition { from: Health::Up, to: Health::Down, at })
             .await
             .unwrap();
-        let deadline = std::time::Instant::now().checked_add(Duration::from_secs(10)).unwrap();
-        while store.0.lock().unwrap().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "no send was logged");
-            tokio::task::yield_now().await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        store.first().await;
         cancel.cancel();
         task.await.unwrap();
-        let sends = store.0.lock().unwrap().clone();
+        let sends = store.sends();
         let [send] = sends.as_slice() else { panic!("{sends:?}") };
         assert_eq!(send.receiver, "hook");
         assert_eq!(send.error.as_deref(), Some("HTTP 503 Service Unavailable: answered 503"));
