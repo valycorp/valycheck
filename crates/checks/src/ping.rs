@@ -222,7 +222,9 @@ mod tests {
 
     /// Pings the loopback address. Where the runner may open neither kind of
     /// ICMP socket, the test is skipped at run time, saying so, rather than
-    /// failed: that is the environment, not the check.
+    /// failed: that is the environment, not the check. Except under CI (`CI`
+    /// set), where that is a failure: this is the one test of `run` end to
+    /// end, and CI's Linux runners allow unprivileged ICMP sockets.
     #[tokio::test]
     async fn loopback_answers() {
         let check = PingCheck { host: "127.0.0.1".into(), count: NonZeroU8::new(2).unwrap() };
@@ -230,6 +232,10 @@ mod tests {
         if let Verdict::Down { reason } = &outcome.verdict
             && reason.starts_with("not permitted")
         {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must run this test, but it may open no ICMP socket: {reason}"
+            );
             eprintln!("skipped: this environment permits no ICMP socket: {reason}");
             return;
         }
@@ -276,6 +282,30 @@ mod tests {
         let error = Icmpv6Packet::decode(&icmpv6(1, 0, target), router).unwrap();
         let reason = not_echo_reply(&IcmpPacket::V6(error)).unwrap();
         assert_eq!(reason, "ICMP type 1 code 0 from 2001:db8::1");
+    }
+
+    /// A name that never resolves (RFC 6761): the check is down before it
+    /// opens a socket.
+    const UNRESOLVABLE: &str = "valycheck-test.invalid";
+
+    #[tokio::test]
+    async fn an_unresolvable_host_is_down() {
+        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZeroU8::MIN };
+        let outcome = run(&check, Duration::from_secs(10)).await;
+        let reason = reason(&outcome);
+        assert!(
+            reason.starts_with(&format!("cannot resolve {UNRESOLVABLE}: "))
+                || reason == format!("{UNRESOLVABLE} resolves to no address"),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_past_the_deadline_is_down() {
+        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZeroU8::MIN };
+        let outcome = run(&check, Duration::ZERO).await;
+        assert_eq!(reason(&outcome), format!("lookup of {UNRESOLVABLE} timed out after 0ns"));
+        assert_eq!(outcome.latency, None);
     }
 
     /// An IP address needs no lookup, so even a zero timeout cannot fail it.

@@ -261,7 +261,9 @@ mod tests {
     }
 
     /// Where the hosts file has no such name, the test is skipped at run time,
-    /// saying so: that is the environment, not the check.
+    /// saying so: that is the environment, not the check. CI's runners map
+    /// only `localhost`, so there it skips; what it proves is also asserted
+    /// in every environment by [`the_resolver_never_reads_the_hosts_file`].
     #[tokio::test]
     async fn hosts_file_does_not_answer_for_the_server() {
         let Some(name) = hosts_file_name() else {
@@ -274,6 +276,18 @@ mod tests {
         let dns = check(server, &name, RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
         assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{name}: {outcome:?}");
+    }
+
+    /// Both kinds of resolver the check builds skip the hosts file, so a
+    /// name it maps is still asked of the server.
+    #[tokio::test]
+    async fn the_resolver_never_reads_the_hosts_file() {
+        let chosen = resolver(Some("127.0.0.1:53".parse().unwrap()), SHORT).unwrap();
+        assert_eq!(chosen.options().use_hosts_file, ResolveHosts::Never);
+        assert_eq!(chosen.options().cache_size, 0);
+        let system = resolver(None, SHORT).unwrap();
+        assert_eq!(system.options().use_hosts_file, ResolveHosts::Never);
+        assert_eq!(system.options().cache_size, 0);
     }
 
     #[test]
