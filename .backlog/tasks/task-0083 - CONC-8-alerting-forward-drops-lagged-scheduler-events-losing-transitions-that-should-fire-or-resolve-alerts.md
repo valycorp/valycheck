@@ -1,10 +1,10 @@
 ---
 id: TASK-0083
 title: 'CONC-8: alerting::forward drops lagged scheduler events, losing transitions that should fire or resolve alerts'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - concurrency
@@ -30,14 +30,18 @@ dedup_key: 'CONC-8:src/app/alerting.rs:forward'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After Lagged, forward resynchronizes alerting from the source of truth (stored monitor health vs open alerts), or transitions travel on a channel that cannot drop them (bounded mpsc with backpressure)
-- [ ] #2 The number of missed events is recorded as a metric
-- [ ] #3 log_transitions logs a Lagged gap
-- [ ] #4 A test overflows the channel and shows the down alert still fires
+- [x] #1 After Lagged, forward resynchronizes alerting from the source of truth (stored monitor health vs open alerts), or transitions travel on a channel that cannot drop them (bounded mpsc with backpressure)
+- [x] #2 The number of missed events is recorded as a metric
+- [x] #3 log_transitions logs a Lagged gap
+- [x] #4 A test overflows the channel and shows the down alert still fires
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: on Lagged the forwarder counts the gap in valycheck_alerting_missed_events_total and resynchronizes from the store (stored Down without an open alert fires; open alert not Down resolves). The dispatcher ignores duplicate fires/resolves, so racing transitions are harmless. log_transitions logs its own Lagged gaps.
+
 <!-- SECTION:NOTES:END -->

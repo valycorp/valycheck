@@ -1,10 +1,10 @@
 ---
 id: TASK-0081
 title: 'CONC-14: Shutdown drain in app::run is unbounded and a second signal is ignored'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - concurrency
@@ -30,13 +30,17 @@ dedup_key: 'CONC-14:src/app.rs:run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The drain after shutdown.cancel() is wrapped in a timeout sized below the usual 30s grace period, after which remaining tasks are aborted and the store is closed
-- [ ] #2 A second SIGINT or SIGTERM during the drain ends it immediately
-- [ ] #3 The deadline is a named constant with its rationale
+- [x] #1 The drain after shutdown.cancel() is wrapped in a timeout sized below the usual 30s grace period, after which remaining tasks are aborted and the store is closed
+- [x] #2 A second SIGINT or SIGTERM during the drain ends it immediately
+- [x] #3 The deadline is a named constant with its rationale
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: the drain is bounded by app::tasks::DRAIN_DEADLINE (8s, under Docker 10s / Kubernetes 30s); SIGINT/SIGTERM streams stay registered so a second signal cuts the drain; remaining tasks are aborted and the store closed. The scheduler inner joins are bounded by aborting the supervisor task (its JoinSet drop aborts monitor tasks).
+
 <!-- SECTION:NOTES:END -->

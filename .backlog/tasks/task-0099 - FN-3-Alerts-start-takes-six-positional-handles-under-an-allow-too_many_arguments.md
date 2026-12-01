@@ -1,10 +1,10 @@
 ---
 id: TASK-0099
 title: 'FN-3: Alerts::start takes six positional handles under an allow(too_many_arguments)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - structure
@@ -30,12 +30,16 @@ dedup_key: 'FN-3:src/app/alerting.rs:Alerts::start'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Alerts::start takes at most five parameters, grouped by an options struct or existing types
-- [ ] #2 The allow(clippy::too_many_arguments) is removed
+- [x] #1 Alerts::start takes at most five parameters, grouped by an options struct or existing types
+- [x] #2 The allow(clippy::too_many_arguments) is removed
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: Alerts::start(file, base_url, Wiring) groups store, metrics, clock, maintenance and shutdown in a Wiring struct; the allow is removed. It returns the dispatcher future for the caller to supervise.
+
 <!-- SECTION:NOTES:END -->

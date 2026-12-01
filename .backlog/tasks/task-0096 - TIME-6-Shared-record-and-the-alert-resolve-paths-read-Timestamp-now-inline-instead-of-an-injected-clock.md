@@ -1,10 +1,10 @@
 ---
 id: TASK-0096
 title: 'TIME-6: Shared::record and the alert-resolve paths read Timestamp::now() inline instead of an injected clock'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - time
@@ -31,13 +31,17 @@ dedup_key: 'TIME-6:src/scheduler.rs:Shared::record'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The scheduler takes a clock (the existing valycheck_notify::Clock or a Fn() -> Timestamp) and Shared::record reads it
-- [ ] #2 Control::remove, forward and resolve_removed use the same injected clock
-- [ ] #3 A scheduler test drives a monitor into and out of a maintenance window with a fixed clock
+- [x] #1 The scheduler takes a clock (the existing valycheck_notify::Clock or a Fn() -> Timestamp) and Shared::record reads it
+- [x] #2 Control::remove, forward and resolve_removed use the same injected clock
+- [x] #3 A scheduler test drives a monitor into and out of a maintenance window with a fixed clock
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: one valycheck_notify::Clock built in Parts::build is injected into the scheduler (Scheduler::with_clock), Control, Alerts (resolve_removed, forward, test sends) and the dispatcher. Test the_injected_clock_moves_a_monitor_into_and_out_of_a_window.
+
 <!-- SECTION:NOTES:END -->
