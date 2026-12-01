@@ -73,7 +73,7 @@ impl FakeSender {
 impl TestSender for FakeSender {
     fn send_test<'a>(&'a self, receiver: &'a str) -> TestFuture<'a> {
         self.asked.lock().unwrap().push(receiver.to_owned());
-        let result = self.result.clone();
+        let result = self.result.clone().map_err(Into::into);
         Box::pin(async move { result })
     }
 }

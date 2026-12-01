@@ -25,11 +25,11 @@ use maud::Markup;
 use serde::Deserialize;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use valycheck_core::MonitorId;
-use valycheck_notify::Receiver;
+use valycheck_notify::{Receiver, TEST_GROUP_KEY};
 use valycheck_store::{SendRecord, Store};
 
 use crate::views::alerts::{self as view, Alerts, ReceiverCard, TestResult};
-use crate::{AppState, views};
+use crate::{AppState, ControlError, views};
 
 /// Where the alerts page streams from.
 pub(crate) const EVENTS_URL: &str = "/alerts/events";
@@ -39,9 +39,6 @@ const RESOLVED_SHOWN: u32 = 20;
 const HISTORY_SHOWN: u32 = 100;
 /// How many sends each receiver's history shows.
 const SENDS_SHOWN: u32 = 10;
-/// The group key a test send is logged under, the one the test
-/// notification is sent under.
-pub use valycheck_notify::TEST_GROUP_KEY;
 
 /// Some stored alert changed: one fired or one resolved. The alerts page
 /// re-reads the store on each, so the change is stored before it is sent.
@@ -53,7 +50,7 @@ pub struct AlertChanged {
 
 /// What [`TestSender::send_test`] returns: boxed, so the trait can be used
 /// as `dyn TestSender`.
-pub type TestFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+pub type TestFuture<'a> = Pin<Box<dyn Future<Output = Result<(), ControlError>> + Send + 'a>>;
 
 /// Sends a test notification to one receiver, as the receivers page's
 /// "send test" button asks. The binary implements it over the same
@@ -63,8 +60,8 @@ pub trait TestSender: fmt::Debug + Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Why it was not sent; the page shows the message and the receiver's
-    /// send history keeps it.
+    /// Why it was not sent; the page shows its `Display` and the
+    /// receiver's send history keeps it.
     fn send_test<'a>(&'a self, receiver: &'a str) -> TestFuture<'a>;
 }
 
@@ -117,7 +114,7 @@ pub(crate) fn routes() -> Router<AppState> {
 type Answer = Result<Markup, (StatusCode, Markup)>;
 
 fn internal(e: &valycheck_store::Error) -> (StatusCode, Markup) {
-    tracing::error!("cannot render an alerting page: {e}");
+    tracing::error!(error = %e, "cannot render an alerting page");
     views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
 }
 
@@ -182,7 +179,7 @@ impl Feed {
                 .map(|(name, markup)| SseEvent::default().event(name).data(markup.into_string()))
                 .collect(),
             Err(e) => {
-                tracing::warn!("cannot render live alerts: {e}");
+                tracing::warn!(error = %e, "cannot render live alerts");
                 VecDeque::new()
             }
         }
@@ -224,7 +221,7 @@ async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) ->
     let result = match &state.test_sender {
         None => TestResult::Unavailable,
         Some(sender) => {
-            let outcome = sender.send_test(&receiver.name).await;
+            let outcome = sender.send_test(&receiver.name).await.map_err(|e| e.to_string());
             let record = SendRecord {
                 receiver: receiver.name.clone(),
                 group_key: TEST_GROUP_KEY.to_owned(),
@@ -237,7 +234,7 @@ async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) ->
             match outcome {
                 Ok(()) => TestResult::Sent,
                 Err(error) => {
-                    tracing::warn!(receiver = %receiver.name, "test send failed: {error}");
+                    tracing::warn!(receiver = %receiver.name, error = %error, "test send failed");
                     TestResult::Failed(error)
                 }
             }

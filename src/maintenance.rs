@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, watch};
 use valycheck_notify::{Window, Windows};
 use valycheck_store::Store;
-use valycheck_web::{MaintenanceControl, MaintenanceFuture};
+use valycheck_web::{ControlError, MaintenanceControl, MaintenanceFuture};
 
 /// The windows in force, cheap to clone.
 #[derive(Debug, Clone)]
@@ -82,14 +82,14 @@ impl Maintenance {
         reason = "the lock serializes publishing: held until the windows are sent, so the last \
                   send has the latest store"
     )]
-    pub async fn refresh(&self) -> Result<(), String> {
+    pub async fn refresh(&self) -> valycheck_store::Result<()> {
         let mut state = self.inner.state.lock().await;
         self.publish(&mut state).await
     }
 
     /// Publishes `state`'s file windows with the stored ones, re-read; with
     /// those last read when the store cannot be read, which is the error.
-    async fn publish(&self, state: &mut State) -> Result<(), String> {
+    async fn publish(&self, state: &mut State) -> valycheck_store::Result<()> {
         let read = match self.inner.store.windows().await {
             Ok(stored) => {
                 state.ui = stored
@@ -108,7 +108,7 @@ impl Maintenance {
                 tracing::error!(
                     "cannot read the maintenance windows, keeping the stored ones last read: {e}"
                 );
-                Err(e.to_string())
+                Err(e)
             }
         };
         let windows: Windows = state.file.iter().chain(&state.ui).cloned().collect();
@@ -122,8 +122,8 @@ impl MaintenanceControl for Maintenance {
         Box::pin(async move { self.inner.state.lock().await.file.clone() })
     }
 
-    fn refresh(&self) -> MaintenanceFuture<'_, Result<(), String>> {
-        Box::pin(Self::refresh(self))
+    fn refresh(&self) -> MaintenanceFuture<'_, Result<(), ControlError>> {
+        Box::pin(async move { Self::refresh(self).await.map_err(Into::into) })
     }
 }
 

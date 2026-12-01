@@ -3,6 +3,10 @@
 //! [`router`] builds the axum [`Router`] over an [`AppState`]; [`serve`] runs it on
 //! a bound listener until a [`CancellationToken`] is cancelled. Every route but
 //! a few public ones needs the admin's session.
+//!
+//! The public surface is the items at this root and nothing else: every
+//! module, the views included, is private, and the binary reaches the web
+//! only through these re-exports.
 #![forbid(unsafe_code)]
 
 mod alerts;
@@ -21,7 +25,7 @@ mod push;
 mod sse;
 mod status;
 mod tokens;
-pub mod views;
+mod views;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -42,14 +46,14 @@ use valycheck_core::Event;
 use valycheck_notify::Receiver;
 use valycheck_store::Store;
 
-pub use crate::alerts::{AlertChanged, TEST_GROUP_KEY, TestFuture, TestSender};
-pub use crate::auth::{AuthConfig, check_credentials, hash_password};
+pub use crate::alerts::{AlertChanged, TestFuture, TestSender};
+pub use crate::auth::{AuthConfig, InvalidCredentials, check_credentials, hash_password};
 pub use crate::base_url::{BaseUrl, InvalidBaseUrl};
-pub use crate::control::{ControlFuture, MonitorControl, SchedulerStopped};
+pub use crate::control::{ControlError, ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
-pub use crate::status::{Slug, StatusPage};
+pub use crate::status::{InvalidSlug, InvalidStatusPage, Slug, StatusPage};
 
 /// What every handler can reach.
 ///
@@ -80,6 +84,8 @@ pub struct AppState {
     clock: Arc<dyn auth::Clock>,
     /// The public status pages, from `valycheck.toml`.
     status_pages: Arc<[StatusPage]>,
+    /// The status pages' entries as last read, served for a short while.
+    status_cache: Arc<status::EntriesCache>,
     /// The bearer token the metrics endpoints require, besides API tokens
     /// with the `metrics` scope; open without either.
     metrics_token: Option<Arc<str>>,
@@ -116,6 +122,7 @@ impl AppState {
             trusted_proxies: Arc::new([]),
             clock: Arc::new(auth::SystemClock),
             status_pages: Arc::new([]),
+            status_cache: Arc::default(),
             metrics_token: None,
             alerts: broadcast::channel(1).0,
             receivers: Arc::new([]),
@@ -180,6 +187,7 @@ impl AppState {
     #[must_use]
     pub fn with_status_pages(mut self, pages: Vec<StatusPage>) -> Self {
         self.status_pages = pages.into();
+        self.status_cache = Arc::default();
         self
     }
 

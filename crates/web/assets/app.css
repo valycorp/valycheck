@@ -96,10 +96,6 @@ main {
     background: var(--surface);
 }
 
-.flash-info {
-    border-left-color: var(--accent);
-}
-
 .flash-success {
     border-left-color: var(--up);
 }

@@ -22,9 +22,9 @@ use serde::Deserialize;
 use valycheck_notify::{Matcher, Window, Windows};
 use valycheck_store::StoredWindow;
 
-use crate::AppState;
 use crate::views::maintenance as view;
 use crate::views::{self, Flash, FlashKind};
+use crate::{AppState, ControlError};
 
 /// Where the page lives.
 pub(crate) const PATH: &str = "/maintenance";
@@ -43,7 +43,7 @@ pub trait MaintenanceControl: fmt::Debug + Send + Sync + 'static {
     ///
     /// Why they could not be re-read: the change is stored but not in
     /// force.
-    fn refresh(&self) -> MaintenanceFuture<'_, Result<(), String>>;
+    fn refresh(&self) -> MaintenanceFuture<'_, Result<(), ControlError>>;
 }
 
 /// The maintenance routes.
@@ -105,7 +105,7 @@ impl WindowForm {
 /// The store failed; the cause may name database internals, so it is
 /// logged, not shown.
 fn internal(cause: impl fmt::Display) -> Response {
-    tracing::error!("maintenance page: {cause}");
+    tracing::error!(error = %cause, "maintenance page failed");
     views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
         .into_response()
 }
@@ -178,7 +178,7 @@ async fn refresh(state: &AppState) -> Response {
     match control.refresh().await {
         Ok(()) => Redirect::to(PATH).into_response(),
         Err(e) => {
-            tracing::error!("maintenance page: cannot apply the windows: {e}");
+            tracing::error!(error = %e, "cannot apply the maintenance windows");
             let flash = Flash::new(
                 FlashKind::Error,
                 "The change is saved but not yet in effect: the maintenance windows could not \
@@ -220,9 +220,9 @@ mod tests {
             Box::pin(async move { std::iter::once(window).collect() })
         }
 
-        fn refresh(&self) -> MaintenanceFuture<'_, Result<(), String>> {
+        fn refresh(&self) -> MaintenanceFuture<'_, Result<(), ControlError>> {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
-            let result = if self.failing { Err("database is locked".to_owned()) } else { Ok(()) };
+            let result = if self.failing { Err("database is locked".into()) } else { Ok(()) };
             Box::pin(async move { result })
         }
     }

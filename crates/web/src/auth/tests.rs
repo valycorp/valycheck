@@ -289,8 +289,10 @@ async fn a_store_failure_during_login_is_logged_once() {
     let response = app.login(PASSWORD).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let logs = logs.text();
-    let errors =
-        logs.lines().filter(|line| line.contains("ERROR") && line.contains("auth: ")).count();
+    let errors = logs
+        .lines()
+        .filter(|line| line.contains("ERROR") && line.contains("auth request failed"))
+        .count();
     assert_eq!(errors, 1, "{logs}");
     assert!(!body(response).await.contains("closed"), "the cause stays out of the page");
 }
@@ -522,4 +524,20 @@ fn hashes_are_argon2id_with_a_random_salt() {
     let one = hash_password(PASSWORD).unwrap();
     assert!(one.starts_with("$argon2id$v=19$"), "{one}");
     assert_ne!(one, hash_password(PASSWORD).unwrap());
+}
+
+#[test]
+fn credentials_report_which_rule_they_break() {
+    use crate::auth::{InvalidCredentials, check_credentials};
+    assert_eq!(check_credentials("admin", PASSWORD), Ok(()));
+    assert_eq!(check_credentials("", PASSWORD), Err(InvalidCredentials::NoUsername));
+    let long = "a".repeat(65);
+    assert_eq!(check_credentials(&long, PASSWORD), Err(InvalidCredentials::UsernameTooLong));
+    assert_eq!(check_credentials("admin", "short"), Err(InvalidCredentials::PasswordTooShort));
+    let huge = "p".repeat(4096);
+    assert_eq!(check_credentials("admin", &huge), Err(InvalidCredentials::PasswordTooLong));
+    assert_eq!(
+        InvalidCredentials::PasswordTooShort.to_string(),
+        "The password needs at least 12 characters."
+    );
 }

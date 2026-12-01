@@ -220,7 +220,7 @@ impl IntoResponse for Failure {
 /// [`Failure::Internal`], for `map_err`. The cause is logged here, where
 /// the error is handled, and not shown: it may name database internals.
 fn internal(cause: impl Display) -> Failure {
-    tracing::error!("auth: {cause}");
+    tracing::error!(error = %cause, "auth request failed");
     Failure::Internal
 }
 
@@ -308,7 +308,7 @@ struct NewAdmin {
 impl NewAdmin {
     fn parse(form: SetupForm) -> Result<Self, &'static str> {
         let username = form.username.trim();
-        check_credentials(username, &form.password)?;
+        check_credentials(username, &form.password).map_err(InvalidCredentials::message)?;
         if form.password != form.confirm {
             return Err("The passwords do not match.");
         }
@@ -316,25 +316,60 @@ impl NewAdmin {
     }
 }
 
+/// A setup page rule that a new admin's username or password breaks. Its
+/// `Display` is the message the setup page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InvalidCredentials {
+    /// The username is empty.
+    NoUsername,
+    /// The username is over 64 characters.
+    UsernameTooLong,
+    /// The password is under 12 characters.
+    PasswordTooShort,
+    /// The password is over the byte limit argon2 is given.
+    PasswordTooLong,
+}
+
+impl InvalidCredentials {
+    const fn message(self) -> &'static str {
+        match self {
+            Self::NoUsername => "Choose a username.",
+            Self::UsernameTooLong => "The username is too long: 64 characters at most.",
+            Self::PasswordTooShort => "The password needs at least 12 characters.",
+            Self::PasswordTooLong => "The password is too long.",
+        }
+    }
+}
+
+impl Display for InvalidCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl Error for InvalidCredentials {}
+
 /// Checks a new admin's `username` (already trimmed) and `password`
 /// against the rules the setup page applies.
 ///
 /// # Errors
 ///
-/// The message the setup page would show, such as a password under 12
-/// characters.
-pub fn check_credentials(username: &str, password: &str) -> Result<(), &'static str> {
+/// [`InvalidCredentials::NoUsername`] or [`InvalidCredentials::UsernameTooLong`]
+/// for the username, then [`InvalidCredentials::PasswordTooShort`] or
+/// [`InvalidCredentials::PasswordTooLong`] for the password.
+pub fn check_credentials(username: &str, password: &str) -> Result<(), InvalidCredentials> {
     if username.is_empty() {
-        return Err("Choose a username.");
+        return Err(InvalidCredentials::NoUsername);
     }
     if username.chars().count() > MAX_USERNAME_CHARS {
-        return Err("The username is too long: 64 characters at most.");
+        return Err(InvalidCredentials::UsernameTooLong);
     }
     if password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err("The password needs at least 12 characters.");
+        return Err(InvalidCredentials::PasswordTooShort);
     }
     if password.len() > MAX_PASSWORD_BYTES {
-        return Err("The password is too long.");
+        return Err(InvalidCredentials::PasswordTooLong);
     }
     Ok(())
 }

@@ -145,7 +145,10 @@ impl Notifier for Receivers {
 /// here.
 impl TestSender for Receivers {
     fn send_test<'a>(&'a self, receiver: &'a str) -> TestFuture<'a> {
-        Box::pin(async move { self.notify(&Notification::test(receiver, self.clock.now())).await })
+        Box::pin(async move {
+            let notification = Notification::test(receiver, self.clock.now());
+            self.notify(&notification).await.map_err(Into::into)
+        })
     }
 }
 

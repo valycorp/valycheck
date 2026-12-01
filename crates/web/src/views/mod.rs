@@ -2,28 +2,28 @@
 
 pub(crate) mod account;
 pub(crate) mod alerts;
-pub mod auth;
-pub mod badge;
-pub mod charts;
-pub mod layout;
+pub(crate) mod auth;
+pub(crate) mod badge;
+pub(crate) mod charts;
+pub(crate) mod layout;
 pub(crate) mod maintenance;
 pub(crate) mod monitor_detail;
 pub(crate) mod monitor_form;
-pub mod monitors;
-pub mod status;
+pub(crate) mod monitors;
+pub(crate) mod status;
 pub(crate) mod tokens;
 
 use axum::http::StatusCode;
 use maud::{Markup, html};
 
-pub use layout::{Flash, FlashKind, page};
+pub(crate) use layout::{Flash, FlashKind, page};
 
 /// An error page: the status, a sentence for the reader, in the base layout.
 ///
 /// Answered with `status` and an HTML body, so a browser shows a page instead
 /// of a bare status line.
 #[must_use]
-pub fn error_page(status: StatusCode, message: &str) -> (StatusCode, Markup) {
+pub(crate) fn error_page(status: StatusCode, message: &str) -> (StatusCode, Markup) {
     let reason = status.canonical_reason().unwrap_or("Error");
     let content = html! {
         section.error-page {
@@ -37,7 +37,7 @@ pub fn error_page(status: StatusCode, message: &str) -> (StatusCode, Markup) {
 }
 
 /// The router's fallback: `404 Not Found` as an error page.
-pub async fn not_found() -> (StatusCode, Markup) {
+pub(crate) async fn not_found() -> (StatusCode, Markup) {
     error_page(StatusCode::NOT_FOUND, "There is no page at this address.")
 }
 
