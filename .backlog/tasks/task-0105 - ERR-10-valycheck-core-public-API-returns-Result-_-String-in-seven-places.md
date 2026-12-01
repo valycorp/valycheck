@@ -22,7 +22,7 @@ dedup_key: 'ERR-10:crates/core:public-api'
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-**File**: 
+**File**:
 - `crates/core/src/assert.rs:73` `Assertion::evaluate -> Result<(), String>`
 - `crates/core/src/assert.rs:141` `SnmpExpect::evaluate -> Result<(), String>`
 - `crates/core/src/assert.rs:245` `cert_expires_after -> Result<(), String>`
