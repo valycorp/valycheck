@@ -379,7 +379,8 @@ async fn read<S: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use tokio::{net::TcpListener, task::JoinHandle};
+    use proptest::{collection::vec, prelude::*};
+    use tokio::{net::TcpListener, runtime, task::JoinHandle};
     use valycheck_core::{MqttSubscription, TlsPolicy};
 
     use super::*;
@@ -608,6 +609,41 @@ mod tests {
         assert_eq!(payload(0x30, b"\0\x01aon"), Some(&b"on"[..]));
         assert_eq!(payload(0x32, b"\0\x01a\0\x07on"), Some(&b"on"[..]));
         assert_eq!(payload(0x30, b"\0\x05a"), None);
+    }
+
+    proptest! {
+        /// Up to 20 000 bytes, so one-, two- and three-byte remaining lengths
+        /// all occur; what follows the packet is left to read.
+        #[test]
+        fn any_packet_round_trips(
+            first in any::<u8>(),
+            body in vec(any::<u8>(), 0..20_000),
+            rest in vec(any::<u8>(), 0..8),
+        ) {
+            let bytes = [packet(first, &body).unwrap(), rest.clone()].concat();
+            let rt = runtime::Builder::new_current_thread().build().unwrap();
+            let (read_first, read_body, left) = rt.block_on(async {
+                let mut conn = BufReader::new(bytes.as_slice());
+                let (read_first, read_body) = read(&mut conn, "test").await.unwrap();
+                let mut left = Vec::new();
+                conn.read_to_end(&mut left).await.unwrap();
+                (read_first, read_body, left)
+            });
+            prop_assert_eq!(read_first, first);
+            prop_assert_eq!(read_body, body);
+            prop_assert_eq!(left, rest);
+        }
+
+        /// A payload, when there is one, is the end of the body.
+        #[test]
+        fn any_publish_body_is_read_without_panicking(
+            first in any::<u8>(),
+            body in vec(any::<u8>(), 0..64),
+        ) {
+            if let Some(payload) = payload(first, &body) {
+                prop_assert!(body.ends_with(payload));
+            }
+        }
     }
 
     #[test]

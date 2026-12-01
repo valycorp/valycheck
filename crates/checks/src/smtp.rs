@@ -317,6 +317,7 @@ fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use tokio::{net::TcpListener, task::JoinHandle};
     use valycheck_core::{SmtpSecurity, TlsPolicy};
 
@@ -647,5 +648,32 @@ mod tests {
         let name_only = Reply { code: 250, lines: vec!["STARTTLS".into(), "SIZE 1".into()] };
         assert!(!name_only.offers("STARTTLS"));
         assert_eq!(Reply { code: 221, lines: vec![String::new()] }.to_string(), "221");
+    }
+
+    /// Lines that start like a reply (three digits, then a separator or
+    /// anything) as well as arbitrary text, which rarely does.
+    fn any_line() -> impl Strategy<Value = String> {
+        let separator = prop::sample::select(vec!["", "-", " ", "_", "é", "0"]);
+        prop_oneof![
+            any::<String>(),
+            (0_u16..1000, separator, any::<String>())
+                .prop_map(|(code, separator, text)| format!("{code:03}{separator}{text}")),
+        ]
+    }
+
+    proptest! {
+        /// Any line parses or is refused without panicking, and a parsed one
+        /// is its code, its separator and its text, in that order.
+        #[test]
+        fn any_line_parses_without_panicking(line in any_line()) {
+            if let Some((code, more, text)) = parse_line(&line) {
+                let separator = match (more, text.is_empty() && line.len() == 3) {
+                    (true, _) => "-",
+                    (false, true) => "",
+                    (false, false) => " ",
+                };
+                prop_assert_eq!(format!("{code:03}{separator}{text}"), line);
+            }
+        }
     }
 }

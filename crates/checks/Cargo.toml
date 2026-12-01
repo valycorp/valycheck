@@ -37,6 +37,7 @@ x509-cert.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
+proptest.workspace = true
 rcgen = { workspace = true, features = ["crypto", "ring"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt"] }

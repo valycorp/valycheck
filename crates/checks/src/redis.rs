@@ -208,7 +208,8 @@ fn encode(args: &[&str]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::{net::TcpListener, task::JoinHandle};
+    use proptest::{collection::vec, prelude::*};
+    use tokio::{io, net::TcpListener, runtime, task::JoinHandle};
     use valycheck_core::{DatabaseCheck, Verdict};
 
     use super::*;
@@ -353,6 +354,32 @@ mod tests {
             reason(&outcome).starts_with(&format!("connecting to {addr} failed")),
             "{outcome:?}"
         );
+    }
+
+    /// Replies that are the one wanted, then anything, as well as arbitrary
+    /// bytes.
+    fn any_reply() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            vec(any::<u8>(), 0..2048),
+            vec(any::<u8>(), 0..16).prop_map(|rest| [&b"+PONG\r\n"[..], &rest].concat()),
+        ]
+    }
+
+    proptest! {
+        /// Any reply is read without panicking or waiting for more, and only
+        /// one whose first line is `+PONG` is accepted.
+        #[test]
+        fn any_reply_is_judged(reply in any_reply()) {
+            let rt = runtime::Builder::new_current_thread().build().unwrap();
+            let accepted = rt.block_on(async {
+                let (client, mut server) = io::duplex(4096);
+                server.write_all(&reply).await.unwrap();
+                // The server says no more; it still takes the command.
+                server.shutdown().await.unwrap();
+                expect(&mut BufReader::new(client), &["PING"], "PONG").await.is_ok()
+            });
+            prop_assert_eq!(accepted, reply.starts_with(b"+PONG\r\n"));
+        }
     }
 
     #[test]
