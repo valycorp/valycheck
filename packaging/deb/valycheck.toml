@@ -1,0 +1,12 @@
+# valycheck.toml: monitors, alerting, status pages and maintenance windows
+# declared as code. Monitors added in the web UI live in the database instead,
+# so this file can stay empty.
+#
+# Check it with
+#   sudo -u valycheck valycheck --check-config --config /etc/valycheck/valycheck.toml
+# and apply it without a restart with
+#   sudo systemctl reload valycheck
+#
+# Every option, with examples:
+#   /usr/share/doc/valycheck/valycheck.toml.example
+#   https://github.com/valycorp/valycheck/blob/main/examples/valycheck.toml

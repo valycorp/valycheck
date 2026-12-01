@@ -1,0 +1,34 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+configure)
+    # A static system user rather than systemd's DynamicUser, so the CLI can
+    # run as the same user on the same files: `sudo -u valycheck valycheck admin ...`.
+    if ! getent passwd valycheck >/dev/null; then
+        adduser --quiet --system --group --home /var/lib/valycheck --no-create-home valycheck
+    fi
+    # The unit's StateDirectory= makes it too, but only at the first start;
+    # the CLI may need it before that.
+    install -d -o valycheck -g valycheck -m 0750 /var/lib/valycheck
+    # The config may hold SMTP passwords and webhook URLs: readable by the
+    # service, not by everyone. On every configure, as an upgrade that keeps
+    # a changed conffile keeps its mode too.
+    chgrp valycheck /etc/valycheck/valycheck.toml
+    chmod 0640 /etc/valycheck/valycheck.toml
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        # Enabled, but not started on a fresh install: the first visit to
+        # /setup creates the admin, so review /etc/valycheck/valycheck.env
+        # (listen address, secure cookie) first. $2 is the version being
+        # upgraded from, set only on upgrade: then restart if it was running.
+        systemctl enable valycheck.service >/dev/null 2>&1 || true
+        if [ -n "$2" ]; then
+            systemctl try-restart valycheck.service >/dev/null 2>&1 || true
+        fi
+    fi
+    ;;
+esac
+
+exit 0
