@@ -1,7 +1,7 @@
 //! The HTTP check: one request whose response must meet every assertion.
 //!
-//! The client follows up to [`MAX_REDIRECTS`] redirects, keeps no idle
-//! connections (each run opens a fresh one, so the TLS handshake and its
+//! The client follows up to [`MAX_REDIRECTS`] redirects that stay on the
+//! check's host (see [`redirect_policy`]), keeps no idle connections (each run opens a fresh one, so the TLS handshake and its
 //! certificate are seen every time) and reads at most [`MAX_BODY`] bytes of
 //! the body. The check's timeout covers the whole exchange, body included.
 
@@ -15,7 +15,7 @@ use std::{
 
 use jiff::Timestamp;
 use reqwest::{
-    Client, Response,
+    Client, Response, Url,
     header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue},
     redirect,
     tls::TlsInfo,
@@ -61,6 +61,18 @@ impl fmt::Display for HeaderError {
 }
 
 impl std::error::Error for HeaderError {}
+
+/// A redirect chain longer than [`MAX_REDIRECTS`].
+#[derive(Debug)]
+struct TooManyRedirects;
+
+impl fmt::Display for TooManyRedirects {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "more than {MAX_REDIRECTS} redirects")
+    }
+}
+
+impl std::error::Error for TooManyRedirects {}
 
 /// Why the request got no response; its `Display` is the reason the check is
 /// down.
@@ -121,9 +133,38 @@ fn client(tls: TlsPolicy) -> reqwest::Result<Client> {
     Client::builder()
         .tls_info(true)
         .tls_danger_accept_invalid_certs(tls == TlsPolicy::Insecure)
-        .redirect(redirect::Policy::limited(MAX_REDIRECTS))
+        .redirect(redirect_policy())
         .pool_max_idle_per_host(0)
         .build()
+}
+
+/// Which redirects the check follows: up to [`MAX_REDIRECTS`] of them, each
+/// to the host the check's URL names and never from `https` to `http`.
+///
+/// The monitored server, not the admin, chooses where a redirect points. A
+/// hop to another host would let it steer the check, and the check's own
+/// headers (reqwest strips only the standard credential headers on such a
+/// hop), to any address the deployment can reach, such as a cloud metadata
+/// endpoint. Such a redirect is not followed: its 3xx response is what the
+/// assertions judge, so the check is down unless it asserts a 3xx status.
+/// To monitor the target, point the check at it.
+fn redirect_policy() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        // The first URL is the check's own, not a redirect.
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error(TooManyRedirects);
+        }
+        match attempt.previous().first() {
+            Some(from) if stays_on_host(from, attempt.url()) => attempt.follow(),
+            _ => attempt.stop(),
+        }
+    })
+}
+
+/// Whether a redirect from `from` to `to` keeps to `from`'s host (on any
+/// port) without leaving `https`.
+fn stays_on_host(from: &Url, to: &Url) -> bool {
+    from.host() == to.host() && (from.scheme() != "https" || to.scheme() == "https")
 }
 
 /// The outcome of `response`: up when it meets every assertion (a 2xx status
@@ -222,7 +263,13 @@ fn describe(err: &reqwest::Error) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{collections::BTreeMap, io, net::SocketAddr, sync::Arc, time::Duration};
+    use std::{
+        collections::BTreeMap,
+        io,
+        net::SocketAddr,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use axum::{
         Router,
@@ -251,6 +298,8 @@ pub(crate) mod tests {
             )
             .route("/big", get(|| async { vec![b'x'; MAX_BODY + 10] }))
             .route("/redirect", get(|| async { Redirect::to("/ok") }))
+            .route("/redirect-echo", get(|| async { Redirect::to("/echo") }))
+            .route("/loop", get(|| async { Redirect::to("/loop") }))
             .route(
                 "/echo",
                 any(|verb: Verb, headers: Headers| async move {
@@ -373,6 +422,79 @@ pub(crate) mod tests {
     async fn follows_redirects() {
         let outcome = get_path("/redirect", vec![Assertion::BodyContains("all ok".into())]).await;
         assert_eq!(outcome.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_on_the_same_host_keeps_the_headers() {
+        let addr = serve().await;
+        let mut check = check(
+            format!("http://{addr}/redirect-echo"),
+            vec![Assertion::BodyContains("GET hello".into())],
+        );
+        check.headers.insert("X-Probe".into(), "hello".into());
+        assert_eq!(run(&check).await.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_loop_is_down() {
+        let outcome = get_path("/loop", Vec::new()).await;
+        let reason = reason(&outcome);
+        assert!(reason.contains("more than 10 redirects"), "{reason}");
+    }
+
+    /// Serves, on 127.0.0.1, an app that records the headers of every request.
+    async fn serve_recorder() -> (SocketAddr, Arc<Mutex<Vec<Headers>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/{*path}",
+            any(move |headers: Headers| async move {
+                record.lock().unwrap().push(headers);
+                "elsewhere"
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (addr, seen)
+    }
+
+    /// A monitored server whose redirect points at another host (`localhost`
+    /// rather than `127.0.0.1`) gets its 3xx response judged; the other host
+    /// sees no request, so none of the check's headers reach it.
+    #[tokio::test]
+    async fn a_redirect_to_another_host_is_not_followed() {
+        let (elsewhere, seen) = serve_recorder().await;
+        let target = format!("http://localhost:{}/steal", elsewhere.port());
+        let app = Router::new().route("/away", get(move || async move { Redirect::to(&target) }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut away = check(format!("http://{addr}/away"), Vec::new());
+        away.headers.insert("X-Api-Key".into(), "s3cret".into());
+        away.headers.insert("Authorization".into(), "Bearer s3cret".into());
+        assert_eq!(reason(&run(&away).await), "status 303 not in 2xx");
+        away.assertions = vec![status("3xx")];
+        assert_eq!(run(&away).await.verdict, Verdict::Up);
+        assert!(seen.lock().unwrap().is_empty(), "the other host was asked");
+
+        // The recorder does answer when asked directly.
+        let direct = run(&check(format!("http://{elsewhere}/x"), Vec::new())).await;
+        assert_eq!(direct.verdict, Verdict::Up);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn redirects_stay_on_the_host_and_on_https() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        let from = url("http://example.com/a");
+        assert!(stays_on_host(&from, &url("http://example.com/b")));
+        assert!(stays_on_host(&from, &url("https://EXAMPLE.com:8443/b")), "upgrade, any port");
+        assert!(!stays_on_host(&from, &url("http://www.example.com/")));
+        assert!(!stays_on_host(&from, &url("http://169.254.169.254/latest/meta-data/")));
+        assert!(!stays_on_host(&url("https://example.com/"), &url("http://example.com/")));
+        assert!(!stays_on_host(&url("http://127.0.0.1/"), &url("http://localhost/")));
     }
 
     #[tokio::test]
