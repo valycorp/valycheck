@@ -1,10 +1,10 @@
 ---
 id: TASK-0181
 title: 'code-review-plan-wave15'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 20:20'
-updated_date: '2026-12-02 20:20'
+updated_date: '2026-12-02 20:24'
 labels:
   - code-review-wave
 dependencies:
@@ -38,4 +38,8 @@ CI tooling: adopt ops 0.97 (release-config check in qa, sccache through mise [en
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0181
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0181
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0179
 title: 'ci: adopt ops 0.97 release-config check and sccache through mise [env]'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 20:20'
-updated_date: '2026-12-02 20:20'
+updated_date: '2026-12-02 20:23'
 labels:
   - ci
 dependencies: []
@@ -32,12 +32,16 @@ Split out of TASK-0008.05 (its AC #6 and #7) on 2026-12-02 at the user's request
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 ops init --rust --release --check and the release-config check pass in qa (ops TASK-2903, TASK-2904)
-- [ ] #2 sccache moved from .cargo/config.toml to mise.toml [env], and the remaining RUSTC_WRAPPER overrides dropped (ops TASK-2905)
+- [x] #1 ops init --rust --release --check and the release-config check pass in qa (ops TASK-2903, TASK-2904)
+- [x] #2 sccache moved from .cargo/config.toml to mise.toml [env], and the remaining RUSTC_WRAPPER overrides dropped (ops TASK-2905)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Parent link to TASK-0008 (Phase 7 epic) cleared at triage so the task can join a wave; it still belongs to that epic, alongside TASK-0008.05.
+
+ops pinned to 0.97.0. qa now runs release-check (stack default since 0.97) and a foundation-release leg (ops init --rust --release --check) in place of foundation. Two release drifts waived in .ops.toml with reasons: publish-deb.yml (service .deb; TASK-0008.05 AC #2 replaces it) and cog.toml:from_latest_tag (cog.toml off-limits here; TASK-0182). [lint_actions] allow = ["rsvalerio/forge/"] added per the ops release scaffold. sccache moved to mise.toml [env] RUSTC_WRAPPER; .cargo/config.toml deleted; RUSTC_WRAPPER="" overrides dropped from release.yml and Dockerfile; CI deb job override kept (rust-cache rationale, TASK-0184). cog.toml untouched.
+
 <!-- SECTION:NOTES:END -->
