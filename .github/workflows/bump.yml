@@ -31,9 +31,6 @@ jobs:
     with:
       branch: ${{ github.event.workflow_run.head_branch }}
       release-workflow: release.yml
-      # forge's default owner is rsvalerio; the App token must be minted for
-      # the installation on valycorp.
-      owner: ${{ github.repository_owner }}
       app-client-id: ${{ vars.GH_APP_CLIENT_ID }}
     secrets:
       GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
