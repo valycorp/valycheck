@@ -12,11 +12,10 @@ from_latest_tag = true
 
 pre_bump_hooks = [
     # Every crate takes the workspace version; this also updates Cargo.lock.
-    # mise.toml's [env] makes sccache the rustc wrapper where mise is active,
-    # and forge's bump runner has no sccache: set-version runs
-    # `cargo metadata`, which probes rustc through the wrapper and fails. `env` because cog runs a hook
-    # without a shell.
-    "env RUSTC_WRAPPER= cargo set-version {{version}}",
+    # forge's bump runs cog with RUSTC_WRAPPER empty, so mise.toml's sccache
+    # wrapper does not reach the `cargo metadata` this runs. A failing hook
+    # fails the bump and opens its bump-failure issue.
+    "cargo set-version {{version}}",
 ]
 # None on purpose: forge's workflow pushes cog's local commit and tag through
 # the GitHub API, so they land signed. A `git push` hook would push an unsigned
