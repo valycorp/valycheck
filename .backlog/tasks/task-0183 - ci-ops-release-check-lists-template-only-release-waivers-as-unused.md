@@ -4,6 +4,7 @@ title: 'ci: ops release-check lists template-only release waivers as unused'
 status: Triage
 assignee: []
 created_date: '2026-12-02 20:23'
+updated_date: '2026-12-02 20:35'
 labels:
   - ci
 dependencies: []
@@ -29,3 +30,9 @@ ordinal: 1000
 <!-- AC:BEGIN -->
 - [ ] #1 qa output no longer suggests removing waivers that ops init --rust --release --check needs (fixed upstream in ops, or the waivers restructured)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-02: TASK-0182 removed the from_latest_tag waiver, so release-check now flags only the publish-deb.yml waiver as unused. Still upstream ops behaviour.
+<!-- SECTION:NOTES:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-0184
 title: 'ci: confirm the deb job RUSTC_WRAPPER override still applies under mise [env]'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-02 20:23'
+updated_date: '2026-12-02 20:35'
 labels:
   - ci
 dependencies: []
@@ -27,5 +28,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 a CI run shows which RUSTC_WRAPPER the deb build uses, and the override is either kept with an accurate comment or dropped (or the mise-action env export disabled)
+- [x] #1 a CI run shows which RUSTC_WRAPPER the deb build uses, and the override is either kept with an accurate comment or dropped (or the mise-action env export disabled)
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-02: CI run 46963140674 showed the override was dead: mise-action exported RUSTC_WRAPPER=sccache to GITHUB_ENV, and every deb step from the build on ran with it. Fixed by mise-action env: false in the deb job (tools stay on PATH via export_path) and the job-level override removed.
+<!-- SECTION:NOTES:END -->

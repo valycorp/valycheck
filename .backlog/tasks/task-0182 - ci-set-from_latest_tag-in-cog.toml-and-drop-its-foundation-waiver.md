@@ -1,9 +1,10 @@
 ---
 id: TASK-0182
 title: 'ci: set from_latest_tag in cog.toml and drop its foundation waiver'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-02 20:23'
+updated_date: '2026-12-02 20:35'
 labels:
   - ci
 dependencies: []
@@ -28,5 +29,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 cog.toml sets from_latest_tag, its stale .cargo/config.toml comment is corrected, and the cog.toml:from_latest_tag waiver is removed with ops init --rust --release --check still passing
+- [x] #1 cog.toml sets from_latest_tag, its stale .cargo/config.toml comment is corrected, and the cog.toml:from_latest_tag waiver is removed with ops init --rust --release --check still passing
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-02: cog.toml sets from_latest_tag = true, the hook comment now names mise.toml's [env], and the cog.toml:from_latest_tag waiver is gone; ops 0.97 init --rust --release --check, release-check, foundation and verify all pass.
+<!-- SECTION:NOTES:END -->
