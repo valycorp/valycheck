@@ -4,7 +4,7 @@ title: 'ci: confirm the deb job RUSTC_WRAPPER override still applies under mise 
 status: Done
 assignee: []
 created_date: '2026-12-02 20:23'
-updated_date: '2026-12-02 20:35'
+updated_date: '2026-12-02 22:12'
 labels:
   - ci
 dependencies: []
@@ -36,4 +36,7 @@ ordinal: 1000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-02: CI run 46963140674 showed the override was dead: mise-action exported RUSTC_WRAPPER=sccache to GITHUB_ENV, and every deb step from the build on ran with it. Fixed by mise-action env: false in the deb job (tools stay on PATH via export_path) and the job-level override removed.
+
+Correction (2026-12-02, PR #60): env: false alone was not enough. mise-action also puts its shims on PATH, and a mise shim applies mise.toml's [env] on every call, so cargo still ran rustc through sccache (the step env merely no longer showed it). The deb job now also sets add_shims_to_path: false and install_args: rust; CI then built the .deb with sccache not even installed.
+
 <!-- SECTION:NOTES:END -->
