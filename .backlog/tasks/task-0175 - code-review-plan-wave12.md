@@ -1,10 +1,10 @@
 ---
 id: TASK-0175
 title: 'code-review-plan-wave12'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 19:53'
-updated_date: '2026-12-02 19:54'
+updated_date: '2026-12-02 20:02'
 labels:
   - code-review-wave
 dependencies:
@@ -41,4 +41,8 @@ Notify follow-ups from wave5 (TASK-0157): zeroize the Secret type on drop (0169)
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0175
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0175
+
 <!-- SECTION:NOTES:END -->

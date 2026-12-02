@@ -1,10 +1,10 @@
 ---
 id: TASK-0169
 title: 'SEC-5: notify Secret (webhook and SMTP passwords) is not zeroized on drop'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:39'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:01'
 labels:
   - code-review-rust
   - sec
@@ -31,5 +31,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Secret's buffer is wiped on drop (e.g. the zeroize crate), and the SMTP password handed to lettre is held no longer than needed
+- [x] #1 Secret's buffer is wiped on drop (e.g. the zeroize crate), and the SMTP password handed to lettre is held no longer than needed
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Secret now zeroizes its String on drop (zeroize, already a workspace dependency, added to valycheck-notify) and implements the ZeroizeOnDrop marker, checked by a test. Mailer::with_env makes no intermediate copy of the SMTP password: the String (one copy from Secret::expose, or the env value) is moved straight into lettre's Credentials, which the transport must keep for every send. lettre's Credentials itself is not zeroized; that third-party residue is filed separately.
+<!-- SECTION:NOTES:END -->

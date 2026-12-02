@@ -1,10 +1,10 @@
 ---
 id: TASK-0170
 title: 'ERR-10: Matcher::from_str still returns Result<_, String>'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:39'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:01'
 labels:
   - code-review-rust
   - err
@@ -32,5 +32,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Matcher's FromStr returns a typed error with variants for a missing operator, a regex operator and an invalid label name, and WindowError::Matcher carries it
+- [x] #1 Matcher's FromStr returns a typed error with variants for a missing operator, a regex operator and an invalid label name, and WindowError::Matcher carries it
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Added route::MatcherError (MissingOperator, Regex, LabelName{input, error: LabelNameError}), returned by Matcher's FromStr and TryFrom<String>; WindowError::Matcher now carries it. Messages are unchanged. web list::view returns MatcherError; web maintenance form converts it to its flash text at the boundary. Tests assert each variant.
+<!-- SECTION:NOTES:END -->
