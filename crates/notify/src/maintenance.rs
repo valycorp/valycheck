@@ -32,8 +32,8 @@ use serde::Deserialize;
 use valycheck_core::{Interval, Labels};
 use valycheck_store::StoredWindow;
 
-use crate::Matcher;
 use crate::group::later;
+use crate::{Matcher, MatcherError};
 
 /// The longest a recurring window may last: a week, so a weekly window
 /// never overlaps its next run.
@@ -66,8 +66,8 @@ pub enum WindowError {
     },
     /// A recurring window lasts longer than a week.
     TooLong(Interval),
-    /// A stored matcher no longer parses; the parser's message.
-    Matcher(String),
+    /// A stored matcher no longer parses.
+    Matcher(MatcherError),
 }
 
 impl fmt::Display for WindowError {
@@ -78,7 +78,7 @@ impl fmt::Display for WindowError {
                 write!(f, "the window ends ({end}) before it starts ({start})")
             }
             Self::TooLong(length) => write!(f, "duration {length} is longer than a week"),
-            Self::Matcher(message) => f.write_str(message),
+            Self::Matcher(error) => fmt::Display::fmt(error, f),
         }
     }
 }
@@ -632,8 +632,9 @@ recurring = { at = "22:00", duration = "4h", timezone = "UTC", weekdays = ["Sun"
         // A value an older build stored with `{:?}` reads back as it was.
         let legacy = StoredWindow { matchers: vec![r#"team="a\"b""#.into()], ..stored.clone() };
         assert_eq!(Window::from_stored(&legacy).unwrap().matchers()[0].value(), r#"a"b"#);
-        assert!(
-            Window::from_stored(&StoredWindow { matchers: vec!["bad".into()], ..stored }).is_err()
+        assert_eq!(
+            Window::from_stored(&StoredWindow { matchers: vec!["bad".into()], ..stored }),
+            Err(WindowError::Matcher(MatcherError::MissingOperator("bad".to_owned())))
         );
     }
 }

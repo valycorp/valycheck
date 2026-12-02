@@ -72,6 +72,43 @@ impl fmt::Display for LabelNameError {
 
 impl Error for LabelNameError {}
 
+/// Why a matcher's text did not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MatcherError {
+    /// No `=` or `!=` operator: the text, as given.
+    MissingOperator(String),
+    /// A regular expression operator (`=~`, `!~`), which is not
+    /// supported: the text, as given.
+    Regex(String),
+    /// The name before the operator is not a label name.
+    LabelName {
+        /// The text, as given.
+        input: String,
+        /// Why the name was rejected.
+        error: LabelNameError,
+    },
+}
+
+impl fmt::Display for MatcherError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingOperator(input) => {
+                write!(f, "invalid matcher `{input}`: expected `name = value` or `name != value`")
+            }
+            Self::Regex(input) => write!(
+                f,
+                "invalid matcher `{input}`: regular expressions (=~, !~) are not supported"
+            ),
+            // The label error is part of the message rather than a
+            // `source`, so a chain printer does not show it twice.
+            Self::LabelName { input, error } => write!(f, "invalid matcher `{input}`: {error}"),
+        }
+    }
+}
+
+impl Error for MatcherError {}
+
 impl Matcher {
     /// The condition that label `name` compares with `value` by `op`.
     ///
@@ -131,18 +168,17 @@ impl fmt::Display for Matcher {
 }
 
 impl FromStr for Matcher {
-    type Err = String;
+    type Err = MatcherError;
 
     /// Parses `name = value`, `name != value` or either with the value in
     /// double quotes. The operator is the first `=`, `!` or `~`, none of
     /// which a label name holds, so the value may contain any of them.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let invalid = |why: &str| format!("invalid matcher `{s}`: {why}");
-        let expected = || invalid("expected `name = value` or `name != value`");
+        let expected = || MatcherError::MissingOperator(s.to_owned());
         let at = s.find(['=', '!', '~']).ok_or_else(expected)?;
         let (name, rest) = s.split_at_checked(at).ok_or_else(expected)?;
         let (op, value) = if rest.starts_with("=~") || rest.starts_with("!~") {
-            return Err(invalid("regular expressions (=~, !~) are not supported"));
+            return Err(MatcherError::Regex(s.to_owned()));
         } else if let Some(value) = rest.strip_prefix("!=") {
             (MatchOp::NotEqual, value)
         } else if let Some(value) = rest.strip_prefix('=') {
@@ -155,7 +191,8 @@ impl FromStr for Matcher {
             Some(quoted) => unescape(quoted),
             None => value.to_owned(),
         };
-        Self::new(name.trim(), op, value).map_err(|e| invalid(&e.to_string()))
+        Self::new(name.trim(), op, value)
+            .map_err(|error| MatcherError::LabelName { input: s.to_owned(), error })
     }
 }
 
@@ -224,7 +261,7 @@ fn unicode_escape(rest: &str) -> Option<(char, &str)> {
 }
 
 impl TryFrom<String> for Matcher {
-    type Error = String;
+    type Error = MatcherError;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.parse()
@@ -704,9 +741,24 @@ receiver = \"pager\"",
             ("1env = x", "not a valid label name"),
             ("my-env = x", "not a valid label name"),
         ] {
-            let err = bad.parse::<Matcher>().unwrap_err();
+            let err = bad.parse::<Matcher>().unwrap_err().to_string();
             assert!(err.contains(needle), "{bad}: {err}");
         }
+        let input = |s: &str| s.to_owned();
+        assert_eq!("env=~prod".parse::<Matcher>(), Err(MatcherError::Regex(input("env=~prod"))));
+        assert_eq!("env !~ x".parse::<Matcher>(), Err(MatcherError::Regex(input("env !~ x"))));
+        assert_eq!("env".parse::<Matcher>(), Err(MatcherError::MissingOperator(input("env"))));
+        assert_eq!(
+            "env ! x".parse::<Matcher>(),
+            Err(MatcherError::MissingOperator(input("env ! x")))
+        );
+        assert_eq!(
+            "my-env = x".parse::<Matcher>(),
+            Err(MatcherError::LabelName {
+                input: input("my-env = x"),
+                error: LabelNameError("my-env".to_owned()),
+            })
+        );
         assert_eq!(
             Matcher::new("my-env", MatchOp::Equal, "x").unwrap_err().to_string(),
             "`my-env` is not a valid label name"

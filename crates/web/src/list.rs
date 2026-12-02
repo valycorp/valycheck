@@ -15,6 +15,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use jiff::Timestamp;
 use maud::Markup;
 use valycheck_core::{Health, Monitor, MonitorId, Rollup};
+use valycheck_notify::MatcherError;
 use valycheck_store::{ChartRange, Store};
 
 use crate::views::charts::Bucket;
@@ -66,7 +67,8 @@ async fn list(
     State(state): State<AppState>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Result<Markup, (StatusCode, Markup)> {
-    let view = view(query).map_err(|e| views::error_page(StatusCode::BAD_REQUEST, &e))?;
+    let view =
+        view(query).map_err(|e| views::error_page(StatusCode::BAD_REQUEST, &e.to_string()))?;
     match rows(&state.store, Timestamp::now()).await {
         Ok(rows) => {
             let names: BTreeSet<&str> =
@@ -88,8 +90,8 @@ async fn list(
 ///
 /// # Errors
 ///
-/// Says which `label` filter is not a valid matcher.
-fn view(query: Vec<(String, String)>) -> Result<ListView, String> {
+/// Why a `label` filter is not a valid matcher.
+fn view(query: Vec<(String, String)>) -> Result<ListView, MatcherError> {
     let mut view = ListView::default();
     for (key, value) in query {
         match key.as_str() {

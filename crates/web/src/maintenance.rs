@@ -76,7 +76,8 @@ impl WindowForm {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(str::parse)
-            .collect::<Result<Vec<Matcher>, _>>()?;
+            .collect::<Result<Vec<Matcher>, _>>()
+            .map_err(|e| e.to_string())?;
         let zone = match self.timezone.trim() {
             "" => "UTC",
             zone => zone,

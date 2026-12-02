@@ -49,7 +49,8 @@ pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };
 pub use route::{
-    AlertingError, LabelNameError, MatchOp, Matcher, Route, RouteDef, RouteTree, Timing,
+    AlertingError, LabelNameError, MatchOp, Matcher, MatcherError, Route, RouteDef, RouteTree,
+    Timing,
 };
 pub use secret::Secret;
 pub use template::{
