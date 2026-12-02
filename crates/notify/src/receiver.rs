@@ -143,7 +143,9 @@ pub struct WebhookReceiver {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AlertmanagerReceiver {
-    /// Its base URL; alerts go to `{url}/api/v2/alerts`.
+    /// Its base URL; alerts go to `{url}/api/v2/alerts`. It has no query
+    /// or fragment, which the appended path would land behind.
+    #[serde(deserialize_with = "base_url")]
     pub url: HttpUrl,
     /// How long after a send a firing alert ends unless sent again
     /// (`endsAt`); 5h when unset. Keep it above the route's `repeat`, or
@@ -200,6 +202,18 @@ impl TryFrom<String> for HttpUrl {
         }
         Ok(Self(url))
     }
+}
+
+/// An [`HttpUrl`] that a path can be appended to: no query, no fragment.
+/// The error does not show the URL, whose query may carry a token.
+fn base_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<HttpUrl, D::Error> {
+    let url = HttpUrl::deserialize(deserializer)?;
+    if url.as_str().contains(['?', '#']) {
+        return Err(serde::de::Error::custom(
+            "alertmanager `url` must be a base URL without a query or fragment, since `/api/v2/alerts` is appended to it",
+        ));
+    }
+    Ok(url)
 }
 
 /// A `[[receiver]]` table as written: a name and exactly one provider key.

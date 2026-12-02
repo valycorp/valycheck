@@ -226,6 +226,15 @@ mod tests {
     fn config_defaults_and_errors() {
         let am = receiver("http://am:9093", "").unwrap();
         assert_eq!(am.endpoint(), "http://am:9093/api/v2/alerts");
+        let am = receiver("http://am:9093/prefix/", "").unwrap();
+        assert_eq!(am.endpoint(), "http://am:9093/prefix/api/v2/alerts");
+        for url in ["http://am:9093/?token=s3cret", "http://am:9093#s3cret", "http://am/x?a=1#b"] {
+            let err = receiver(url, "").unwrap_err();
+            assert!(err.contains("without a query or fragment"), "{url}: {err}");
+            // toml quotes the offending line; the message itself does not.
+            let message = err.lines().last().unwrap_or_default();
+            assert!(!message.contains("s3cret"), "{err}");
+        }
         assert_eq!(
             (am.timeout(), am.ends_after(), am.retries.get()),
             (DEFAULT_TIMEOUT, DEFAULT_ENDS_AFTER, 2)
