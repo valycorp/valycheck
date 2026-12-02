@@ -560,6 +560,12 @@ own random token.
     reinstall, purge).
   - GHCR: `ghcr.io/valycorp/valycheck:<version>` and `:latest`, the Dockerfile built on native amd64 and arm64
     runners and joined into one manifest.
+- 2026-12-02: valycheck moves onto forge v0.8.0, which absorbed what it carried itself. The `.deb` is now forge's
+  `publish-deb-dist` in service mode (`systemd-units`, `conffiles`, `system-user`, `state-dir`), which generates
+  the control file and maintainer scripts `packaging/deb/build.sh` used to write; `packaging/deb` keeps only the unit
+  and the two `/etc` files, and libc6 in Depends is read from the binary. The CI `deb` job builds it with forge's
+  `deb-from-dist` and checks it with `deb-service-smoke`. `publish-ghcr.yml` wraps forge's `publish-ghcr`, and
+  `release.yml` is forge's canonical template. Bump needs neither `owner` nor an `env RUSTC_WRAPPER=` hook.
 - 2026-12-01: hardening of web auth (code-review wave 9). New setting `VALYCHECK_TRUSTED_PROXIES`
   (`--trusted-proxy`, comma-separated IPs, default none): a request from one of them counts against the rightmost
   untrusted `X-Forwarded-For` address in login rate limiting; without it the peer address is used, so behind a proxy

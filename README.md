@@ -269,9 +269,11 @@ bumps the version when there is a `feat` or `fix` since the last tag, pushes the
 commit, the `v<version>` tag and `CHANGELOG.md` as the my-cloud-ci GitHub App, and
 dispatches the Release workflow. That one (cargo-dist, `dist-workspace.toml`)
 builds the Linux binaries, creates the GitHub release, then publishes the .debs to
-the `rsvalerio/apt` pool (`publish-deb.yml`, packaging in `packaging/deb/`) and the
-image to ghcr.io (`publish-ghcr.yml`). Prereleases get neither. `release.yml` is
-kept by hand; its header says how to take a newer dist's changes.
+the `rsvalerio/apt` pool (`publish-deb-dist.yml`, around forge's publish-deb-dist;
+the unit and `/etc` files in `packaging/deb/`) and the image to ghcr.io
+(`publish-ghcr.yml`, around forge's publish-ghcr). Prereleases get neither.
+`release.yml` is a copy of forge's canonical template; forge's docs/consuming.md
+("release.yml for cargo-dist") says how it follows a dist upgrade.
 
 ## Licence
 
