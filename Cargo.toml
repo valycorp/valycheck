@@ -135,7 +135,7 @@ strip = "symbols"      # Smaller binaries
 inherits = "release"
 
 # Tuned for build cost, not runtime. No incremental: sccache
-# (.cargo/config.toml) cannot cache incremental compilations. No debuginfo:
+# (mise.toml [env]) cannot cache incremental compilations. No debuginfo:
 # it is most of target/'s size and backtraces still name functions. `test`
 # inherits all of this, so build and test share one set of artifacts.
 [profile.dev]
@@ -154,7 +154,7 @@ cargo-edit = { description = "Dependency edits and the upgrade check `ops deps` 
 cargo-deny = { description = "Advisories, licenses, bans and sources, as configured by deny.toml. Usage: cargo deny check." }
 cargo-llvm-cov = { description = "Check for code coverage. Usage: cargo llvm-cov.", rustup-component = "llvm-tools-preview" }
 trivy = { description = "Security scans `ops sec` runs, as configured by trivy.yaml. Usage: trivy fs ." }
-sccache = { description = "Compilation cache; `.cargo/config.toml` sets it as the rustc-wrapper, so every build needs it. Usage: sccache --show-stats." }
+sccache = { description = "Compilation cache; mise.toml's [env] sets it as the rustc wrapper wherever mise is active. Usage: sccache --show-stats." }
 
 [workspace.metadata.project]
 name = "valycheck"

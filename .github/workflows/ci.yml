@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
-      # .cargo/config.toml makes sccache the rustc wrapper; target/ is cached
+      # mise.toml's [env] makes sccache the rustc wrapper; target/ is cached
       # with rust-cache instead, as a fresh runner's sccache holds nothing.
       RUSTC_WRAPPER: ""
     steps:

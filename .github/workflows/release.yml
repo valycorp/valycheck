@@ -57,11 +57,6 @@ on:
         default: dry-run
         type: string
 
-# .cargo/config.toml makes sccache the rustc wrapper, and these runners have
-# none: cargo would fail on its first rustc call, `cargo metadata` included.
-env:
-  RUSTC_WRAPPER: ""
-
 jobs:
   # Run 'dist plan' (or host) to determine what tasks we need to do
   plan:

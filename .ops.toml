@@ -68,11 +68,22 @@ args = ["msrv", "--install"]
 help = "Install the rust-version toolchain if missing, then build the workspace on it"
 category = "Code Quality"
 
-# `qa` is the stack's full gate (deps, test, test-doc, sec), extended rather
-# than redeclared so it keeps meaning what it means in every Rust repo.
-# `foundation` is the ops builtin `ops foundation` (`ops init --rust --check`).
+# The foundation check plus the release config (cog.toml, dist-workspace.toml,
+# [profile.dist] and the forge wrapper workflows) against this ops version's
+# templates. A superset of the builtin `ops foundation`, so qa runs this one
+# in its place. The release config's static rules also run on their own as
+# `release-check`, the first step of the stack's `qa`.
+[commands.foundation-release]
+program = "ops"
+args = ["init", "--rust", "--release", "--check"]
+help = "Check the Rust foundation and the release config for drift (`ops init --rust --release --check`)"
+category = "Code Quality"
+
+# `qa` is the stack's full gate (release-check, deps, test, test-doc, sec),
+# extended rather than redeclared so it keeps meaning what it means in every
+# Rust repo.
 [extend.qa]
-commands = ["release-lint", "test-ignored", "foundation", "msrv-install", "default-features"]
+commands = ["release-lint", "test-ignored", "foundation-release", "msrv-install", "default-features"]
 
 # `ops doc-ids` (an ops builtin) fails on a task or review-rule id in a `///`
 # or `//!` comment: such ids rot in the rendered docs once the task closes.
@@ -91,7 +102,14 @@ commands = ["doc-ids"]
 "clippy.toml:too-many-lines-threshold" = "tightened to 50: a longer function usually mixes abstraction levels, so its low-level steps become named helpers"
 "deny.toml:advisories.yanked" = "tightened to deny: a yanked release was withdrawn by its author, usually for a soundness or security reason"
 "deny.toml:bans.wildcards" = "tightened to deny so a `*` requirement cannot let `cargo update` jump major versions"
+".github/workflows/publish-deb.yml" = "valycheck ships a service .deb (systemd unit, /etc/valycheck, the valycheck user) that forge's publish-deb-dist cannot build yet, which ships the binary alone; only forge's apt-pool-push is shared"
+"cog.toml:from_latest_tag" = "not set yet: cog.toml changes ride the forge bump-workflow adoption, which adds it"
 "mise.toml:tools.rust.components" = "adds llvm-tools: without it rust-objcopy aborts stripping debug info, and mise's pin overrides rust-toolchain.toml's components"
+
+# forge's reusable workflows and actions are version-pinned (`@v1`), not
+# SHA-pinned, by forge's own convention; `ops lint-actions` exempts them.
+[lint_actions]
+allow = ["rsvalerio/forge/"]
 
 [output]
 theme = "studio"
