@@ -168,6 +168,27 @@ impl JsonPointer {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// `s` repaired into a pointer, for text stored before pointers were
+    /// validated, when the web form accepted any text: a missing leading `/`
+    /// is added (`status` becomes `/status`, the key it evidently meant), and
+    /// a `~` that is not `~0` or `~1` becomes `~0`, the literal `~` it was
+    /// looked up as then. A valid pointer comes back unchanged.
+    #[must_use]
+    pub fn from_legacy(s: &str) -> Self {
+        let mut out = String::with_capacity(s.len().saturating_add(1));
+        if !s.is_empty() && !s.starts_with('/') {
+            out.push('/');
+        }
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c == '~' && !matches!(chars.peek(), Some('0' | '1')) {
+                out.push('0');
+            }
+        }
+        Self(out)
+    }
 }
 
 impl FromStr for JsonPointer {
@@ -262,6 +283,23 @@ mod tests {
             let msg = bad.parse::<JsonPointer>().expect_err(bad).to_string();
             assert!(msg.starts_with(&format!("invalid JSON pointer `{bad}`")), "{msg}");
             assert!(msg.contains(EXPECTED_POINTER) && msg.contains(reason), "{msg}");
+        }
+    }
+
+    #[test]
+    fn legacy_pointers_are_repaired_into_valid_ones() {
+        for (legacy, repaired) in [
+            ("status", "/status"),
+            ("data/status", "/data/status"),
+            ("/a~b", "/a~0b"),
+            ("a~", "/a~0"),
+            ("/a~0b/c~1d", "/a~0b/c~1d"),
+            ("", ""),
+            ("/", "/"),
+        ] {
+            let pointer = JsonPointer::from_legacy(legacy);
+            assert_eq!(pointer.as_str(), repaired, "{legacy}");
+            assert_eq!(repaired.parse::<JsonPointer>(), Ok(pointer), "{legacy}");
         }
     }
 

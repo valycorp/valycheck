@@ -24,7 +24,9 @@ pub enum Error {
         /// Why it failed.
         reason: String,
     },
-    /// A file monitor's name is already used by a monitor created in the UI.
+    /// Another monitor already has this name, which monitors cannot share:
+    /// a UI monitor, for a file monitor being upserted, or any other monitor,
+    /// for a monitor being inserted or renamed.
     NameTaken(String),
     /// A monitor passed as file-sourced is not.
     NotFromFile(MonitorId),
@@ -60,7 +62,7 @@ impl fmt::Display for Error {
             Self::Corrupt { column, reason } => write!(f, "corrupt value in `{column}`: {reason}"),
             Self::Encode { what, reason } => write!(f, "cannot encode {what}: {reason}"),
             Self::NameTaken(name) => {
-                write!(f, "monitor name `{name}` is already used by a monitor created in the UI")
+                write!(f, "monitor name `{name}` is already used by another monitor")
             }
             Self::NotFromFile(id) => write!(f, "monitor `{id}` is not declared in the config file"),
             Self::Backup { path, source } => {

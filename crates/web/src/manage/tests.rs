@@ -565,22 +565,18 @@ async fn a_name_the_store_refuses_is_a_form_error() {
     // stored, as when two creates race.
     let second = expected_http(MonitorId::new("ui-2"), "api");
     let cause = state.store.insert_monitor(&second).await.unwrap_err();
-    let error = super::store_failed(&state, &second, cause).await.unwrap();
+    let error = super::store_failed(cause).unwrap();
     assert_eq!(error.0, "Name: another monitor is called `api`.");
 
-    let mut renamed = expected_http(MonitorId::new("ui-1"), "web");
+    let renamed = expected_http(MonitorId::new("ui-1"), "web");
     state.store.insert_monitor(&expected_http(MonitorId::new("ui-3"), "web")).await.unwrap();
     let cause = state.store.update_monitor(&renamed).await.unwrap_err();
-    let error = super::store_failed(&state, &renamed, cause).await.unwrap();
+    let error = super::store_failed(cause).unwrap();
     assert_eq!(error.0, "Name: another monitor is called `web`.");
 
     // Any other failure is a logged 500.
-    renamed.name = "free".to_owned();
     let (_guard, logs) = capture_logs();
     let cause = valycheck_store::Error::Unsupported("the test failure");
-    assert_eq!(
-        super::store_failed(&state, &renamed, cause).await.unwrap_err(),
-        super::Failure::Internal
-    );
+    assert_eq!(super::store_failed(cause).unwrap_err(), super::Failure::Internal);
     assert!(logs.text().contains("the test failure"), "{}", logs.text());
 }

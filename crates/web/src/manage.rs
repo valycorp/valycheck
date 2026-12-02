@@ -138,18 +138,22 @@ async fn check_name_free(
 ) -> Result<Option<FormError>, Failure> {
     let monitors = state.store.monitors().await.map_err(internal)?;
     let taken = monitors.iter().any(|m| m.name == monitor.name && m.id != monitor.id);
-    Ok(taken.then(|| FormError(format!("Name: another monitor is called `{}`.", monitor.name))))
+    Ok(taken.then(|| name_taken(&monitor.name)))
 }
 
-/// What to answer when storing `monitor` failed with `cause`: the name
+/// The form error for a name another monitor has.
+fn name_taken(name: &str) -> FormError {
+    FormError(format!("Name: another monitor is called `{name}`."))
+}
+
+/// What to answer when storing a monitor failed with `cause`: the name
 /// error [`check_name_free`] gives when another monitor took the name since
 /// it was checked (two changes raced), or [`Failure::Internal`].
-async fn store_failed(
-    state: &AppState,
-    monitor: &Monitor,
-    cause: valycheck_store::Error,
-) -> Result<FormError, Failure> {
-    check_name_free(state, monitor).await?.ok_or_else(|| internal(cause))
+fn store_failed(cause: valycheck_store::Error) -> Result<FormError, Failure> {
+    match cause {
+        valycheck_store::Error::NameTaken(name) => Ok(name_taken(&name)),
+        cause => Err(internal(cause)),
+    }
 }
 
 fn control(state: &AppState) -> Option<&dyn MonitorControl> {
@@ -208,7 +212,7 @@ async fn create(
         Err(e) => return Ok(invalid(monitor_form::new_page(&form, Some(&error_flash(&e))))),
     };
     if let Err(cause) = state.store.insert_monitor(&monitor).await {
-        let error = store_failed(&state, &monitor, cause).await?;
+        let error = store_failed(cause)?;
         return Ok(invalid(monitor_form::new_page(&form, Some(&error_flash(&error)))));
     }
     let path = format!("{}/edit", monitor_path(&monitor.id));
@@ -277,7 +281,7 @@ async fn update(
     match state.store.update_monitor(&monitor).await {
         Ok(true) => {}
         Ok(false) => return Err(Failure::NotFound),
-        Err(cause) => return Ok(show_again(&form, &store_failed(&state, &monitor, cause).await?)),
+        Err(cause) => return Ok(show_again(&form, &store_failed(cause)?)),
     }
     if let Some(control) = control(&state) {
         control.restart(id.clone()).await?;
