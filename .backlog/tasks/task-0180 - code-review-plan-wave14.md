@@ -1,10 +1,10 @@
 ---
 id: TASK-0180
 title: 'code-review-plan-wave14'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 20:20'
-updated_date: '2026-12-02 20:20'
+updated_date: '2026-12-02 20:24'
 labels:
   - code-review-wave
 dependencies:
@@ -42,4 +42,8 @@ Follow-ups from the 2026-12-02 run: record the user's keep-unframeable decision 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0180
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0180
+
 <!-- SECTION:NOTES:END -->

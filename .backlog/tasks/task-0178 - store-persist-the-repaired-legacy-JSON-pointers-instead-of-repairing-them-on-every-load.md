@@ -1,10 +1,10 @@
 ---
 id: TASK-0178
 title: 'store: persist the repaired legacy JSON pointers instead of repairing them on every load'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 20:07'
-updated_date: '2026-12-02 20:20'
+updated_date: '2026-12-02 20:24'
 labels:
   - code-review-rust
   - api-design
@@ -30,6 +30,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Stored check_json rows with legacy JSON pointers are rewritten once (migration or startup write-back), with the count of repaired monitors reported
-- [ ] #2 After the rewrite, loading such a row no longer goes through the repair path
+- [x] #1 Stored check_json rows with legacy JSON pointers are rewritten once (migration or startup write-back), with the count of repaired monitors reported
+- [x] #2 After the rewrite, loading such a row no longer goes through the repair path
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Store::connect/open now run Store::rewrite_legacy_pointers after migrations: each check_json that fails strict parsing only because of a legacy pointer is repaired with JsonPointer::from_legacy and written back (guarded by the old text), and the count is logged at info. decode is strict again (decode_check removed); a legacy row reports Corrupt until rewritten. Tests: legacy_json_pointers_are_rewritten_once (load is Corrupt, rewrite returns 1 then 0, stored text canonical) and opening_the_store_rewrites_legacy_json_pointers (reopen repairs).
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0164
 title: 'Decide whether public status pages may be framed under the new frame-ancestors policy'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:22'
-updated_date: '2026-12-02 20:20'
+updated_date: '2026-12-02 20:24'
 labels:
   - code-review-rust
   - security
@@ -31,11 +31,15 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Status pages either stay unframeable with that recorded in plans/PLAN.md, or get a documented frame-ancestors setting that leaves the admin pages at none
+- [x] #1 Status pages either stay unframeable with that recorded in plans/PLAN.md, or get a documented frame-ancestors setting that leaves the admin pages at none
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Decision (user, 2026-12-02): status pages stay unframeable. Keep frame-ancestors 'none' on every page, /status/* included, and record the decision and its reason in plans/PLAN.md (the AC's first option).
+
+Kept frame-ancestors none on every page, /status/* included; recorded in plans/PLAN.md (2026-12-02 decision) and noted at CONTENT_SECURITY_POLICY in crates/web/src/lib.rs. No setting added.
+
 <!-- SECTION:NOTES:END -->

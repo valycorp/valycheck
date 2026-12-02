@@ -1,10 +1,10 @@
 ---
 id: TASK-0177
 title: 'SEC-5: lettre Credentials keep the SMTP password unzeroized for the Mailer''s lifetime'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 20:02'
-updated_date: '2026-12-02 20:20'
+updated_date: '2026-12-02 20:24'
 labels:
   - code-review-rust
   - sec
@@ -30,5 +30,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The SMTP password is not kept in an unzeroized buffer beyond what a send needs, or the decision to accept lettre's copy is recorded with its reason
+- [x] #1 The SMTP password is not kept in an unzeroized buffer beyond what a send needs, or the decision to accept lettre's copy is recorded with its reason
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Took the AC's second option: recorded the decision to accept lettre's unzeroized Credentials copy in plans/PLAN.md (2026-12-02), with a comment at the credentials call in crates/notify/src/email.rs. Building the transport per send would not help: lettre's Mechanism::response formats the password into new unzeroized Strings (then base64) on every AUTH exchange, so per-send building leaves more copies, not fewer.
+<!-- SECTION:NOTES:END -->
