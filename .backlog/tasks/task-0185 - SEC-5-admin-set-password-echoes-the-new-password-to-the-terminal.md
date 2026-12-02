@@ -1,10 +1,10 @@
 ---
 id: TASK-0185
 title: 'SEC-5: admin set-password echoes the new password to the terminal'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:31'
 labels:
   - code-review-rust
   - security
@@ -29,7 +29,8 @@ dedup_key: 'SEC-5:src/admin.rs:read_password'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 On a TTY the password is read with echo disabled; piped stdin keeps working unchanged
-- [ ] #2 The prompt no longer says the input is shown
-- [ ] #3 Optionally, the password buffer is wrapped in a zeroizing type (secrecy/zeroize) until hashed
+- [x] #1 On a TTY the password is read with echo disabled; piped stdin keeps working unchanged
+- [x] #2 The prompt no longer says the input is shown
+- [x] #3 Optionally, the password buffer is wrapped in a zeroizing type (secrecy/zeroize) until hashed
+
 <!-- AC:END -->

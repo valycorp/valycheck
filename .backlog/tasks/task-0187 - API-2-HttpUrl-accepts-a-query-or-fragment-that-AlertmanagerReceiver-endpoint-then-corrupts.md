@@ -1,10 +1,10 @@
 ---
 id: TASK-0187
 title: 'API-2: HttpUrl accepts a query or fragment that AlertmanagerReceiver::endpoint then corrupts'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:31'
 labels:
   - code-review-rust
   - api-design
@@ -30,6 +30,7 @@ dedup_key: 'API-2:crates/notify/src/receiver.rs:HttpUrl'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An Alertmanager `url` with a query or fragment is rejected at config load with a pointed error, or `endpoint()` joins the path with a real URL parser
-- [ ] #2 A test covers a base URL with a trailing path, a query and a fragment
+- [x] #1 An Alertmanager `url` with a query or fragment is rejected at config load with a pointed error, or `endpoint()` joins the path with a real URL parser
+- [x] #2 A test covers a base URL with a trailing path, a query and a fragment
+
 <!-- AC:END -->
