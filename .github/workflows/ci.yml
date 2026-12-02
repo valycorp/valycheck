@@ -4,11 +4,16 @@ name: CI
 # forge's rust-ci: the two gates a developer runs before pushing, as
 # .ops.toml defines them, with the tools mise.toml pins. A check is added
 # there, never here. The `deb` job below is what neither gate covers.
+# A change that touches only the backlog builds and ships nothing, so it
+# runs no job. A push or pull request that also changes anything else runs
+# in full.
 on:
   push:
     branches: [main]
+    paths-ignore: [".backlog/**"]
   pull_request:
     branches: [main]
+    paths-ignore: [".backlog/**"]
 
 permissions:
   contents: read
