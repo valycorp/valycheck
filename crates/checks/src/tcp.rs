@@ -56,6 +56,10 @@ mod tests {
 
     /// A listener whose accept queue is full drops further SYNs, so a new
     /// connection neither completes nor is refused: it times out.
+    ///
+    /// Some kernels (macOS under load) refuse or reset a connect to a full
+    /// queue instead of dropping it. There is then no unanswered connect to
+    /// time out, and the test is skipped at run time, saying so.
     #[tokio::test]
     async fn unanswered_connect_times_out() {
         let socket = TcpSocket::new_v4().unwrap();
@@ -64,11 +68,25 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         // Connect until one attempt hangs; holding the streams keeps the queue full.
         let mut held = Vec::new();
-        while let Ok(stream) = time::timeout(SHORT, TcpStream::connect(addr)).await {
-            held.push(stream.unwrap());
+        loop {
+            match time::timeout(SHORT, TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => held.push(stream),
+                Ok(Err(err)) => return skip(&err.to_string()),
+                Err(_elapsed) => break,
+            }
             assert!(held.len() < 64, "the accept queue never filled");
         }
         let outcome = run(&check(addr), SHORT).await;
-        assert!(reason(&outcome).contains("timed out"), "{outcome:?}");
+        let reason = reason(&outcome);
+        if reason.contains("timed out") {
+            return;
+        }
+        // The probe above hung, but this connect was answered with a refusal.
+        assert!(reason.starts_with(&format!("connecting to {addr} failed")), "{outcome:?}");
+        skip(reason);
+    }
+
+    fn skip(refusal: &str) {
+        eprintln!("skipped: this kernel refuses connects to a full accept queue: {refusal}");
     }
 }
