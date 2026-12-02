@@ -103,7 +103,6 @@ commands = ["doc-ids"]
 "deny.toml:advisories.yanked" = "tightened to deny: a yanked release was withdrawn by its author, usually for a soundness or security reason"
 "deny.toml:bans.wildcards" = "tightened to deny so a `*` requirement cannot let `cargo update` jump major versions"
 ".github/workflows/publish-deb.yml" = "valycheck ships a service .deb (systemd unit, /etc/valycheck, the valycheck user) that forge's publish-deb-dist cannot build yet, which ships the binary alone; only forge's apt-pool-push is shared"
-"cog.toml:from_latest_tag" = "not set yet: cog.toml changes ride the forge bump-workflow adoption, which adds it"
 "mise.toml:tools.rust.components" = "adds llvm-tools: without it rust-objcopy aborts stripping debug info, and mise's pin overrides rust-toolchain.toml's components"
 
 # forge's reusable workflows and actions are version-pinned (`@v1`), not
