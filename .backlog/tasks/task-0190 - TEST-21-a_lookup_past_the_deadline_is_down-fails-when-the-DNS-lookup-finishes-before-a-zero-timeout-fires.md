@@ -1,10 +1,10 @@
 ---
 id: TASK-0190
 title: 'TEST-21: a_lookup_past_the_deadline_is_down fails when the DNS lookup finishes before a zero timeout fires'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 22:00'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:27'
 labels:
   - code-review-rust
   - test
@@ -34,7 +34,14 @@ It passes locally and passed on main's CI an hour earlier.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The deadline test no longer races a real DNS lookup: e.g. the lookup is injected behind a seam the test replaces with a future that never completes, or the test uses a paused clock with a lookup that cannot finish first
-- [ ] #2 The test still asserts the exact `timed out after` reason and `latency == None`
-- [ ] #3 The test passes repeatedly under `cargo test` (e.g. 200 iterations) with no network dependency
+- [x] #1 The deadline test no longer races a real DNS lookup: e.g. the lookup is injected behind a seam the test replaces with a future that never completes, or the test uses a paused clock with a lookup that cannot finish first
+- [x] #2 The test still asserts the exact `timed out after` reason and `latency == None`
+- [x] #3 The test passes repeatedly under `cargo test` (e.g. 200 iterations) with no network dependency
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Injected the lookup behind resolve_with(host, timeout, lookup); the deadline test passes std::future::pending(), so only the zero timeout can end it. Verified: ops verify and ops test clean in the wave worktree; the test passed 200/200 runs of cargo test -p valycheck-checks --lib.
+<!-- SECTION:NOTES:END -->

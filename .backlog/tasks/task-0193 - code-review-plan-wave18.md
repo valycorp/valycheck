@@ -1,10 +1,10 @@
 ---
 id: TASK-0193
 title: 'code-review-plan-wave18'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 22:24'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:27'
 labels:
   - code-review-wave
 dependencies:
@@ -36,4 +36,8 @@ Flaky test: make the ping DNS deadline test deterministic.
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0193
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0193
+
 <!-- SECTION:NOTES:END -->
