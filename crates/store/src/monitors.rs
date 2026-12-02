@@ -73,7 +73,9 @@ fn decode_check(json: &str) -> Result<Check> {
         return Err(Error::corrupt("check_json", strict));
     }
     let check = serde_json::from_value(value).map_err(|_| Error::corrupt("check_json", &strict))?;
-    tracing::warn!(error = %strict, "repaired a stored JSON pointer assertion that no longer parses");
+    // Every load repairs it again until the monitor is saved, and the
+    // dashboard loads every monitor per request, so not a warning.
+    tracing::debug!(error = %strict, "repaired a stored JSON pointer assertion that no longer parses");
     Ok(check)
 }
 
