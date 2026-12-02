@@ -1,10 +1,10 @@
 ---
 id: TASK-0188
 title: 'CONC-2: Store::prune holds the database write lock across an unbounded delete'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:30'
 labels:
   - code-review-rust
   - concurrency
@@ -31,7 +31,14 @@ dedup_key: 'CONC-2:crates/store/src/rollup.rs:prune'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 prune deletes in bounded batches, each in its own short transaction, so no single transaction's row count grows with the backlog
-- [ ] #2 PruneReport still reports the totals and the existing rollup/prune tests pass
-- [ ] #3 A test prunes a backlog larger than one batch and checks that every eligible row is gone
+- [x] #1 prune deletes in bounded batches, each in its own short transaction, so no single transaction's row count grows with the backlog
+- [x] #2 PruneReport still reports the totals and the existing rollup/prune tests pass
+- [x] #3 A test prunes a backlog larger than one batch and checks that every eligible row is gone
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+prune now reads its cutoffs once, then deletes each table in batches of PRUNE_BATCH (10,000) rows, one BEGIN IMMEDIATE / advisory-lock transaction per batch, summing PruneReport across batches. New test a_backlog_larger_than_a_batch_is_pruned_whole (batch 100, both backends). ops verify, ops test, ops qa (incl. Postgres) pass.
+<!-- SECTION:NOTES:END -->

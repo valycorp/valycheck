@@ -1,10 +1,10 @@
 ---
 id: TASK-0191
 title: 'code-review-plan-wave16'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 22:24'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:30'
 labels:
   - code-review-wave
 dependencies:
@@ -38,4 +38,8 @@ Store query hygiene: bound prune deletes so the SQLite write lock is held briefl
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0191
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0191
+
 <!-- SECTION:NOTES:END -->

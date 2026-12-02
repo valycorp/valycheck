@@ -1,10 +1,10 @@
 ---
 id: TASK-0189
 title: 'ASYNC-4: latest_alerts issues one sequential query per fingerprint'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 22:24'
+updated_date: '2026-12-02 22:30'
 labels:
   - code-review-rust
   - async
@@ -29,6 +29,13 @@ dedup_key: 'ASYNC-4:crates/store/src/alerts.rs:Store::latest_alerts'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 latest_alerts fetches all requested fingerprints in a bounded number of queries (one, or one per fixed-size chunk), independent of the slice length
-- [ ] #2 The result order still matches the input order and fingerprints with no episode are still omitted; the existing alert tests pass on both backends
+- [x] #1 latest_alerts fetches all requested fingerprints in a bounded number of queries (one, or one per fixed-size chunk), independent of the slice length
+- [x] #2 The result order still matches the input order and fingerprints with no episode are still omitted; the existing alert tests pass on both backends
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+latest_alerts now runs one QueryBuilder query per chunk of 500 fingerprints ((fingerprint, started_at) IN (SELECT fingerprint, max(started_at) ... GROUP BY fingerprint)), then reorders to the input order. New test latest_alerts_follow_the_order_given. ops verify, ops test, ops qa (incl. Postgres) pass.
+<!-- SECTION:NOTES:END -->
