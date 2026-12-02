@@ -155,7 +155,7 @@ impl fmt::Display for PostgresUrl {
 mod tests {
     use super::*;
 
-    use std::error::Error as _;
+    use std::{assert_matches, error::Error as _};
 
     #[test]
     fn only_postgres_urls_parse() {
@@ -165,11 +165,11 @@ mod tests {
         }
         for bad in ["mysql://u:p@db/x", "sqlite://data/valycheck.db", "db:5432", ""] {
             let err = bad.parse::<PostgresUrl>().unwrap_err();
-            assert!(matches!(err, PostgresUrlError::Scheme), "{bad}: {err:?}");
+            assert_matches!(err, PostgresUrlError::Scheme, "{bad}");
             assert!(err.to_string().contains("postgres://"), "{bad}: {err}");
         }
         let err = "postgres://u:s3cret@db:notaport/x".parse::<PostgresUrl>().unwrap_err();
-        assert!(matches!(err, PostgresUrlError::Invalid(_)), "{err:?}");
+        assert_matches!(err, PostgresUrlError::Invalid(_));
         let cause = err.source().expect("sqlx's reason is the source").to_string();
         let shown = format!("{err}: {cause} {err:?}");
         assert!(shown.starts_with("invalid Postgres URL: ") && !cause.is_empty(), "{shown}");
@@ -184,18 +184,15 @@ mod tests {
 
     #[test]
     fn a_remote_server_is_verified_unless_the_url_says_otherwise() {
-        assert!(matches!(
-            ssl_mode("postgres://u:p@db.example:5432/v", false),
-            PgSslMode::VerifyFull
-        ));
-        assert!(matches!(
+        assert_matches!(ssl_mode("postgres://u:p@db.example:5432/v", false), PgSslMode::VerifyFull);
+        assert_matches!(
             ssl_mode("postgres://u:p@10.0.0.5/v?ssl-mode=require", false),
             PgSslMode::Require
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             ssl_mode("postgres://u:p@db.example/v?sslmode=disable", false),
             PgSslMode::Disable
-        ));
+        );
         // `PGSSLMODE` names the mode for the whole process.
         assert!(!matches!(ssl_mode("postgres://u:p@db.example/v", true), PgSslMode::VerifyFull));
     }
