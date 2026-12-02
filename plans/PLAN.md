@@ -568,6 +568,21 @@ own random token.
   clear or keep), at most two argon2 jobs run at once process-wide, and every response carries a
   `default-src 'self'; frame-ancestors 'none'` policy, `nosniff` and `Referrer-Policy: same-origin` (a handler's own
   policy, the badge's, wins). The request trace span records the matched route, never the raw path.
+- 2026-12-02: public status pages stay unframeable (TASK-0164). Every response, `/status/<slug>` included, keeps
+  `frame-ancestors 'none'`; there is no exception for `/status/*`, per page, or by setting. A site that wants to
+  show a status page links to it, or shows the monitor's SVG badge as an image. One policy for every page leaves no
+  per-route exception to keep correct beside the admin pages, which must never be framed, and embedding status pages
+  was never a stated need.
+- 2026-12-02: lettre's copy of the SMTP password is accepted (TASK-0177). `Secret` zeroizes on drop, but `Mailer`
+  hands lettre a plain `String` in `Credentials`, which the transport keeps for the Mailer's life and frees unwiped.
+  Building the transport per send would not help: lettre formats the password into new, unzeroized strings for every
+  AUTH exchange (`Mechanism::response`, then base64), so each send would leave copies behind, and more of them.
+  Wiping them needs lettre to zeroize `Credentials` and its AUTH buffers upstream; until then the copy stays.
+- 2026-12-02: JSON pointer assertions stored before pointers were validated (`status`, `/a~b`) are rewritten in
+  the database when the store opens (TASK-0178): `Store::connect` and `Store::open` repair each such `check_json`
+  with `JsonPointer::from_legacy`, write it back, and log at info how many monitors they rewrote. Loading a monitor
+  is strict again: a `check_json` that does not parse is `Corrupt`, and so is a legacy row the repair cannot fix,
+  which is left as it is.
 
 ## Handoff: next session
 

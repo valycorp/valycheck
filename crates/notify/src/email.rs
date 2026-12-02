@@ -227,6 +227,9 @@ impl Mailer {
                     env(name).ok_or_else(|| MailerError::PasswordEnvUnset(name.clone()))?
                 }
             };
+            // lettre keeps this copy, and makes more per AUTH exchange,
+            // without zeroizing them: accepted until lettre wipes its
+            // credentials (plans/PLAN.md, 2026-12-02).
             transport = transport.credentials(Credentials::new(auth.username.clone(), password));
         }
         Ok(Self {

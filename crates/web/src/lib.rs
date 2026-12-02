@@ -234,7 +234,8 @@ impl AppState {
 
 /// The `Content-Security-Policy` of every response that sets none itself.
 /// Pages load scripts, styles and images from valycheck only, connect only
-/// back to it (the live views' event streams) and are never framed.
+/// back to it (the live views' event streams) and are never framed: the
+/// public status pages included, by decision (plans/PLAN.md, 2026-12-02).
 const CONTENT_SECURITY_POLICY: &str =
     "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
