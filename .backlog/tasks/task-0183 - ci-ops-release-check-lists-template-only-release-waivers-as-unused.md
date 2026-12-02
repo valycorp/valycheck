@@ -1,10 +1,10 @@
 ---
 id: TASK-0183
 title: 'ci: ops release-check lists template-only release waivers as unused'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-02 20:23'
-updated_date: '2026-12-02 20:35'
+updated_date: '2026-12-02 21:33'
 labels:
   - ci
 dependencies: []
@@ -28,11 +28,17 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 qa output no longer suggests removing waivers that ops init --rust --release --check needs (fixed upstream in ops, or the waivers restructured)
+- [x] #1 qa output no longer suggests removing waivers that ops init --rust --release --check needs (fixed upstream in ops, or the waivers restructured)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-02: TASK-0182 removed the from_latest_tag waiver, so release-check now flags only the publish-deb.yml waiver as unused. Still upstream ops behaviour.
+
+2026-12-02: reported upstream as rsvalerio/ops TASK-2915. Root cause: check_release (extensions-rust/foundation/src/lib.rs:438) collects drift without the template comparisons but reports every unused waiver on a release path, so waivers that only ops init --rust --release --check uses look unused. Adopt the ops release that fixes TASK-2915, then close this task.
+
+2026-12-02: fixed upstream in ops v0.98.1 (rsvalerio/ops TASK-2915, PR #188). With mise.toml pinned to 0.98.1, ops release-check passes with no unused-waiver hint, ops init --rust --release --check still uses the publish-deb.yml waiver, and ops verify passes.
+
 <!-- SECTION:NOTES:END -->

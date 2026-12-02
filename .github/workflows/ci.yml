@@ -50,11 +50,19 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.11.10
-          # mise.toml's [env] makes sccache the rustc wrapper, and mise-action
-          # would export it to every later step (outranking a job-level
-          # RUSTC_WRAPPER). This job caches target/ with rust-cache instead,
-          # as a fresh runner's sccache holds nothing; tools stay on PATH.
+          # mise.toml's [env] makes sccache the rustc wrapper. This job caches
+          # target/ with rust-cache instead, as a fresh runner's sccache holds
+          # nothing, so keep [env] out of it twice over: env: false stops the
+          # export to later steps, and without the shims on PATH cargo is the
+          # toolchain's own binary (export_path), not a mise shim, which
+          # would apply [env] on every call.
           env: false
+          add_shims_to_path: false
+          # The job only builds with cargo, so it installs only the toolchain:
+          # resolving the other pins (ops, trivy, cargo-edit) costs minutes and
+          # fails whenever a freshly published pin has not reached mise's
+          # version index yet.
+          install_args: rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: deb
