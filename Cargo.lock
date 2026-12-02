@@ -3430,6 +3430,7 @@ dependencies = [
  "tracing",
  "valycheck-core",
  "valycheck-store",
+ "zeroize",
 ]
 
 [[package]]
