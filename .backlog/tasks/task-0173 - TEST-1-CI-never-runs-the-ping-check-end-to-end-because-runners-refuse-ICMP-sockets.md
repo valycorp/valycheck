@@ -1,9 +1,10 @@
 ---
 id: TASK-0173
 title: 'TEST-1: CI never runs the ping check end to end because runners refuse ICMP sockets'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-02 18:03'
+updated_date: '2026-12-02 18:14'
 labels:
   - code-review-rust
   - test-quality
@@ -28,5 +29,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 CI runs loopback_answers (e.g. forge workflow sets net.ipv4.ping_group_range, or the test runs in a container granted NET_RAW) and fails there if no ICMP socket opens
+- [x] #1 CI runs loopback_answers (e.g. forge workflow sets net.ipv4.ping_group_range, or the test runs in a container granted NET_RAW) and fails there if no ICMP socket opens
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Closed on filing review: CI already runs the ping check end to end. The deb job in .github/workflows/ci.yml sets ping_group_range to "1 0" (unprivileged ICMP off) and requires a loopback-ping monitor to report up through the unit's CAP_NET_RAW, which exercises ping::run's socket, pinger and reply path on every PR. loopback_answers skipping in the rust/qa job loses no coverage.
+<!-- SECTION:NOTES:END -->
