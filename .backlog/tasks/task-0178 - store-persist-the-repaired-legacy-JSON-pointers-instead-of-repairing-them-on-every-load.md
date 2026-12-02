@@ -1,13 +1,15 @@
 ---
 id: TASK-0178
 title: 'store: persist the repaired legacy JSON pointers instead of repairing them on every load'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 20:07'
+updated_date: '2026-12-02 20:20'
 labels:
   - code-review-rust
   - api-design
 dependencies: []
+parent_task_id: 'TASK-0180'
 modified_files:
   - crates/store/src/monitors.rs
 priority: low

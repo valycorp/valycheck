@@ -1,13 +1,15 @@
 ---
 id: TASK-0177
 title: 'SEC-5: lettre Credentials keep the SMTP password unzeroized for the Mailer''s lifetime'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 20:02'
+updated_date: '2026-12-02 20:20'
 labels:
   - code-review-rust
   - sec
 dependencies: []
+parent_task_id: 'TASK-0180'
 modified_files:
   - crates/notify/src/email.rs
 priority: low
