@@ -2,6 +2,34 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.1](https://github.com/valycorp/valycheck/compare/e417643c20610ff4a4bddff5afd8989ce86b2aeb..v0.2.1) - 2026-12-02
+#### Bug Fixes
+- (**admin**) read the new password with echo off and wipe it after use - ([fa7bd7c](https://github.com/valycorp/valycheck/commit/fa7bd7cfc82d92ad34dd0cc50bf691145ffb4146)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**core**) reject push tokens shorter than 16 characters - ([105326b](https://github.com/valycorp/valycheck/commit/105326b6db986b8ed06300fdbd989c3cfa3d2caf)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) reject an Alertmanager url with a query or fragment - ([d6f046a](https://github.com/valycorp/valycheck/commit/d6f046ab86a94e9b1d41e43d25d7b3f4e615c019)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) prune in bounded batches so the write lock is held briefly - ([667fba8](https://github.com/valycorp/valycheck/commit/667fba871ceebb96a1cca4522d154be6cc12ded9)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Performance Improvements
+- (**store**) fetch latest alerts in one query per chunk - ([c1ab6ab](https://github.com/valycorp/valycheck/commit/c1ab6abf994858cda2df833ac469af456794b5f1)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Tests
+- (**checks**) make the ping DNS deadline test deterministic - ([578c1d1](https://github.com/valycorp/valycheck/commit/578c1d1094748a7cb92deb8d64103cb0e20bcb07)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Continuous Integration
+- keep mise's shims off PATH in the deb job - ([a337f1a](https://github.com/valycorp/valycheck/commit/a337f1ae5d17e530137ad4bc71456410f54cd8a7)) - [@rsvalerio](https://github.com/rsvalerio)
+- install only the rust toolchain in the deb job - ([7556ffa](https://github.com/valycorp/valycheck/commit/7556ffa6a1f0875b3f0d750177f10e3cbab5c3b4)) - [@rsvalerio](https://github.com/rsvalerio)
+- skip CI and Docker for changes that touch only the backlog - ([985c729](https://github.com/valycorp/valycheck/commit/985c729ee0c7733a518d8469438070aba175f7de)) - [@rsvalerio](https://github.com/rsvalerio)
+- resolve the deb job's tools from GitHub, not mise-versions - ([3644023](https://github.com/valycorp/valycheck/commit/36440238dab3182e47178499fa389efdece29f13)) - [@rsvalerio](https://github.com/rsvalerio)
+- pin ops 0.98.1 - ([e417643](https://github.com/valycorp/valycheck/commit/e417643c20610ff4a4bddff5afd8989ce86b2aeb)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) close code-review wave 17 - ([1a91152](https://github.com/valycorp/valycheck/commit/1a9115272f45c2eb80f33be045d10d8c9ca5897b)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 16 - ([ee1e0fd](https://github.com/valycorp/valycheck/commit/ee1e0fd09631ee51abdb700a83d3e4d6e912ce45)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 18 - ([ab99fac](https://github.com/valycorp/valycheck/commit/ab99fac89c46f2dcfb6fbeb4ec51d45d5adc0ed9)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) triage review findings into waves 16-18 - ([c88ee26](https://github.com/valycorp/valycheck/commit/c88ee26c898686c07a50b1580c89a1bc0d9e8f13)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) correct TASK-0184's record of the deb job fix - ([8e46420](https://github.com/valycorp/valycheck/commit/8e464209ec893cf96703abad5353131474472267)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) file the flaky ping lookup-deadline test - ([481773e](https://github.com/valycorp/valycheck/commit/481773ebff32a41f5e02f9719118ba762d7229b3)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) end the refiled task files with a newline - ([68ce564](https://github.com/valycorp/valycheck/commit/68ce564da8f7cb4f66d3af8064a679ecd745641a)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) file five findings from a second run of TASK-0062's review - ([1cdc284](https://github.com/valycorp/valycheck/commit/1cdc28421a24081ac9b14bd50274f6d1487ff36e)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.2.0](https://github.com/valycorp/valycheck/compare/12a4419427c4b56286a2878ae5f05fcf0ef1f7cc..v0.2.0) - 2026-12-02
 #### Features
 - (**checks**) opt in to following cross-host HTTP redirects - ([3ffa2fd](https://github.com/valycorp/valycheck/commit/3ffa2fdd35fc4a8216e6f339a6b9ddc75c766c29)) - [@rsvalerio](https://github.com/rsvalerio)
