@@ -3,15 +3,20 @@
 //! The store keeps alerts as plain data: the alerting crate owns what an
 //! alert means (its labels, its fingerprint) and converts to and from these.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
+use sqlx::QueryBuilder;
 use valycheck_core::{Labels, MonitorId};
 
 use crate::{
     Error, Result, Store,
     codec::{Columns, time_from_db, time_to_db},
 };
+
+/// How many fingerprints one [`Store::latest_alerts`] query asks for, well
+/// under either backend's limit on bound parameters.
+const LATEST_CHUNK: usize = 500;
 
 /// One alert episode: a monitor down from `started_at` until `ended_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,22 +165,32 @@ impl Store {
     ///
     /// When a query fails or a stored alert no longer decodes.
     pub async fn latest_alerts(&self, fingerprints: &[u64]) -> Result<Vec<StoredAlert>> {
-        let sql =
-            select_alerts!("WHERE fingerprint = $1 ORDER BY started_at DESC, id DESC LIMIT 1");
-        let mut out = Vec::with_capacity(fingerprints.len());
-        for fp in fingerprints {
-            let alert = with_pool!(self, pool => {
-                sqlx::query(sql)
-                    .bind(fp.cast_signed())
-                    .fetch_optional(pool)
+        // An episode is unique by (fingerprint, started_at), so the latest
+        // start of each fingerprint names exactly one row.
+        let head = select_alerts!(
+            "WHERE (fingerprint, started_at) IN (SELECT fingerprint, max(started_at) \
+             FROM alerts WHERE fingerprint IN ("
+        );
+        let mut latest = HashMap::with_capacity(fingerprints.len());
+        for chunk in fingerprints.chunks(LATEST_CHUNK) {
+            let alerts = with_pool!(self, pool => {
+                let mut query = QueryBuilder::new(head);
+                let mut list = query.separated(", ");
+                for fp in chunk {
+                    list.push_bind(fp.cast_signed());
+                }
+                query.push(") GROUP BY fingerprint)");
+                query
+                    .build()
+                    .fetch_all(pool)
                     .await?
-                    .as_ref()
+                    .iter()
                     .map(decode_alert)
-                    .transpose()?
+                    .collect::<Result<Vec<_>>>()?
             });
-            out.extend(alert);
+            latest.extend(alerts.into_iter().map(|alert| (alert.fingerprint, alert)));
         }
-        Ok(out)
+        Ok(fingerprints.iter().filter_map(|fp| latest.get(fp).cloned()).collect())
     }
 
     /// Appends `send` to the notification log.
@@ -351,6 +366,19 @@ pub(crate) mod tests {
             store.save_alert(&second).await.unwrap();
             assert_eq!(store.open_alerts().await.unwrap(), std::slice::from_ref(&second));
             assert_eq!(store.latest_alerts(&[fp]).await.unwrap(), [second]);
+        }
+
+        async fn latest_alerts_follow_the_order_given(db) {
+            let store = with_monitor(db).await;
+            let (one, three) = (alert(1, 0), alert(3, 10));
+            let first_two = StoredAlert { ended_at: Some(at(30)), ..alert(2, 20) };
+            let two = alert(2, 40);
+            for saved in [&one, &three, &first_two, &two] {
+                store.save_alert(saved).await.unwrap();
+            }
+            let latest = store.latest_alerts(&[3, 9, 1, 2]).await.unwrap();
+            assert_eq!(latest, [three, one, two]);
+            assert_eq!(store.latest_alerts(&[]).await.unwrap(), []);
         }
 
         async fn two_open_episodes_of_one_fingerprint_are_refused(db) {
