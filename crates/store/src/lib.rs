@@ -132,7 +132,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the database cannot be opened or reached, or a migration fails.
+    /// When the database cannot be opened or reached, or a migration or the
+    /// rewrite of legacy JSON pointers fails.
     pub async fn connect(database: &Database) -> Result<Self> {
         match database {
             Database::Sqlite(path) => Self::open(path).await,
@@ -141,7 +142,7 @@ impl Store {
                 tracing::info!(database = %url, tls = ?options.get_ssl_mode(), "connecting to Postgres");
                 let pool = PgPoolOptions::new().connect_with(options).await?;
                 sqlx::migrate!("./migrations-postgres").run(&pool).await?;
-                Ok(Self { pool: Pool::Postgres(pool) })
+                Self::ready(Pool::Postgres(pool)).await
             }
         }
     }
@@ -151,7 +152,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the file cannot be opened or a migration fails.
+    /// When the file cannot be opened, or a migration or the rewrite of legacy
+    /// JSON pointers fails.
     pub async fn open(path: &Path) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -162,7 +164,22 @@ impl Store {
             .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new().connect_with(options).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool: Pool::Sqlite(pool) })
+        Self::ready(Pool::Sqlite(pool)).await
+    }
+
+    /// The store on `pool`, whose schema is up to date, once the data fixes
+    /// SQL migrations cannot express have run: the JSON pointers stored
+    /// before they were validated are rewritten.
+    async fn ready(pool: Pool) -> Result<Self> {
+        let store = Self { pool };
+        let rewritten = store.rewrite_legacy_pointers().await?;
+        if rewritten > 0 {
+            tracing::info!(
+                monitors = rewritten,
+                "rewrote stored JSON pointer assertions saved before pointers were validated"
+            );
+        }
+        Ok(store)
     }
 
     /// Closes every connection, checkpointing a SQLite WAL.
