@@ -8,7 +8,7 @@
 use std::{
     fmt, io,
     net::IpAddr,
-    num::NonZeroU8,
+    num::NonZero,
     sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
@@ -102,7 +102,7 @@ pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
 
 /// Sends up to `count` echo requests with `pinger`, one after the other,
 /// while `left` says time is left of the run.
-async fn echoes(pinger: &mut Pinger, count: NonZeroU8, left: impl Fn() -> Duration) -> Echoes {
+async fn echoes(pinger: &mut Pinger, count: NonZero<u8>, left: impl Fn() -> Duration) -> Echoes {
     let mut echoes = Echoes { rtts: Vec::new(), last_error: None, sent: 0 };
     for seq in 0..count.get() {
         let left = left();
@@ -131,7 +131,7 @@ fn echo_wait(left: Duration, pending: u8) -> Duration {
 
 /// The reason for a run in which no echo request to `ip` was answered,
 /// saying when the deadline cut it short.
-fn no_reply(ip: IpAddr, count: NonZeroU8, timeout: Duration, echoes: &Echoes) -> String {
+fn no_reply(ip: IpAddr, count: NonZero<u8>, timeout: Duration, echoes: &Echoes) -> String {
     let err = echoes.last_error.as_deref().unwrap_or("no error reported");
     if echoes.sent < count.get() {
         format!(
@@ -228,7 +228,7 @@ mod tests {
     /// no socket are covered by tests that always run.
     #[tokio::test]
     async fn loopback_answers() {
-        let check = PingCheck { host: "127.0.0.1".into(), count: NonZeroU8::new(2).unwrap() };
+        let check = PingCheck { host: "127.0.0.1".into(), count: NonZero::<u8>::new(2).unwrap() };
         let outcome = run(&check, Duration::from_secs(2)).await;
         if let Verdict::Down { reason } = &outcome.verdict
             && reason.starts_with("not permitted")
@@ -287,7 +287,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unresolvable_host_is_down() {
-        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZeroU8::MIN };
+        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZero::<u8>::MIN };
         let outcome = run(&check, Duration::from_secs(10)).await;
         let reason = reason(&outcome);
         assert!(
@@ -299,7 +299,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lookup_past_the_deadline_is_down() {
-        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZeroU8::MIN };
+        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZero::<u8>::MIN };
         let outcome = run(&check, Duration::ZERO).await;
         assert_eq!(reason(&outcome), format!("lookup of {UNRESOLVABLE} timed out after 0ns"));
         assert_eq!(outcome.latency, None);
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn a_run_cut_short_says_so() {
         let ip = IpAddr::from([192, 0, 2, 1]);
-        let count = NonZeroU8::new(5).unwrap();
+        let count = NonZero::<u8>::new(5).unwrap();
         let timeout = Duration::from_secs(10);
         let lost = |sent| Echoes { rtts: Vec::new(), last_error: Some("Timeout".into()), sent };
         assert_eq!(
