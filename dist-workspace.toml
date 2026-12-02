@@ -11,13 +11,15 @@ hosting = "github"
 unix-archive = ".tar.gz"
 install-updater = false
 # After the GitHub Release is created: the .debs into the rsvalerio/apt pool
-# and the image to ghcr.io (.github/workflows/publish-*.yml).
-publish-jobs = ["./publish-deb", "./publish-ghcr"]
+# and the image to ghcr.io: local wrappers (.github/workflows/publish-*.yml)
+# around forge's publish-deb-dist and publish-ghcr.
+publish-jobs = ["./publish-deb-dist", "./publish-ghcr"]
 # The Bump workflow dispatches the release with the tag it pushed: its commit
 # carries `[skip ci]`, which a tag push would inherit, so a tag-triggered
 # release would never run.
 dispatch-releases = true
-# release.yml is maintained by hand (pinned actions, explicit secrets); its
-# header says how to take a newer dist's changes. Without this, `dist plan`
-# fails the release because the file differs from what it would generate.
+# release.yml is a copy of forge's canonical template (dist's output plus
+# forge's marked edits; forge docs/consuming.md, "release.yml for cargo-dist").
+# Without this, `dist plan` fails the release because the file differs from
+# what it would generate.
 allow-dirty = ["ci"]
