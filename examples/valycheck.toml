@@ -11,6 +11,10 @@
 # running config stays.
 
 # An HTTPS page: up when every assertion holds. Without `assert`, any 2xx is up.
+# Redirects are followed (at most 10, never from https to http) only on the
+# URL's own host; a redirect to another host is not followed, so its 3xx is
+# what the assertions see. `follow_redirects = "any_host"` follows those too,
+# without the check's `headers`, which go only to the URL's host.
 # `badges = true` serves its SVG badges to anyone (off by default):
 # /badge/website/status.svg, /badge/website/uptime/30d.svg (24h, 7d, 30d, 1y)
 # and /badge/website/response.svg.

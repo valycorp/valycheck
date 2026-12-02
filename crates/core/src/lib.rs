@@ -23,10 +23,10 @@ mod step;
 pub use assert::{AssertionFailure, DownReason, HttpResponse, cert_expires_after, first_failure};
 pub use assertion::{Assertion, Cmp, JsonPointer, StatusRange};
 pub use check::{
-    Check, ContainerName, DatabaseCheck, DnsCheck, DockerCheck, DockerHost, HttpCheck, Method,
-    MqttCheck, MqttSubscription, Oid, PingCheck, PushCheck, RecordType, RedisCheck,
-    SECRET_QUERY_KEYS, SmtpCheck, SmtpSecurity, SmtpTls, SnmpCheck, SnmpExpect, TcpAddress,
-    TcpCheck, TlsPolicy, UnixSocket, WebSocketCheck, redact_url,
+    Check, ContainerName, DatabaseCheck, DnsCheck, DockerCheck, DockerHost, FollowRedirects,
+    HttpCheck, Method, MqttCheck, MqttSubscription, Oid, PingCheck, PushCheck, RecordType,
+    RedisCheck, SECRET_QUERY_KEYS, SmtpCheck, SmtpSecurity, SmtpTls, SnmpCheck, SnmpExpect,
+    TcpAddress, TcpCheck, TlsPolicy, UnixSocket, WebSocketCheck, redact_url,
 };
 pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};

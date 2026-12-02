@@ -27,6 +27,9 @@ pub struct HttpCheck {
     /// Whether to verify the server's certificate; verified when left out.
     #[serde(default)]
     pub tls: TlsPolicy,
+    /// Which redirects to follow; those on the URL's own host when left out.
+    #[serde(default)]
+    pub follow_redirects: FollowRedirects,
     /// The conditions the response must meet, all of them, written `assert`.
     #[serde(rename = "assert", default, skip_serializing_if = "Vec::is_empty")]
     pub assertions: Vec<Assertion>,
@@ -39,16 +42,32 @@ impl HttpCheck {
 
 impl fmt::Debug for HttpCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { url, method, headers, timeout, tls, assertions } = self;
+        let Self { url, method, headers, timeout, tls, follow_redirects, assertions } = self;
         f.debug_struct("HttpCheck")
             .field("url", &redact_url(url))
             .field("method", method)
             .field("headers", &header_names(headers))
             .field("timeout", timeout)
             .field("tls", tls)
+            .field("follow_redirects", follow_redirects)
             .field("assertions", assertions)
             .finish()
     }
+}
+
+/// Which redirects an HTTP check follows, at most 10 of them and never from
+/// `https` to `http`. A redirect it does not follow is the response the
+/// assertions judge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowRedirects {
+    /// Only redirects to the host the check's URL names, on any port: the
+    /// monitored server cannot steer the check, or its headers, elsewhere.
+    #[default]
+    SameHost,
+    /// Redirects to any host too. The check's own headers are sent only
+    /// while every hop stays on the URL's host.
+    AnyHost,
 }
 
 /// An HTTP request method, written in capitals (`"GET"`).
@@ -74,6 +93,7 @@ pub enum Method {
 
 #[cfg(test)]
 mod tests {
+    use super::FollowRedirects;
     use crate::check::{Check, parse_check};
 
     #[test]
@@ -86,6 +106,19 @@ mod tests {
         assert!(!shown.contains("s3cret") && !shown.contains(":pw@"), "{shown}");
         assert!(shown.contains(r#""Authorization": "***""#), "{shown}");
         assert!(shown.contains("https://u:***@h/health"), "{shown}");
+    }
+
+    #[test]
+    fn http_redirects_stay_on_the_host_unless_opted_out() {
+        let Check::Http(plain) = parse_check(r#"http = { url = "https://h/" }"#) else {
+            panic!("not http")
+        };
+        assert_eq!(plain.follow_redirects, FollowRedirects::SameHost);
+        let any = parse_check(r#"http = { url = "https://h/", follow_redirects = "any_host" }"#);
+        let Check::Http(any) = any else { panic!("not http") };
+        assert_eq!(any.follow_redirects, FollowRedirects::AnyHost);
+        let bad = r#"http = { url = "https://h/", follow_redirects = "anywhere" }"#;
+        assert!(toml::from_str::<Check>(bad).is_err());
     }
 
     #[test]

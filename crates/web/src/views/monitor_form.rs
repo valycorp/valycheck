@@ -7,7 +7,9 @@
 use std::fmt::Write as _;
 
 use maud::{Markup, html};
-use valycheck_core::{Cmp, Method, MonitorId, RecordType, SmtpTls, Source, TlsPolicy};
+use valycheck_core::{
+    Cmp, FollowRedirects, Method, MonitorId, RecordType, SmtpTls, Source, TlsPolicy,
+};
 
 use super::{Flash, page};
 use crate::manage::form::{ASSERTION_KINDS, AssertionRow, Kind, MonitorForm, variant_name};
@@ -396,6 +398,11 @@ fn http_fields(form: &MonitorForm) -> Markup {
         (name.clone(), name)
     });
     let tls = certificate_choices();
+    let redirects = [
+        (FollowRedirects::SameHost, "Only to the same host"),
+        (FollowRedirects::AnyHost, "To any host, without the headers"),
+    ]
+    .map(|(follow, label)| (variant_name(&follow), label.to_owned()));
     html! {
         label for="url" { "URL" }
         input #url type="url" name="url" value=(form.url) required;
@@ -403,6 +410,8 @@ fn http_fields(form: &MonitorForm) -> Markup {
         (textarea("Headers", "headers", &form.headers, "One Name: value per line."))
         (text("Timeout", "timeout", &form.timeout, None))
         (select("TLS", "tls", &form.tls, &tls))
+        (select("Redirects", "follow_redirects", &form.follow_redirects, &redirects))
+        p.hint { "At most 10, never from https to http. A redirect not followed is the response the assertions see. The headers above go only to the URL's host." }
         fieldset.assertions {
             legend { "Assertions" }
             p.hint { "All must hold. With none, the status must be 2xx. Clear a row's kind to remove it." }

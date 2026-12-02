@@ -199,7 +199,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{Assertion, Cmp, HttpCheck, Method, RecordType, StatusRange, TlsPolicy};
+    use crate::{
+        Assertion, Cmp, FollowRedirects, HttpCheck, Method, RecordType, StatusRange, TlsPolicy,
+    };
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -247,6 +249,7 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
                 headers: BTreeMap::new(),
                 timeout: "10s".parse().unwrap(),
                 tls: TlsPolicy::Verify,
+                follow_redirects: FollowRedirects::SameHost,
                 assertions: vec![
                     Assertion::Status("2xx".parse().unwrap()),
                     Assertion::BodyContains("ok".to_owned()),

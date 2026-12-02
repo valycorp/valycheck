@@ -205,7 +205,7 @@ impl Store {
 pub(crate) mod tests {
     use std::{assert_matches, collections::BTreeMap};
 
-    use valycheck_core::{Check, HttpCheck, Method, TcpCheck, TlsPolicy};
+    use valycheck_core::{Check, FollowRedirects, HttpCheck, Method, TcpCheck, TlsPolicy};
 
     use super::*;
 
@@ -238,6 +238,7 @@ pub(crate) mod tests {
                 headers: BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]),
                 timeout: "5s".parse().unwrap(),
                 tls: TlsPolicy::Insecure,
+                follow_redirects: FollowRedirects::AnyHost,
                 assertions: vec![],
             }),
         }

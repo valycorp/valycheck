@@ -22,7 +22,7 @@ mod websocket;
 
 pub use database::{DatabaseCheck, RedisCheck};
 pub use docker::{ContainerName, DockerCheck, DockerHost, TcpAddress, UnixSocket};
-pub use http::{HttpCheck, Method};
+pub use http::{FollowRedirects, HttpCheck, Method};
 pub use mqtt::{MqttCheck, MqttSubscription};
 pub use push::PushCheck;
 pub use redact::{SECRET_QUERY_KEYS, redact_url};

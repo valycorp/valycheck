@@ -1,9 +1,11 @@
 //! The HTTP check: one request whose response must meet every assertion.
 //!
-//! The client follows up to [`MAX_REDIRECTS`] redirects that stay on the
-//! check's host (see [`redirect_policy`]), keeps no idle connections (each run opens a fresh one, so the TLS handshake and its
-//! certificate are seen every time) and reads at most [`MAX_BODY`] bytes of
-//! the body. The check's timeout covers the whole exchange, body included.
+//! The check follows up to [`MAX_REDIRECTS`] redirects itself, by default
+//! only those that stay on the check's host (see [`next_hop`]). The client
+//! keeps no idle connections (each run opens a fresh one, so the TLS handshake
+//! and its certificate are seen every time) and reads at most [`MAX_BODY`]
+//! bytes of the body. The check's timeout covers the whole exchange, every
+//! redirect and the body included.
 
 use std::{
     collections::BTreeMap,
@@ -15,13 +17,14 @@ use std::{
 
 use jiff::Timestamp;
 use reqwest::{
-    Client, Response, Url,
-    header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue},
+    Client, Response, StatusCode, Url,
+    header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue, LOCATION},
     redirect,
     tls::TlsInfo,
 };
 use valycheck_core::{
-    Assertion, HttpCheck, HttpResponse, Method, Outcome, TlsPolicy, Verdict, first_failure,
+    Assertion, FollowRedirects, HttpCheck, HttpResponse, Method, Outcome, TlsPolicy, Verdict,
+    first_failure,
 };
 
 use crate::{down, not_after};
@@ -62,18 +65,6 @@ impl fmt::Display for HeaderError {
 
 impl std::error::Error for HeaderError {}
 
-/// A redirect chain longer than [`MAX_REDIRECTS`].
-#[derive(Debug)]
-struct TooManyRedirects;
-
-impl fmt::Display for TooManyRedirects {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "more than {MAX_REDIRECTS} redirects")
-    }
-}
-
-impl std::error::Error for TooManyRedirects {}
-
 /// Why the request got no response; its `Display` is the reason the check is
 /// down.
 #[derive(Debug)]
@@ -88,6 +79,10 @@ enum Error {
         method: reqwest::Method,
         source: reqwest::Error,
     },
+    /// The redirect chain was longer than [`MAX_REDIRECTS`].
+    TooManyRedirects {
+        method: reqwest::Method,
+    },
 }
 
 impl fmt::Display for Error {
@@ -99,6 +94,9 @@ impl fmt::Display for Error {
             }
             Self::Failed { method, source } => {
                 write!(f, "{method} request failed: {}", describe(source))
+            }
+            Self::TooManyRedirects { method } => {
+                write!(f, "{method} request failed: more than {MAX_REDIRECTS} redirects")
             }
         }
     }
@@ -133,38 +131,66 @@ fn client(tls: TlsPolicy) -> reqwest::Result<Client> {
     Client::builder()
         .tls_info(true)
         .tls_danger_accept_invalid_certs(tls == TlsPolicy::Insecure)
-        .redirect(redirect_policy())
+        // The check follows redirects itself, in `fetch`.
+        .redirect(redirect::Policy::none())
         .pool_max_idle_per_host(0)
         .build()
 }
 
-/// Which redirects the check follows: up to [`MAX_REDIRECTS`] of them, each
-/// to the host the check's URL names and never from `https` to `http`.
+/// Whether to follow a redirect to `to`, and with the check's own headers.
 ///
 /// The monitored server, not the admin, chooses where a redirect points. A
 /// hop to another host would let it steer the check, and the check's own
-/// headers (reqwest strips only the standard credential headers on such a
-/// hop), to any address the deployment can reach, such as a cloud metadata
-/// endpoint. Such a redirect is not followed: its 3xx response is what the
-/// assertions judge, so the check is down unless it asserts a 3xx status.
-/// To monitor the target, point the check at it.
-fn redirect_policy() -> redirect::Policy {
-    redirect::Policy::custom(|attempt| {
-        // The first URL is the check's own, not a redirect.
-        if attempt.previous().len() > MAX_REDIRECTS {
-            return attempt.error(TooManyRedirects);
-        }
-        match attempt.previous().first() {
-            Some(from) if stays_on_host(from, attempt.url()) => attempt.follow(),
-            _ => attempt.stop(),
-        }
-    })
+/// headers, to any address the deployment can reach, such as a cloud
+/// metadata endpoint. So by default ([`FollowRedirects::SameHost`]) only a
+/// redirect to the host of the check's URL (on any port) is followed; any
+/// other is not, and its 3xx response is what the assertions judge, so the
+/// check is down unless it asserts a 3xx status. With
+/// [`FollowRedirects::AnyHost`] the admin accepts that steering: a redirect
+/// elsewhere is followed too, but without the check's headers, which go only
+/// to the URL's host. Neither ever follows a redirect from `https` to `http`.
+fn next_hop(follow: FollowRedirects, check_url: &Url, from: &Url, to: &Url) -> Option<HopHeaders> {
+    if from.scheme() == "https" && to.scheme() != "https" {
+        return None;
+    }
+    match (to.host() == check_url.host(), follow) {
+        (true, _) => Some(HopHeaders::Kept),
+        (false, FollowRedirects::AnyHost) => Some(HopHeaders::Dropped),
+        (false, FollowRedirects::SameHost) => None,
+    }
 }
 
-/// Whether a redirect from `from` to `to` keeps to `from`'s host (on any
-/// port) without leaving `https`.
-fn stays_on_host(from: &Url, to: &Url) -> bool {
-    from.host() == to.host() && (from.scheme() != "https" || to.scheme() == "https")
+/// Whether a request carries the check's own headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HopHeaders {
+    Kept,
+    Dropped,
+}
+
+/// Where `response` redirects to, resolved against its URL; `None` for a
+/// response that is not a redirect or has no usable `Location`.
+fn redirect_target(response: &Response) -> Option<Url> {
+    let status = response.status();
+    if !matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    ) {
+        return None;
+    }
+    let location = response.headers().get(LOCATION)?.to_str().ok()?;
+    response.url().join(location).ok()
+}
+
+/// The method of the request that follows a `status` redirect of a
+/// `method` request: a 301, 302 or 303 turns anything but `HEAD` into
+/// `GET`, as browsers and reqwest do; a 307 or 308 keeps it.
+fn redirected_method(status: StatusCode, method: &reqwest::Method) -> reqwest::Method {
+    let keeps = matches!(status, StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT);
+    if keeps || method == reqwest::Method::HEAD { method.clone() } else { reqwest::Method::GET }
 }
 
 /// The outcome of `response`: up when it meets every assertion (a 2xx status
@@ -190,12 +216,9 @@ async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, Error
             Error::Failed { method, source: err.without_url() }
         }
     };
-    let request = client
-        .request(method.clone(), &check.url)
-        .headers(header_map(&check.headers).map_err(Error::Header)?)
-        .timeout(timeout);
     let start = Instant::now();
-    let mut response = request.send().await.map_err(failed)?;
+    let left = || timeout.saturating_sub(start.elapsed());
+    let mut response = follow(client, check, &method, left, failed).await?;
     let status = response.status().as_u16();
     let cert_expires_at = response
         .extensions()
@@ -204,6 +227,45 @@ async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, Error
         .and_then(not_after);
     let body = read_capped(&mut response).await.map_err(failed)?;
     Ok(HttpResponse { status, body, elapsed: start.elapsed(), cert_expires_at })
+}
+
+/// Sends the check's `method` request with its headers and follows the
+/// redirects [`next_hop`] allows, each request given the time `left`.
+/// Returns the first response not followed.
+async fn follow(
+    client: &Client,
+    check: &HttpCheck,
+    method: &reqwest::Method,
+    left: impl Fn() -> Duration,
+    failed: impl Fn(reqwest::Error) -> Error + Copy,
+) -> Result<Response, Error> {
+    let headers = header_map(&check.headers).map_err(Error::Header)?;
+    let request = client.request(method.clone(), &check.url).headers(headers.clone());
+    let mut response = request.timeout(left()).send().await.map_err(failed)?;
+    // The URL the check names, as reqwest parsed it for the first request.
+    let check_url = response.url().clone();
+    let mut sent = HopHeaders::Kept;
+    let mut hop_method = method.clone();
+    let mut redirects = 0;
+    while let Some(to) = redirect_target(&response) {
+        let Some(hop) = next_hop(check.follow_redirects, &check_url, response.url(), &to) else {
+            break;
+        };
+        if redirects == MAX_REDIRECTS {
+            return Err(Error::TooManyRedirects { method: method.clone() });
+        }
+        redirects = redirects.saturating_add(1);
+        // Once a hop has left the URL's host, the headers stay behind.
+        if hop == HopHeaders::Dropped {
+            sent = HopHeaders::Dropped;
+        }
+        hop_method = redirected_method(response.status(), &hop_method);
+        let request = client.request(hop_method.clone(), to).timeout(left());
+        let request =
+            if sent == HopHeaders::Kept { request.headers(headers.clone()) } else { request };
+        response = request.send().await.map_err(failed)?;
+    }
+    Ok(response)
 }
 
 fn method(method: Method) -> reqwest::Method {
@@ -298,7 +360,7 @@ pub(crate) mod tests {
             )
             .route("/big", get(|| async { vec![b'x'; MAX_BODY + 10] }))
             .route("/redirect", get(|| async { Redirect::to("/ok") }))
-            .route("/redirect-echo", get(|| async { Redirect::to("/echo") }))
+            .route("/redirect-echo", any(|| async { Redirect::to("/echo") }))
             .route("/loop", get(|| async { Redirect::to("/loop") }))
             .route(
                 "/echo",
@@ -324,6 +386,7 @@ pub(crate) mod tests {
             headers: BTreeMap::new(),
             timeout: Interval::new(Duration::from_secs(5)).unwrap(),
             tls: TlsPolicy::Verify,
+            follow_redirects: FollowRedirects::SameHost,
             assertions,
         }
     }
@@ -436,6 +499,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_redirected_post_is_followed_as_a_get() {
+        let addr = serve().await;
+        let mut check = check(
+            format!("http://{addr}/redirect-echo"),
+            vec![Assertion::BodyContains("GET hello".into())],
+        );
+        check.method = Method::Post;
+        check.headers.insert("X-Probe".into(), "hello".into());
+        assert_eq!(run(&check).await.verdict, Verdict::Up);
+    }
+
+    #[tokio::test]
     async fn a_redirect_loop_is_down() {
         let outcome = get_path("/loop", Vec::new()).await;
         let reason = reason(&outcome);
@@ -485,16 +560,66 @@ pub(crate) mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    /// With `follow_redirects = "any_host"` a redirect to another host is
+    /// followed, and that host gets none of the check's headers.
+    #[tokio::test]
+    async fn any_host_follows_a_redirect_elsewhere_without_the_headers() {
+        let (elsewhere, seen) = serve_recorder().await;
+        let target = format!("http://localhost:{}/landed", elsewhere.port());
+        let app = Router::new().route("/away", get(move || async move { Redirect::to(&target) }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut away =
+            check(format!("http://{addr}/away"), vec![Assertion::BodyContains("elsewhere".into())]);
+        away.follow_redirects = FollowRedirects::AnyHost;
+        away.headers.insert("X-Api-Key".into(), "s3cret".into());
+        away.headers.insert("Authorization".into(), "Bearer s3cret".into());
+        let outcome = run(&away).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            !seen[0].contains_key("x-api-key") && !seen[0].contains_key("authorization"),
+            "{seen:?}"
+        );
+    }
+
     #[test]
     fn redirects_stay_on_the_host_and_on_https() {
         let url = |text: &str| Url::parse(text).unwrap();
+        let hop = |from: &Url, to: &str| next_hop(FollowRedirects::SameHost, from, from, &url(to));
         let from = url("http://example.com/a");
-        assert!(stays_on_host(&from, &url("http://example.com/b")));
-        assert!(stays_on_host(&from, &url("https://EXAMPLE.com:8443/b")), "upgrade, any port");
-        assert!(!stays_on_host(&from, &url("http://www.example.com/")));
-        assert!(!stays_on_host(&from, &url("http://169.254.169.254/latest/meta-data/")));
-        assert!(!stays_on_host(&url("https://example.com/"), &url("http://example.com/")));
-        assert!(!stays_on_host(&url("http://127.0.0.1/"), &url("http://localhost/")));
+        assert_eq!(hop(&from, "http://example.com/b"), Some(HopHeaders::Kept));
+        let upgrade = hop(&from, "https://EXAMPLE.com:8443/b");
+        assert_eq!(upgrade, Some(HopHeaders::Kept), "upgrade, any port");
+        assert_eq!(hop(&from, "http://www.example.com/"), None);
+        assert_eq!(hop(&from, "http://169.254.169.254/latest/meta-data/"), None);
+        assert_eq!(hop(&url("https://example.com/"), "http://example.com/"), None);
+        assert_eq!(hop(&url("http://127.0.0.1/"), "http://localhost/"), None);
+    }
+
+    #[test]
+    fn any_host_follows_elsewhere_without_the_headers_and_never_to_http() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        let check_url = url("http://example.com/");
+        let hop = |from: &str, to: &str| {
+            next_hop(FollowRedirects::AnyHost, &check_url, &url(from), &url(to))
+        };
+        let away = hop("http://example.com/", "https://www.example.com/");
+        assert_eq!(away, Some(HopHeaders::Dropped));
+        let back = hop("https://www.example.com/", "https://example.com/b");
+        assert_eq!(back, Some(HopHeaders::Kept));
+        assert_eq!(hop("https://www.example.com/", "http://other.example/"), None, "downgrade");
+    }
+
+    #[test]
+    fn a_see_other_turns_the_method_into_get() {
+        use reqwest::Method as M;
+        assert_eq!(redirected_method(StatusCode::SEE_OTHER, &M::POST), M::GET);
+        assert_eq!(redirected_method(StatusCode::FOUND, &M::HEAD), M::HEAD);
+        assert_eq!(redirected_method(StatusCode::TEMPORARY_REDIRECT, &M::POST), M::POST);
     }
 
     #[tokio::test]

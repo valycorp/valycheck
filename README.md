@@ -17,7 +17,8 @@ from conventional commits; see [Installing](#installing) and
 
 ## Features
 
-- Checks: HTTP (status, body, JSON pointer, response-time and TLS-expiry assertions),
+- Checks: HTTP (status, body, JSON pointer, response-time and TLS-expiry assertions;
+  redirects followed only on the URL's own host unless `follow_redirects = "any_host"`),
   TCP, DNS, ping, push, Docker containers, PostgreSQL, MySQL, Redis, MQTT,
   WebSocket, SMTP (with STARTTLS and certificate expiry) and SNMP v2c.
 - Monitors as code in `valycheck.toml`, alongside monitors created in the UI.

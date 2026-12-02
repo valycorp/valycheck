@@ -98,6 +98,7 @@ async fn monitors_snapshot() {
             headers: BTreeMap::new(),
             timeout: "10s".parse().unwrap(),
             tls: TlsPolicy::Verify,
+            follow_redirects: valycheck_core::FollowRedirects::SameHost,
             assertions: Vec::new(),
         }),
     );
@@ -109,7 +110,7 @@ async fn monitors_snapshot() {
     let fresh = monitor(
         "fresh",
         &[],
-        Check::Ping(PingCheck { host: "10.0.0.1".to_owned(), count: std::num::NonZeroU8::MIN }),
+        Check::Ping(PingCheck { host: "10.0.0.1".to_owned(), count: std::num::NonZero::<u8>::MIN }),
     );
     let cron = monitor("cron", &[], Check::Push(PushCheck { token: "t".to_owned(), grace: None }));
     for m in [&api, &db, &fresh, &cron] {

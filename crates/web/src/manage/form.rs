@@ -4,22 +4,22 @@
 //!
 //! Each field is kept as the text the admin typed, so a form that fails to
 //! parse is shown again as it was sent. Parsing goes through the core types
-//! themselves ([`Interval`], [`StatusRange`], [`NonZeroU8`], the serde names of
+//! themselves ([`Interval`], [`StatusRange`], [`NonZero<u8>`], the serde names of
 //! the enums), then [`Monitor::check_rules`], so the form accepts what the file
 //! accepts.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::num::NonZeroU8;
+use std::num::NonZero;
 use std::str::FromStr;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use valycheck_core::{
-    Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
-    MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, RuleError, SmtpCheck, SmtpSecurity,
-    SmtpTls, Source, StatusRange, TcpCheck, TlsPolicy, WebSocketCheck,
+    Assertion, Check, Cmp, DatabaseCheck, DnsCheck, FollowRedirects, HttpCheck, Interval, Labels,
+    Monitor, MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, RuleError, SmtpCheck,
+    SmtpSecurity, SmtpTls, Source, StatusRange, TcpCheck, TlsPolicy, WebSocketCheck,
 };
 use valycheck_core::{
     ContainerName, DockerCheck, DockerHost, JsonPointer, MqttCheck, MqttSubscription, Oid,
@@ -181,6 +181,8 @@ pub(crate) struct MonitorForm {
     pub headers: String,
     pub timeout: String,
     pub tls: String,
+    /// Which redirects an HTTP check follows (`same_host`, `any_host`).
+    pub follow_redirects: String,
     pub assertions: Vec<AssertionRow>,
     pub host: String,
     pub port: String,
@@ -246,7 +248,8 @@ impl MonitorForm {
             method: "GET".to_owned(),
             timeout: HttpCheck::DEFAULT_TIMEOUT.to_string(),
             tls: "verify".to_owned(),
-            count: NonZeroU8::MIN.to_string(),
+            follow_redirects: variant_name(&FollowRedirects::default()),
+            count: NonZero::<u8>::MIN.to_string(),
             record: "A".to_owned(),
             query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
             smtp_tls: variant_name(&SmtpTls::default()),
@@ -303,6 +306,7 @@ impl MonitorForm {
             "headers" => &mut self.headers,
             "timeout" => &mut self.timeout,
             "tls" => &mut self.tls,
+            "follow_redirects" => &mut self.follow_redirects,
             "host" => &mut self.host,
             "port" => &mut self.port,
             "count" => &mut self.count,
@@ -351,6 +355,7 @@ impl MonitorForm {
         self.headers = header_lines(&http.headers);
         self.timeout = http.timeout.to_string();
         self.tls = variant_name(&http.tls);
+        self.follow_redirects = variant_name(&http.follow_redirects);
         self.assertions = http.assertions.iter().map(row_of).collect();
     }
 
@@ -459,7 +464,7 @@ impl MonitorForm {
             Kind::Ping => Check::Ping(PingCheck {
                 host: required("Host", &self.host)?.to_owned(),
                 count: match self.count.trim() {
-                    "" => NonZeroU8::MIN,
+                    "" => NonZero::<u8>::MIN,
                     text => number("Count", text, "a number from 1 to 255")?,
                 },
             }),
@@ -502,6 +507,10 @@ impl MonitorForm {
             timeout: optional(&self.timeout)
                 .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
             tls: variant("TLS", &self.tls)?,
+            follow_redirects: optional(&self.follow_redirects)
+                .map(|f| variant("Redirects", f))
+                .transpose()?
+                .unwrap_or_default(),
             assertions,
         })
     }
@@ -806,6 +815,7 @@ method = "POST"
 headers = { Accept = "text/html", "X-Token" = "a:b" }
 timeout = "5s"
 tls = "insecure"
+follow_redirects = "any_host"
 assert = [
   { status = "200-204" },
   { body_contains = " ok " },
