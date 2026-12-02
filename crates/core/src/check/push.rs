@@ -3,7 +3,7 @@ use std::{fmt, time::Duration};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
-use crate::Interval;
+use crate::{Interval, RuleError};
 
 /// A passive check: the service calls the push URL carrying `token`, and the
 /// monitor is down when no call arrives within the interval plus `grace`.
@@ -21,6 +21,23 @@ pub struct PushCheck {
 }
 
 impl PushCheck {
+    /// The shortest token a push check accepts, in characters. The token is
+    /// the push URL's only credential, so a short one could be guessed; the
+    /// tokens the web UI makes are 64 hex digits.
+    pub const MIN_TOKEN_LEN: usize = 16;
+
+    /// The token is at least [`Self::MIN_TOKEN_LEN`] characters long. The
+    /// error never shows the token.
+    pub(super) fn check_rules(&self) -> Result<(), RuleError> {
+        if self.token.chars().count() < Self::MIN_TOKEN_LEN {
+            return Err(RuleError::new(format!(
+                "push token must be at least {} characters; use a long random one",
+                Self::MIN_TOKEN_LEN
+            )));
+        }
+        Ok(())
+    }
+
     /// Whether `token` is this monitor's token.
     ///
     /// Tokens of the same length are compared with `subtle`'s
@@ -76,10 +93,25 @@ mod tests {
     }
 
     #[test]
+    fn check_rules_reject_a_short_token_without_showing_it() {
+        for weak in ["", "s3cret", "s3cret-01234567"] {
+            let err = push(weak, None).check_rules().unwrap_err().to_string();
+            assert!(err.contains("at least 16 characters"), "{err}");
+            assert!(weak.is_empty() || !err.contains(weak), "{err}");
+        }
+        assert_eq!(push("s3cret-012345678", None).check_rules(), Ok(()));
+        let monitor = toml::from_str::<Monitor>(
+            "name = \"cron\"\ninterval = \"1h\"\ncheck = { push = { token = \"short\" } }",
+        );
+        let err = monitor.unwrap_err().to_string();
+        assert!(err.contains("monitor `cron`: push token must be at least"), "{err}");
+    }
+
+    #[test]
     fn debug_never_shows_the_token() {
         let check = push("s3cret-token", Some(5));
         let monitor: Monitor = toml::from_str(
-            "name = \"cron\"\ninterval = \"1h\"\ncheck = { push = { token = \"s3cret-token\" } }",
+            "name = \"cron\"\ninterval = \"1h\"\ncheck = { push = { token = \"s3cret-token-0123456789\" } }",
         )
         .unwrap();
         for shown in

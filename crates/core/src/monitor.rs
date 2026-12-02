@@ -309,7 +309,7 @@ check = { ping = { host = "10.0.0.1", count = 3 } }
 [[monitor]]
 name = "cron"
 interval = "1h"
-check = { push = { token = "s3cret", grace = "5m" } }
+check = { push = { token = "s3cret-0123456789abcdef", grace = "5m" } }
 
 [[monitor]]
 name = "container"

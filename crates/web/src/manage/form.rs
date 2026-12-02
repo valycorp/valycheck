@@ -838,7 +838,7 @@ assert = [
                 r#"dns = { name = "example.com", record = "AAAA", resolver = "1.1.1.1:53", expected = ["::1", "::2"] }"#,
             ),
             check(r#"ping = { host = "10.0.0.1", count = 3 }"#),
-            check(r#"push = { token = "t0k3n", grace = "5m" }"#),
+            check(r#"push = { token = "t0k3n-0123456789abcdef", grace = "5m" }"#),
             check(
                 r#"postgres = { url = "postgres://u:p@db/app", query = "SELECT 2", timeout = "3s" }"#,
             ),
@@ -873,7 +873,7 @@ assert = [
     }
 
     fn parse(form: &MonitorForm) -> Parsed<Monitor> {
-        form.parse(id(), "t0k3n".to_owned())
+        form.parse(id(), "t0k3n-0123456789abcdef".to_owned())
     }
 
     #[test]
