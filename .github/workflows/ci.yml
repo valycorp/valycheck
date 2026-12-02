@@ -36,6 +36,10 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
+      # This job's mise looks GitHub releases up through mise-versions.jdx.dev,
+      # which lags new releases (and caches a lookup made before publishing):
+      # a freshly pinned ops 404s there. Ask GitHub directly, as forge's jobs do.
+      MISE_USE_VERSIONS_HOST: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
