@@ -30,11 +30,13 @@ jobs:
     permissions:
       contents: read
 
-  # The service package, installed on the runner (which runs systemd) the way
-  # apt installs it: the user, the conffiles' modes, the unit under its
-  # sandbox answering /healthz, a ping check through CAP_NET_RAW (the one
-  # capability the unit grants), reload, upgrade and purge. The release
-  # workflow packages dist's binaries with the same packaging/deb/build.sh.
+  # The service package, built the way release.yml's publish-deb-dist builds
+  # it (forge's deb-from-dist, from a dist-shaped tarball of the dist-profile
+  # binary) and taken through what apt does to it on the runner, which runs
+  # systemd (forge's deb-service-smoke): the user, the conffiles' modes, the
+  # unit under its sandbox answering /healthz, a ping check through
+  # CAP_NET_RAW (the one capability the unit grants), reload, upgrade and
+  # purge.
   deb:
     name: deb package
     runs-on: ubuntu-24.04
@@ -45,8 +47,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Lint the maintainer scripts
-        run: shellcheck packaging/deb/build.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.11.10
@@ -66,66 +66,91 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: deb
-      # The profile release.yml (dist) builds with.
-      - name: Build the release binary
-        run: cargo build --profile dist --locked --bin valycheck
+      # The profile release.yml (dist) builds with, packed as dist packs it:
+      # valycheck-<triple>/ with the binary, README.md and LICENSE.
+      - name: Build the release binary as a dist tarball
+        run: |
+          set -euo pipefail
+          cargo build --profile dist --locked --bin valycheck
+          triple=x86_64-unknown-linux-gnu
+          dir="$RUNNER_TEMP/dist/valycheck-$triple"
+          mkdir -p "$dir"
+          cp target/dist/valycheck README.md LICENSE "$dir/"
+          cd "$RUNNER_TEMP/dist"
+          tar -czf "valycheck-$triple.tar.gz" "valycheck-$triple"
+          sha256sum "valycheck-$triple.tar.gz" >"valycheck-$triple.tar.gz.sha256"
+      # The same inputs as publish-deb-dist.yml: change them in both places.
       - name: Build the .deb
-        run: |
-          deb=$(packaging/deb/build.sh target/dist/valycheck 0.0.0~ci amd64 "$RUNNER_TEMP/debs")
-          dpkg-deb --info "$deb"
-          dpkg-deb --contents "$deb"
-          echo "DEB=$deb" >>"$GITHUB_ENV"
-      - name: Install it
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends "$DEB"
-          getent passwd valycheck
-          test "$(stat -c '%U:%G %a' /etc/valycheck/valycheck.toml)" = "root:valycheck 640"
-          test "$(stat -c '%U:%G %a' /etc/valycheck/valycheck.env)" = "root:root 640"
-          test "$(stat -c '%U:%G %a' /var/lib/valycheck)" = "valycheck:valycheck 750"
-          systemctl is-enabled valycheck
-          # Not started on a fresh install. (`! cmd` would not trip set -e.)
-          if systemctl is-active --quiet valycheck; then echo "started on install" >&2; exit 1; fi
-          systemd-analyze verify /usr/lib/systemd/system/valycheck.service
-      - name: Start it with a ping and a TCP check
-        run: |
-          set -euo pipefail
-          # Unprivileged ICMP sockets off, so the ping check needs the raw
-          # socket CAP_NET_RAW allows.
-          sudo sysctl -w net.ipv4.ping_group_range="1 0"
-          sudo tee /etc/valycheck/valycheck.toml >/dev/null <<'EOF'
-          [[monitor]]
-          name = "loopback-ping"
-          interval = "10s"
-          check = { ping = { host = "127.0.0.1" } }
+        id: deb
+        uses: rsvalerio/forge/actions/deb-from-dist@v1
+        with:
+          artifacts-dir: ${{ runner.temp }}/dist
+          version: 0.0.0~ci
+          app: valycheck
+          description: |
+            Self-hosted uptime monitor
+            valycheck checks HTTP(S), TCP, DNS, ping, push, databases, MQTT, WebSocket,
+            SMTP, SNMP and Docker targets on a schedule, alerts through Alertmanager-style
+            routes (email, webhook, Alertmanager), and serves a dashboard, public status
+            pages, badges and Prometheus metrics, from one binary and one SQLite file.
 
-          [[monitor]]
-          name = "loopback-tcp"
-          interval = "10s"
-          check = { tcp = { host = "127.0.0.1", port = 3001 } }
-          EOF
-          sudo -u valycheck valycheck --check-config --config /etc/valycheck/valycheck.toml
-          sudo systemctl start valycheck
-          up() { curl -fsS http://127.0.0.1:3001/metrics/monitors | grep -Eq "^valycheck_monitor_up\{[^}]*\"$1\"[^}]*\} 1"; }
-          for _ in $(seq 1 60); do
-            if up loopback-ping && up loopback-tcp; then break; fi
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:3001/healthz
-          up loopback-ping
-          up loopback-tcp
-      - name: Reload, upgrade and purge
+            This package installs it as the valycheck systemd service, run by the
+            valycheck system user, with its settings in /etc/valycheck.
+          maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+          homepage: https://github.com/valycorp/valycheck
+          section: net
+          depends: ca-certificates
+          systemd-units: packaging/deb/valycheck.service
+          conffiles: |
+            packaging/deb/valycheck.env  /etc/valycheck/ 0640
+            packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+          files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+          system-user: valycheck
+          state-dir: /var/lib/valycheck
+          state-dir-mode: "0750"
+      - name: Show the .deb
+        env:
+          DEB: ${{ steps.deb.outputs.debs }}
         run: |
           set -euo pipefail
-          sudo systemctl reload valycheck
-          systemctl is-active valycheck
-          sudo apt-get install -y --reinstall "$DEB"
-          systemctl is-active valycheck
-          # sudo: the state directory is 0750 valycheck:valycheck.
-          sudo test -f /var/lib/valycheck/valycheck.db
-          sudo apt-get purge -y valycheck
-          test ! -e /var/lib/valycheck
-          test ! -e /usr/lib/systemd/system/valycheck.service
-      - name: Service log
-        if: ${{ always() }}
-        run: sudo journalctl -u valycheck --no-pager -n 200 || true
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB"
+          for script in postinst prerm postrm; do
+            echo "--- $script"
+            dpkg-deb --ctrl-tarfile "$DEB" | tar -xO "./$script"
+          done
+      - uses: rsvalerio/forge/actions/deb-service-smoke@v1
+        with:
+          deb: ${{ steps.deb.outputs.debs }}
+          user: valycheck
+          paths: |
+            /etc/valycheck/valycheck.toml root:valycheck 640
+            /etc/valycheck/valycheck.env  root:root 640
+            /var/lib/valycheck            valycheck:valycheck 750
+          health-url: http://127.0.0.1:3001/healthz
+          # Unprivileged ICMP sockets off, so the ping monitor needs the raw
+          # socket the unit's CAP_NET_RAW allows.
+          setup: |
+            sudo sysctl -w net.ipv4.ping_group_range="1 0"
+            sudo tee /etc/valycheck/valycheck.toml >/dev/null <<'EOF'
+            [[monitor]]
+            name = "loopback-ping"
+            interval = "10s"
+            check = { ping = { host = "127.0.0.1" } }
+
+            [[monitor]]
+            name = "loopback-tcp"
+            interval = "10s"
+            check = { tcp = { host = "127.0.0.1", port = 3001 } }
+            EOF
+            sudo -u valycheck valycheck --check-config --config /etc/valycheck/valycheck.toml
+          checks: |
+            up() { curl -fsS http://127.0.0.1:3001/metrics/monitors | grep -Eq "^valycheck_monitor_up\{[^}]*\"$1\"[^}]*\} 1"; }
+            for _ in $(seq 1 60); do
+              if up loopback-ping && up loopback-tcp; then break; fi
+              sleep 1
+            done
+            up loopback-ping
+            up loopback-tcp
+          kept-on-upgrade: /var/lib/valycheck/valycheck.db
+          purged-paths: /var/lib/valycheck

@@ -1,15 +1,19 @@
 name: Publish .deb
 
 # A dist custom publish job (`publish-jobs` in dist-workspace.toml), called by
-# release.yml once the GitHub Release exists. It packages the linux-gnu
-# binaries dist built as valycheck's service .deb (packaging/deb/build.sh: the
-# systemd unit, /etc/valycheck, the valycheck user), one per architecture,
-# and commits them to the rsvalerio/apt pool in one commit with forge's
-# apt-pool-push; that repository's own workflow indexes and signs them.
+# release.yml before the GitHub Release is announced. forge's publish-deb-dist
+# repackages the linux-gnu tarballs dist built as valycheck's service .deb, one
+# per architecture: the binary, the systemd unit, the settings in
+# /etc/valycheck (dpkg conffiles) and generated maintainer scripts that create
+# the valycheck system user and /var/lib/valycheck, enable the unit without
+# starting it, try-restart it on upgrade and delete the state on purge. It
+# then commits every architecture to the rsvalerio/apt pool in one commit,
+# keeping the newest 3 versions; that repository's own workflow indexes and
+# signs them. Depends gets `libc6 (>= X)` from the binary and `adduser` from
+# system-user.
 #
-# Not forge's publish-deb-dist: its deb-from-dist ships the binary alone, and
-# a service needs the unit and maintainer scripts too. Only the pool push is
-# shared.
+# The CI `deb` job (ci.yml) builds the same package with the same service
+# inputs: change them in both places.
 on:
   workflow_call:
     inputs:
@@ -25,54 +29,37 @@ permissions:
 
 jobs:
   deb:
-    name: Publish .deb
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      # The packaging files, at the released commit.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Fetch the dist artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: artifacts-*
-          path: dist
-          merge-multiple: true
-      - name: Build the .debs
-        id: build
-        env:
-          PLAN: ${{ inputs.plan }}
-        run: |
-          set -euo pipefail
-          version=$(jq -r '.releases[] | select(.app_name == "valycheck") | .app_version' <<<"$PLAN")
-          [ -n "$version" ] || { echo "::error::no valycheck release in the plan"; exit 1; }
-          debs=()
-          for pair in x86_64:amd64 aarch64:arm64; do
-            triple="${pair%%:*}-unknown-linux-gnu" arch="${pair##*:}"
-            tarball="valycheck-$triple.tar.gz"
-            (cd dist && sha256sum --check --strict "$tarball.sha256")
-            tar -xzf "dist/$tarball" -C "$RUNNER_TEMP"
-            debs+=("$(packaging/deb/build.sh "$RUNNER_TEMP/valycheck-$triple/valycheck" "$version" "$arch" "$RUNNER_TEMP/debs")")
-          done
-          for deb in "${debs[@]}"; do dpkg-deb --info "$deb"; done
-          echo "version=$version" >>"$GITHUB_OUTPUT"
-          { echo "debs<<EOF"; printf '%s\n' "${debs[@]}"; echo EOF; } >>"$GITHUB_OUTPUT"
-      # For inspection. Not named artifacts-*, which announce would attach to
-      # the release.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: deb-valycheck-${{ steps.build.outputs.version }}
-          path: ${{ runner.temp }}/debs/*.deb
-      - name: Push to the apt pool
-        uses: rsvalerio/forge/actions/apt-pool-push@v1
-        with:
-          debs: ${{ steps.build.outputs.debs }}
-          package-name: valycheck
-          version: ${{ steps.build.outputs.version }}
-          # The apt repository is rsvalerio/apt, so the App token is minted
-          # for that owner, not for valycorp.
-          owner: rsvalerio
-          keep-versions: "3"
-          app-client-id: ${{ vars.GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+    uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      description: |
+        Self-hosted uptime monitor
+        valycheck checks HTTP(S), TCP, DNS, ping, push, databases, MQTT, WebSocket,
+        SMTP, SNMP and Docker targets on a schedule, alerts through Alertmanager-style
+        routes (email, webhook, Alertmanager), and serves a dashboard, public status
+        pages, badges and Prometheus metrics, from one binary and one SQLite file.
+
+        This package installs it as the valycheck systemd service, run by the
+        valycheck system user, with its settings in /etc/valycheck.
+      maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+      homepage: https://github.com/valycorp/valycheck
+      section: net
+      depends: ca-certificates
+      runs-on: ubuntu-24.04
+      systemd-units: packaging/deb/valycheck.service
+      # The config may hold SMTP passwords and webhook URLs: readable by the
+      # service, not by everyone. postinst reapplies the group on every
+      # configure, as an upgrade that keeps a changed conffile keeps its mode.
+      conffiles: |
+        packaging/deb/valycheck.env  /etc/valycheck/ 0640
+        packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+      files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+      # A static system user rather than systemd's DynamicUser, so the CLI can
+      # run as the same user on the same files: `sudo -u valycheck valycheck admin ...`.
+      system-user: valycheck
+      # The SQLite file and scheduled backups. The unit's StateDirectory= makes
+      # it too, but only at the first start; the CLI may need it before that.
+      state-dir: /var/lib/valycheck
+      state-dir-mode: "0750"
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
