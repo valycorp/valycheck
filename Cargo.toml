@@ -20,6 +20,7 @@ workspace = true
 [dependencies]
 clap.workspace = true
 jiff.workspace = true
+rpassword.workspace = true
 rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -32,6 +33,7 @@ valycheck-core.workspace = true
 valycheck-notify.workspace = true
 valycheck-store.workspace = true
 valycheck-web.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
@@ -95,6 +97,7 @@ qrcode = { version = "0.15.0", default-features = false }
 rcgen = { version = "0.14.10", default-features = false }
 reqwest = { version = "0.13.5", default-features = false }
 roxmltree = "0.21.2"
+rpassword = "7.5.5"
 rust-embed = "8.14.0"
 rustls = { version = "0.23.46", default-features = false }
 rustls-platform-verifier = "0.7.1"

@@ -1,14 +1,15 @@
 ---
 id: TASK-0186
 title: 'SEC-11: Check rules accept an empty or one-character push token from valycheck.toml'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 21:45'
+updated_date: '2026-12-02 22:31'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0192'
 modified_files:
   - crates/core/src/check.rs
 priority: low
@@ -28,7 +29,8 @@ dedup_key: 'SEC-11:crates/core/src/check.rs:Check::check_rules'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Check::check_rules rejects a push token that is empty or shorter than a documented minimum length, with a sentence naming the rule
-- [ ] #2 The error does not echo the token itself
-- [ ] #3 A test covers an empty token, a too-short token and an accepted token
+- [x] #1 Check::check_rules rejects a push token that is empty or shorter than a documented minimum length, with a sentence naming the rule
+- [x] #2 The error does not echo the token itself
+- [x] #3 A test covers an empty token, a too-short token and an accepted token
+
 <!-- AC:END -->

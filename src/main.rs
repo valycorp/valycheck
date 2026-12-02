@@ -15,6 +15,7 @@ use std::{error::Error, path::Path, process::ExitCode};
 use clap::Parser;
 use valycheck_notify::Mailer;
 use valycheck_store::{Database, Store};
+use zeroize::Zeroizing;
 
 use crate::config::{AdminCommand, Command, Settings};
 
@@ -116,7 +117,7 @@ fn set_password_command(settings: &Settings, username: Option<&str>) -> ExitCode
 async fn set_password(
     settings: &Settings,
     username: Option<&str>,
-    password: String,
+    password: Zeroizing<String>,
 ) -> Result<String, Box<dyn Error>> {
     let store = app::open_store(settings).await?;
     let result = admin::set_password(&store, username, password).await;

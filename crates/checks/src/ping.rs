@@ -7,7 +7,7 @@
 
 use std::{
     fmt, io,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     num::NonZero,
     sync::atomic::{AtomicU16, Ordering},
     time::Duration,
@@ -168,10 +168,24 @@ fn not_echo_reply(reply: &IcmpPacket) -> Option<String> {
 /// The address to ping: `host` itself when it is an IP address, else the
 /// first address it resolves to within `timeout`.
 async fn resolve(host: &str, timeout: Duration) -> Result<IpAddr, ResolveError> {
+    resolve_with(host, timeout, lookup_host((host, 0))).await
+}
+
+/// [`resolve`] with the name lookup passed in, so a test can stand in a
+/// lookup whose timing it controls. `lookup` is not polled when `host` is an
+/// IP address.
+async fn resolve_with<A>(
+    host: &str,
+    timeout: Duration,
+    lookup: impl Future<Output = io::Result<A>>,
+) -> Result<IpAddr, ResolveError>
+where
+    A: Iterator<Item = SocketAddr>,
+{
     if let Ok(ip) = host.parse() {
         return Ok(ip);
     }
-    let mut addrs = time::timeout(timeout, lookup_host((host, 0)))
+    let mut addrs = time::timeout(timeout, lookup)
         .await
         .map_err(|_elapsed| ResolveError::TimedOut { host: host.to_owned(), timeout })?
         .map_err(|source| ResolveError::Lookup { host: host.to_owned(), source })?;
@@ -297,10 +311,13 @@ mod tests {
         );
     }
 
+    /// The lookup never completes, so only the deadline can end it: a real
+    /// lookup could answer before a zero timeout fires and race the test.
     #[tokio::test]
     async fn a_lookup_past_the_deadline_is_down() {
-        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZero::<u8>::MIN };
-        let outcome = run(&check, Duration::ZERO).await;
+        let lookup = std::future::pending::<io::Result<std::vec::IntoIter<SocketAddr>>>();
+        let err = resolve_with(UNRESOLVABLE, Duration::ZERO, lookup).await.unwrap_err();
+        let outcome = down(err.to_string());
         assert_eq!(reason(&outcome), format!("lookup of {UNRESOLVABLE} timed out after 0ns"));
         assert_eq!(outcome.latency, None);
     }

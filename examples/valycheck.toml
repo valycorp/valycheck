@@ -72,7 +72,8 @@ check = { ping = { host = "192.0.2.1", count = 3 } }
 
 # A push monitor: the job calls http://<valycheck>/push/<token> when it runs
 # (add ?status=down&msg=... to report a failure). Down when no call arrives
-# within the interval plus the grace period. Use a long random token.
+# within the interval plus the grace period. Use a long random token (at least
+# 16 characters).
 [[monitor]]
 name = "nightly-backup"
 interval = "24h"

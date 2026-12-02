@@ -41,6 +41,11 @@ const SETTLE_US: i64 = 300_000_000;
 /// How many buckets of the level being filled one transaction covers.
 const CHUNK_BUCKETS: i64 = 60;
 
+/// How many rows of a table one [`Store::prune`] transaction deletes at
+/// most, so the write lock it takes is held briefly however large the
+/// backlog.
+const PRUNE_BATCH: i64 = 10_000;
+
 /// How long minutely buckets are kept: the 24 h chart reads them.
 const KEEP_MINUTELY_US: i64 = 2 * DAY_US;
 
@@ -377,38 +382,55 @@ macro_rules! rollup_steps {
             Ok(written)
         }
 
-        /// Deletes what [`crate::Store::prune`] says, in one transaction.
+        /// Deletes what [`crate::Store::prune`] says, at most `batch` rows
+        /// per transaction, so no transaction holds the write lock longer as
+        /// the backlog grows. The cutoffs are read once, before the deletes:
+        /// a watermark only moves forward, so a stale one deletes less, never
+        /// something not yet rolled up.
         pub(super) async fn prune(
             pool: &$pool,
             now: i64,
             retention: Duration,
+            batch: i64,
         ) -> Result<PruneReport> {
-            let mut tx = begin_exclusive(pool).await?;
-            let cutoff = |keep: i64, rolled: Option<i64>| {
-                now.saturating_sub(keep).min(rolled.unwrap_or(i64::MIN))
+            const DELETES: [&str; 3] = [
+                "DELETE FROM beats WHERE id IN (SELECT id FROM beats WHERE at < $1 LIMIT $2)",
+                "DELETE FROM rollup_minutely WHERE (monitor_id, bucket) IN \
+                 (SELECT monitor_id, bucket FROM rollup_minutely WHERE bucket < $1 LIMIT $2)",
+                "DELETE FROM rollup_hourly WHERE (monitor_id, bucket) IN \
+                 (SELECT monitor_id, bucket FROM rollup_hourly WHERE bucket < $1 LIMIT $2)",
+            ];
+            let cutoffs = {
+                let mut conn = pool.acquire().await?;
+                let cutoff = |keep: i64, rolled: Option<i64>| {
+                    now.saturating_sub(keep).min(rolled.unwrap_or(i64::MIN))
+                };
+                [
+                    cutoff(micros(retention), watermark(&mut conn, Level::Minutely).await?),
+                    cutoff(KEEP_MINUTELY_US, watermark(&mut conn, Level::Hourly).await?),
+                    cutoff(KEEP_HOURLY_US, watermark(&mut conn, Level::Daily).await?),
+                ]
             };
-            let beats = cutoff(micros(retention), watermark(&mut tx, Level::Minutely).await?);
-            let minutely = cutoff(KEEP_MINUTELY_US, watermark(&mut tx, Level::Hourly).await?);
-            let hourly = cutoff(KEEP_HOURLY_US, watermark(&mut tx, Level::Daily).await?);
-            let report = PruneReport {
-                beats: sqlx::query("DELETE FROM beats WHERE at < $1")
-                    .bind(beats)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected(),
-                minutely: sqlx::query("DELETE FROM rollup_minutely WHERE bucket < $1")
-                    .bind(minutely)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected(),
-                hourly: sqlx::query("DELETE FROM rollup_hourly WHERE bucket < $1")
-                    .bind(hourly)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected(),
-            };
-            tx.commit().await?;
-            Ok(report)
+            let full = u64::try_from(batch).unwrap_or(u64::MAX);
+            let mut deleted = [0u64; 3];
+            for ((sql, cutoff), total) in DELETES.into_iter().zip(cutoffs).zip(&mut deleted) {
+                loop {
+                    let mut tx = begin_exclusive(pool).await?;
+                    let rows = sqlx::query(sql)
+                        .bind(cutoff)
+                        .bind(batch)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                    tx.commit().await?;
+                    *total = total.saturating_add(rows);
+                    if rows < full {
+                        break;
+                    }
+                }
+            }
+            let [beats, minutely, hourly] = deleted;
+            Ok(PruneReport { beats, minutely, hourly })
         }
     };
 }
@@ -485,14 +507,26 @@ impl Store {
     /// than 2 days and hourly buckets older than 32 days, never anything
     /// that is not yet rolled up into the next level. Daily buckets are kept.
     ///
+    /// Deletes in transactions of a bounded number of rows, so writers
+    /// never wait on one long delete.
+    ///
     /// # Errors
     ///
     /// When a query fails.
     pub async fn prune(&self, now: Timestamp, retention: Duration) -> Result<PruneReport> {
+        self.prune_in_batches(now, retention, PRUNE_BATCH).await
+    }
+
+    async fn prune_in_batches(
+        &self,
+        now: Timestamp,
+        retention: Duration,
+        batch: i64,
+    ) -> Result<PruneReport> {
         let now = time_to_db(now);
         match &self.pool {
-            Pool::Sqlite(pool) => sqlite::prune(pool, now, retention).await,
-            Pool::Postgres(pool) => postgres::prune(pool, now, retention).await,
+            Pool::Sqlite(pool) => sqlite::prune(pool, now, retention, batch).await,
+            Pool::Postgres(pool) => postgres::prune(pool, now, retention, batch).await,
         }
     }
 
@@ -789,6 +823,40 @@ pub(crate) mod tests {
             let rolled = floor(T0 + 2 * DAY_US - SETTLE_US, MINUTE_US);
             let unrolled = beats.iter().filter(|b| time_to_db(b.at) >= rolled).count();
             assert_eq!(raw_beats(&store).await, i64::try_from(unrolled).unwrap());
+        }
+
+        async fn a_backlog_larger_than_a_batch_is_pruned_whole(db) {
+            const BATCH: i64 = 100;
+            let now = T0 + 3 * DAY_US;
+            let beats = synthetic(now, 60);
+            let retention = Duration::from_hours(24);
+            let once = seeded(db, &beats).await;
+            once.roll_up(at(now)).await.unwrap();
+            let pruned = once.prune_in_batches(at(now), retention, i64::MAX).await.unwrap();
+
+            let batched = seeded(db, &beats).await;
+            batched.roll_up(at(now)).await.unwrap();
+            let report = batched.prune_in_batches(at(now), retention, BATCH).await.unwrap();
+            let more = u64::try_from(BATCH).unwrap();
+            assert!(report.beats > more && report.minutely > more, "{report:?}");
+            assert_eq!(report, pruned);
+            let left: (i64, i64) = with_pool!(batched, pool => {
+                let beats = sqlx::query_scalar("SELECT COUNT(*) FROM beats WHERE at < $1")
+                    .bind(now - DAY_US)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                let minutely =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM rollup_minutely WHERE bucket < $1")
+                        .bind(now - KEEP_MINUTELY_US)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                (beats, minutely)
+            });
+            assert_eq!(left, (0, 0));
+            assert_eq!(all_levels(&batched).await, all_levels(&once).await);
+            assert_eq!(raw_beats(&batched).await, raw_beats(&once).await);
         }
 
         async fn racing_runs_of_either_job_add_up_to_one_run(db) {

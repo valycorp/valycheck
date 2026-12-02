@@ -91,8 +91,9 @@ impl Check {
     }
 
     /// The rules a check's fields must meet beyond their types: a database,
-    /// MQTT or WebSocket check's URL names its kind's scheme, and a WebSocket
-    /// check's headers leave the handshake's own alone.
+    /// MQTT or WebSocket check's URL names its kind's scheme, a WebSocket
+    /// check's headers leave the handshake's own alone, and a push check's
+    /// token is at least [`PushCheck::MIN_TOKEN_LEN`] characters.
     ///
     /// The other kinds' rules are carried by their types (an MQTT topic
     /// filter, an SMTP certificate expiry check that needs TLS), so a value
@@ -108,13 +109,13 @@ impl Check {
             Self::Redis(redis) => url_scheme(&redis.url, &["redis", "rediss"]),
             Self::Mqtt(mqtt) => url_scheme(&mqtt.url, &["mqtt", "mqtts"]),
             Self::WebSocket(ws) => ws.check_rules(),
+            Self::Push(push) => push.check_rules(),
             // No rules beyond their types. An HTTP URL's scheme is left to the
             // client, which names an unsupported one when the check runs.
             Self::Http(_)
             | Self::Tcp(_)
             | Self::Dns(_)
             | Self::Ping(_)
-            | Self::Push(_)
             | Self::Docker(_)
             | Self::Smtp(_)
             | Self::Snmp(_) => Ok(()),
