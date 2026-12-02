@@ -56,8 +56,9 @@ enum Level {
 }
 
 /// The SQL `$head <table> $tail` for each level's table, as static text.
+/// `$head` is a literal or `select_rollups_from!()`.
 macro_rules! per_level {
-    ($level:expr, $head:literal, $tail:literal) => {
+    ($level:expr, $head:expr, $tail:literal) => {
         match $level {
             Level::Minutely => concat!($head, "rollup_minutely", $tail),
             Level::Hourly => concat!($head, "rollup_hourly", $tail),
@@ -175,6 +176,15 @@ fn count(row: &impl Columns, column: &'static str) -> Result<u32> {
     u32::try_from(row.col::<i64>(column)?).map_err(|e| Error::corrupt(column, e))
 }
 
+/// `SELECT <the columns decode_rollup reads> FROM `, for [`per_level!`] to
+/// name the level's table after: the column list is written once, here,
+/// beside the decoder that reads the columns by name.
+macro_rules! select_rollups_from {
+    () => {
+        "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM "
+    };
+}
+
 fn decode_rollup(row: &impl Columns) -> Result<(String, i64, Rollup)> {
     let counts: Vec<u32> = serde_json::from_str(&row.col::<String>("latency")?)
         .map_err(|e| Error::corrupt("latency", e))?;
@@ -255,14 +265,11 @@ macro_rules! rollup_steps {
             start: i64,
             end: i64,
         ) -> Result<Buckets> {
-            let rows = sqlx::query(
-                "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
-                 FROM beats WHERE at >= $1 AND at < $2",
-            )
-            .bind(start)
-            .bind(end)
-            .fetch_all(conn)
-            .await?;
+            let rows = sqlx::query(crate::beats::select_beats!("WHERE at >= $1 AND at < $2"))
+                .bind(start)
+                .bind(end)
+                .fetch_all(conn)
+                .await?;
             let mut buckets = Buckets::new();
             for row in &rows {
                 let beat = decode(row)?;
@@ -280,7 +287,7 @@ macro_rules! rollup_steps {
         ) -> Result<Buckets> {
             let rows = sqlx::query(per_level!(
                 source,
-                "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
+                select_rollups_from!(),
                 " WHERE bucket >= $1 AND bucket < $2"
             ))
             .bind(start)
@@ -507,7 +514,7 @@ impl Store {
         let from = floor(time_to_db(now).saturating_sub(range.span_us()), level.width_us());
         let sql = per_level!(
             level,
-            "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
+            select_rollups_from!(),
             " WHERE monitor_id = $1 AND bucket >= $2 ORDER BY bucket"
         );
         with_pool!(self, pool => {

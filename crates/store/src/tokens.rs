@@ -122,6 +122,15 @@ fn scope_names(scopes: &str) -> Result<Vec<String>> {
     serde_json::from_str(scopes).map_err(|e| Error::corrupt("scopes", e))
 }
 
+/// `SELECT <the columns decode reads> FROM api_tokens ` followed by `$rest`,
+/// as one string literal: the column list is written once, here, beside the
+/// decoder that reads the columns by name.
+macro_rules! select_tokens {
+    ($rest:literal) => {
+        concat!("SELECT id, name, scopes, created_at, last_used_at FROM api_tokens ", $rest)
+    };
+}
+
 fn decode(row: &impl Columns) -> Result<ApiToken> {
     let names = scope_names(&row.col::<String>("scopes")?)?;
     let scopes = names
@@ -172,8 +181,7 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn tokens(&self) -> Result<Vec<ApiToken>> {
-        let sql = "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens \
-                   ORDER BY created_at DESC, id DESC";
+        let sql = select_tokens!("ORDER BY created_at DESC, id DESC");
         with_pool!(self, pool => sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect())
     }
 
@@ -183,8 +191,7 @@ impl Store {
     ///
     /// When the query fails or the row no longer decodes.
     pub async fn token_by_hash(&self, hash: &str) -> Result<Option<ApiToken>> {
-        let sql =
-            "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens WHERE hash = $1";
+        let sql = select_tokens!("WHERE hash = $1");
         with_pool!(self, pool => {
             sqlx::query(sql).bind(hash).fetch_optional(pool).await?.as_ref().map(decode).transpose()
         })

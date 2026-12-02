@@ -14,6 +14,21 @@ const UPSERT_STATE: &str = "INSERT INTO monitor_state (monitor_id, health, attem
      VALUES ($1, $2, $3) \
      ON CONFLICT (monitor_id) DO UPDATE SET health = excluded.health, attempt = excluded.attempt";
 
+/// `SELECT <the columns decode reads> FROM beats ` followed by `$rest`, as
+/// one string literal: the column list is written once, here, beside the
+/// decoder that reads the columns by name. The rollup job reads beats with it
+/// too.
+macro_rules! select_beats {
+    ($rest:literal) => {
+        concat!(
+            "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
+             FROM beats ",
+            $rest
+        )
+    };
+}
+pub(crate) use select_beats;
+
 pub(crate) fn decode(row: &impl Columns) -> Result<Beat> {
     let message: Option<String> = row.col("message")?;
     let latency: Option<i64> = row.col("latency_us")?;
@@ -77,8 +92,7 @@ impl Store {
     ///
     /// When the query fails or a stored beat no longer decodes.
     pub async fn latest_beats(&self, id: &MonitorId, limit: u32) -> Result<Vec<Beat>> {
-        let sql = "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
-                   FROM beats WHERE monitor_id = $1 ORDER BY at DESC, id DESC LIMIT $2";
+        let sql = select_beats!("WHERE monitor_id = $1 ORDER BY at DESC, id DESC LIMIT $2");
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(id.as_str())
