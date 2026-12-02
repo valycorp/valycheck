@@ -1,10 +1,10 @@
 ---
 id: TASK-0105
 title: 'ERR-10: valycheck-core public API returns Result<_, String> in seven places'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - error-handling
@@ -22,7 +22,7 @@ dedup_key: 'ERR-10:crates/core:public-api'
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-**File**: 
+**File**:
 - `crates/core/src/assert.rs:73` `Assertion::evaluate -> Result<(), String>`
 - `crates/core/src/assert.rs:141` `SnmpExpect::evaluate -> Result<(), String>`
 - `crates/core/src/assert.rs:245` `cert_expires_after -> Result<(), String>`
@@ -38,14 +38,18 @@ dedup_key: 'ERR-10:crates/core:public-api'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Rule violations from `Monitor::check_rules`, `Check::check_rules`, `check_labels` and `TryFrom<MonitorDef>` are a named error type implementing `std::error::Error` + `Display` with the current messages
-- [ ] #2 Assertion/expectation failures from `Assertion::evaluate`, `SnmpExpect::evaluate` and `cert_expires_after` are a named type (or enum) whose `Display` yields the current stable reason strings
-- [ ] #3 No `pub` function in `valycheck-core` returns `Result<_, String>`; callers in `src/config.rs`, `crates/web` and `crates/checks` are updated
-- [ ] #4 Existing reason-string and error-message tests pass unchanged
+- [x] #1 Rule violations from `Monitor::check_rules`, `Check::check_rules`, `check_labels` and `TryFrom<MonitorDef>` are a named error type implementing `std::error::Error` + `Display` with the current messages
+- [x] #2 Assertion/expectation failures from `Assertion::evaluate`, `SnmpExpect::evaluate` and `cert_expires_after` are a named type (or enum) whose `Display` yields the current stable reason strings
+- [x] #3 No `pub` function in `valycheck-core` returns `Result<_, String>`; callers in `src/config.rs`, `crates/web` and `crates/checks` are updated
+- [x] #4 Existing reason-string and error-message tests pass unchanged
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: RuleError (crates/core/src/rule.rs) for check_rules/check_labels/TryFrom<MonitorDef>, DownReason (crates/core/src/assert.rs) for evaluate/cert_expires_after. Callers in src/config.rs, crates/web and crates/checks updated. AC4: every message is unchanged; tests that compared against String now compare the error via to_string(), with the same expected text.
+
 <!-- SECTION:NOTES:END -->

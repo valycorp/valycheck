@@ -1,10 +1,10 @@
 ---
 id: TASK-0134
 title: 'ERR-10: StatusPage::check and Slug parsing return String errors in the public API'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - idioms
@@ -29,12 +29,16 @@ dedup_key: 'ERR-10:crates/web/src/status.rs:StatusPage'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Slug` parsing, `StatusPage::check` and `check_credentials` return small error enums (or structs) implementing `std::error::Error` and `Display`, with the current wording kept in `Display`
-- [ ] #2 The `# Errors` sections name the variants
+- [x] #1 `Slug` parsing, `StatusPage::check` and `check_credentials` return small error enums (or structs) implementing `std::error::Error` and `Display`, with the current wording kept in `Display`
+- [x] #2 The `# Errors` sections name the variants
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+Added InvalidSlug, InvalidStatusPage and InvalidCredentials (Display keeps the wording, std::error::Error), re-exported at the crate root. Binary callers (src/config.rs, src/admin.rs) compile unchanged.
+
 <!-- SECTION:NOTES:END -->

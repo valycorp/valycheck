@@ -12,9 +12,10 @@ use valycheck_core::{
 
 use valycheck_store::Scope;
 
-use super::{Metrics, series_labels};
+use super::{Metrics, exposition, series_labels, states};
+use crate::api::HEALTHS;
 use crate::router;
-use crate::test_support::state;
+use crate::test_support::{capture_logs, state};
 use crate::tokens::issue;
 
 /// `GET uri` on a router over `state`: the status, content type and body.
@@ -97,6 +98,7 @@ async fn monitors_snapshot() {
             headers: BTreeMap::new(),
             timeout: "10s".parse().unwrap(),
             tls: TlsPolicy::Verify,
+            follow_redirects: valycheck_core::FollowRedirects::SameHost,
             assertions: Vec::new(),
         }),
     );
@@ -108,7 +110,7 @@ async fn monitors_snapshot() {
     let fresh = monitor(
         "fresh",
         &[],
-        Check::Ping(PingCheck { host: "10.0.0.1".to_owned(), count: std::num::NonZeroU8::MIN }),
+        Check::Ping(PingCheck { host: "10.0.0.1".to_owned(), count: std::num::NonZero::<u8>::MIN }),
     );
     let cron = monitor("cron", &[], Check::Push(PushCheck { token: "t".to_owned(), grace: None }));
     for m in [&api, &db, &fresh, &cron] {
@@ -254,4 +256,41 @@ async fn the_metrics_token_and_api_tokens_both_pass() {
             "{authorization:?}"
         );
     }
+}
+
+#[test]
+fn the_health_states_are_one_per_variant() {
+    let states: Vec<_> = states().collect();
+    assert_eq!(states, ["up", "pending", "down", "maintenance", "paused"]);
+    // Adding a `Health` variant breaks this match until it is given a
+    // position, and `HEALTHS` must hold it there for this to pass.
+    let position = |health: Health| match health {
+        Health::Up => 0,
+        Health::Pending { .. } => 1,
+        Health::Down => 2,
+        Health::Maintenance => 3,
+        Health::Paused => 4,
+    };
+    let positions: Vec<usize> = HEALTHS.into_iter().map(position).collect();
+    assert_eq!(positions, (0..HEALTHS.len()).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_encoding_failure_is_logged() {
+    let (_guard, logs) = capture_logs();
+    let response = exposition(Err(std::fmt::Error));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(logs.text().contains("cannot encode the metrics"), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn a_store_failure_during_a_scrape_is_logged() {
+    let (state, _dir) = state().await;
+    let state = state.with_metrics_token("s3cret");
+    state.store.close().await;
+    let (_guard, logs) = capture_logs();
+    let status = get_with(state, "/metrics/monitors", Some("Bearer s3cret")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = logs.text();
+    assert!(logs.contains("cannot read the monitors for a scrape"), "{logs}");
 }

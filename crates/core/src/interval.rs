@@ -54,13 +54,7 @@ impl FromStr for Interval {
     }
 }
 
-impl TryFrom<String> for Interval {
-    type Error = ParseError;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        s.parse()
-    }
-}
+crate::parse::serde_via_string!(Interval);
 
 impl fmt::Display for Interval {
     /// The friendly form, such as `30s` or `1h 30m`.
@@ -69,12 +63,6 @@ impl fmt::Display for Interval {
             Ok(signed) => write!(f, "{signed:#}"),
             Err(_) => write!(f, "{}s", self.0.as_secs()),
         }
-    }
-}
-
-impl From<Interval> for String {
-    fn from(interval: Interval) -> Self {
-        interval.to_string()
     }
 }
 

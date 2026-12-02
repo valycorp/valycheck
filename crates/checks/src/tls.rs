@@ -1,16 +1,22 @@
 //! TLS for the checks that speak their protocol themselves over TCP (SMTP,
-//! Redis, MQTT): tokio-rustls on the ring provider, verifying the server
-//! certificate with the platform verifier as the HTTP check's reqwest does,
-//! unless the check's policy is `insecure`.
+//! Redis, MQTT, WebSocket): tokio-rustls on the ring provider, verifying the
+//! server certificate with the platform verifier as the HTTP check's reqwest
+//! does, unless the check's policy is `insecure`.
+//!
+//! This is the crate's one TLS client setup and its one verifier that accepts
+//! any certificate, so the `insecure` policy means the same for every check.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    fmt, io,
+    sync::{Arc, LazyLock},
+};
 
 use jiff::Timestamp;
 use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
-    pki_types::{CertificateDer, ServerName, UnixTime},
+    pki_types::{CertificateDer, InvalidDnsNameError, ServerName, UnixTime},
 };
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
@@ -19,31 +25,71 @@ use valycheck_core::TlsPolicy;
 
 use crate::not_after;
 
-/// One TLS configuration per certificate policy, built on first use.
-static VERIFYING: LazyLock<Result<Arc<ClientConfig>, String>> =
-    LazyLock::new(|| config(TlsPolicy::Verify));
-static INSECURE: LazyLock<Result<Arc<ClientConfig>, String>> =
-    LazyLock::new(|| config(TlsPolicy::Insecure));
+/// The application protocol the client offers in the handshake (ALPN).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Alpn {
+    /// None: the protocol is implied by the port (SMTP, Redis, MQTT).
+    None,
+    /// HTTP/1.1, which a WebSocket upgrade is.
+    Http1,
+}
 
-/// The TLS handshake on `tcp` with `host`, checking its certificate as
-/// `policy` says. The error is the reason the check is down.
+/// A TLS configuration, or why it could not be built.
+type Config = Result<Arc<ClientConfig>, rustls::Error>;
+
+/// One TLS configuration per ALPN offer and certificate policy, built on
+/// first use.
+static VERIFYING: LazyLock<Config> = LazyLock::new(|| config(TlsPolicy::Verify, Alpn::None));
+static INSECURE: LazyLock<Config> = LazyLock::new(|| config(TlsPolicy::Insecure, Alpn::None));
+static VERIFYING_HTTP1: LazyLock<Config> = LazyLock::new(|| config(TlsPolicy::Verify, Alpn::Http1));
+static INSECURE_HTTP1: LazyLock<Config> =
+    LazyLock::new(|| config(TlsPolicy::Insecure, Alpn::Http1));
+
+/// Why a TLS connection could not be made; its `Display` is the reason the
+/// check is down.
+#[derive(Debug)]
+pub(crate) enum Error {
+    /// The client configuration could not be built.
+    Setup(rustls::Error),
+    /// The host is not a name or address TLS can check a certificate for.
+    ServerName { host: String, source: InvalidDnsNameError },
+    /// The handshake failed, a rejected certificate included.
+    Handshake(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setup(err) => write!(f, "cannot set up TLS: {err}"),
+            Self::ServerName { host, source } => {
+                write!(f, "`{host}` is no TLS server name: {source}")
+            }
+            Self::Handshake(err) => write!(f, "TLS handshake failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The TLS handshake on `tcp` with `host`, offering `alpn` and checking its
+/// certificate as `policy` says.
 pub(crate) async fn connect(
     tcp: TcpStream,
     host: &str,
     policy: TlsPolicy,
-) -> Result<TlsStream<TcpStream>, String> {
-    let config = match policy {
-        TlsPolicy::Verify => &*VERIFYING,
-        TlsPolicy::Insecure => &*INSECURE,
+    alpn: Alpn,
+) -> Result<TlsStream<TcpStream>, Error> {
+    let config = match (policy, alpn) {
+        (TlsPolicy::Verify, Alpn::None) => &*VERIFYING,
+        (TlsPolicy::Insecure, Alpn::None) => &*INSECURE,
+        (TlsPolicy::Verify, Alpn::Http1) => &*VERIFYING_HTTP1,
+        (TlsPolicy::Insecure, Alpn::Http1) => &*INSECURE_HTTP1,
     };
-    let config = config.as_ref().map_err(|e| format!("cannot set up TLS: {e}"))?;
+    let config = config.as_ref().map_err(|err| Error::Setup(err.clone()))?;
     let name = ServerName::try_from(host)
-        .map_err(|e| format!("`{host}` is no TLS server name: {e}"))?
+        .map_err(|source| Error::ServerName { host: host.to_owned(), source })?
         .to_owned();
-    TlsConnector::from(Arc::clone(config))
-        .connect(name, tcp)
-        .await
-        .map_err(|e| format!("TLS handshake failed: {e}"))
+    TlsConnector::from(Arc::clone(config)).connect(name, tcp).await.map_err(Error::Handshake)
 }
 
 /// When the server's certificate expires, if it sent one that parses.
@@ -52,20 +98,20 @@ pub(crate) fn expiry(tls: &TlsStream<TcpStream>) -> Option<Timestamp> {
     session.peer_certificates()?.first().and_then(|cert| not_after(cert))
 }
 
-fn config(policy: TlsPolicy) -> Result<Arc<ClientConfig>, String> {
+fn config(policy: TlsPolicy, alpn: Alpn) -> Config {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?;
-    let config = match policy {
-        TlsPolicy::Verify => {
-            builder.with_platform_verifier().map_err(|e| e.to_string())?.with_no_client_auth()
-        }
+        .with_safe_default_protocol_versions()?;
+    let mut config = match policy {
+        TlsPolicy::Verify => builder.with_platform_verifier()?.with_no_client_auth(),
         TlsPolicy::Insecure => builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
             .with_no_client_auth(),
     };
+    if alpn == Alpn::Http1 {
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    }
     Ok(Arc::new(config))
 }
 

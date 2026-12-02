@@ -79,3 +79,6 @@ valycheck_http_request_duration_seconds_count{method="GET",route="/healthz"} 1
 # HELP valycheck_notifications_total Notifications sent, by receiver and result (success or failure).
 # TYPE valycheck_notifications_total counter
 valycheck_notifications_total{receiver="oncall-mail",result="failure"} 1
+# HELP valycheck_alerting_missed_events_total Scheduler events alerting fell behind on and missed, each gap followed by a resync from the store.
+# TYPE valycheck_alerting_missed_events_total counter
+valycheck_alerting_missed_events_total 0

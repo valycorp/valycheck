@@ -24,13 +24,17 @@ pub enum Error {
         /// Why it failed.
         reason: String,
     },
-    /// A file monitor's name is already used by a monitor created in the UI.
+    /// Another monitor already has this name, which monitors cannot share:
+    /// a UI monitor, for a file monitor being upserted, or any other monitor,
+    /// for a monitor being inserted or renamed.
     NameTaken(String),
     /// A monitor passed as file-sourced is not.
     NotFromFile(MonitorId),
     /// The backend in use cannot do this, such as a `VACUUM INTO` backup
     /// on Postgres; the text says what to do instead.
     Unsupported(&'static str),
+    /// A token to store has no scopes; it needs at least one.
+    NoScopes,
     /// A backup could not be written to `path`.
     Backup {
         /// The backup file asked for.
@@ -58,31 +62,24 @@ impl fmt::Display for Error {
             Self::Corrupt { column, reason } => write!(f, "corrupt value in `{column}`: {reason}"),
             Self::Encode { what, reason } => write!(f, "cannot encode {what}: {reason}"),
             Self::NameTaken(name) => {
-                write!(f, "monitor name `{name}` is already used by a monitor created in the UI")
+                write!(f, "monitor name `{name}` is already used by another monitor")
             }
             Self::NotFromFile(id) => write!(f, "monitor `{id}` is not declared in the config file"),
             Self::Backup { path, source } => {
                 write!(f, "cannot back up to {}: {source}", path.display())
             }
             Self::Unsupported(what) => f.write_str(what),
+            Self::NoScopes => f.write_str("a token needs at least one scope"),
         }
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Db(e) => Some(e),
-            Self::Migrate(e) => Some(e),
-            Self::Backup { source, .. } => Some(source),
-            Self::Corrupt { .. }
-            | Self::Encode { .. }
-            | Self::NameTaken(_)
-            | Self::NotFromFile(_)
-            | Self::Unsupported(_) => None,
-        }
-    }
-}
+/// The message of every variant already says what went wrong underneath
+/// (`database error: <the sqlx error>`), as callers log store errors with
+/// `{e}`; so no variant returns that cause again as its source, which would
+/// make a chain printer (`anyhow`'s `{:#}`, a tracing error layer) show it
+/// twice.
+impl std::error::Error for Error {}
 
 impl From<sqlx::Error> for Error {
     fn from(e: sqlx::Error) -> Self {
@@ -93,5 +90,22 @@ impl From<sqlx::Error> for Error {
 impl From<sqlx::migrate::MigrateError> for Error {
     fn from(e: sqlx::migrate::MigrateError) -> Self {
         Self::Migrate(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    #[test]
+    fn a_backup_error_says_its_cause_once() {
+        let err = Error::Backup {
+            path: PathBuf::from("/backups/copy.db"),
+            source: io::Error::new(io::ErrorKind::AlreadyExists, "file exists"),
+        };
+        assert_eq!(err.to_string(), "cannot back up to /backups/copy.db: file exists");
+        assert!(err.source().is_none(), "the message carries the cause");
     }
 }

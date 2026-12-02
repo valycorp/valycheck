@@ -1,10 +1,10 @@
 ---
 id: TASK-0141
 title: 'TEST-6: the concurrency guarantees documented for TOTP acceptance, enrolment and the rollup jobs have no test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:41'
 labels:
   - code-review-rust
   - test-quality
@@ -30,9 +30,10 @@ dedup_key: 'TEST-6:crates/store/src/totp.rs:Store::accept_totp_step'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A suite case fires N concurrent `accept_totp_step` calls for one step and asserts exactly one returns true, on both backends
-- [ ] #2 A suite case runs concurrent `enable_totp` calls with different keys and asserts one wins and the stored recovery codes belong to the stored key
-- [ ] #3 A suite case runs `roll_up` (and `prune`) concurrently and asserts the result equals a single run
+- [x] #1 A suite case fires N concurrent `accept_totp_step` calls for one step and asserts exactly one returns true, on both backends
+- [x] #2 A suite case runs concurrent `enable_totp` calls with different keys and asserts one wins and the stored recovery codes belong to the stored key
+- [x] #3 A suite case runs `roll_up` (and `prune`) concurrently and asserts the result equals a single run
+
 <!-- AC:END -->
 
 ## Implementation Notes

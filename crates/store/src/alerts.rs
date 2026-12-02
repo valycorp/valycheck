@@ -47,6 +47,29 @@ pub struct SendRecord {
     pub error: Option<String>,
 }
 
+/// `SELECT <the columns decode_alert reads> FROM alerts ` followed by
+/// `$rest`, as one string literal: the column list is written once, here,
+/// beside the decoder that reads the columns by name.
+macro_rules! select_alerts {
+    ($rest:literal) => {
+        concat!(
+            "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at FROM alerts ",
+            $rest
+        )
+    };
+}
+
+/// `SELECT <the columns decode_send reads> FROM notifications ` followed by
+/// `$rest`, as one string literal, as [`select_alerts!`] does for alerts.
+macro_rules! select_sends {
+    ($rest:literal) => {
+        concat!(
+            "SELECT receiver, group_key, at, firing, resolved, error FROM notifications ",
+            $rest
+        )
+    };
+}
+
 fn decode_alert(row: &impl Columns) -> Result<StoredAlert> {
     let labels: String = row.col("labels")?;
     let annotations: String = row.col("annotations")?;
@@ -124,8 +147,7 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn open_alerts(&self) -> Result<Vec<StoredAlert>> {
-        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
-                   FROM alerts WHERE ended_at IS NULL ORDER BY started_at, id";
+        let sql = select_alerts!("WHERE ended_at IS NULL ORDER BY started_at, id");
         with_pool!(self, pool => {
             sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_alert).collect()
         })
@@ -138,8 +160,8 @@ impl Store {
     ///
     /// When a query fails or a stored alert no longer decodes.
     pub async fn latest_alerts(&self, fingerprints: &[u64]) -> Result<Vec<StoredAlert>> {
-        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
-                   FROM alerts WHERE fingerprint = $1 ORDER BY started_at DESC, id DESC LIMIT 1";
+        let sql =
+            select_alerts!("WHERE fingerprint = $1 ORDER BY started_at DESC, id DESC LIMIT 1");
         let mut out = Vec::with_capacity(fingerprints.len());
         for fp in fingerprints {
             let alert = with_pool!(self, pool => {
@@ -192,9 +214,10 @@ impl Store {
     pub async fn last_sends(&self) -> Result<Vec<SendRecord>> {
         // `firing` is always written by `fingerprints_to_db`, so an empty list
         // is exactly `[]` on either backend.
-        let sql = "SELECT receiver, group_key, at, firing, resolved, error FROM notifications \
-                   WHERE id IN (SELECT max(id) FROM notifications WHERE error IS NULL \
-                   GROUP BY receiver, group_key) AND firing <> '[]' ORDER BY id";
+        let sql = select_sends!(
+            "WHERE id IN (SELECT max(id) FROM notifications WHERE error IS NULL \
+             GROUP BY receiver, group_key) AND firing <> '[]' ORDER BY id"
+        );
         with_pool!(self, pool => {
             sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_send).collect()
         })
@@ -206,8 +229,7 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn alert_history(&self, limit: u32) -> Result<Vec<StoredAlert>> {
-        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
-                   FROM alerts ORDER BY started_at DESC, id DESC LIMIT $1";
+        let sql = select_alerts!("ORDER BY started_at DESC, id DESC LIMIT $1");
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(i64::from(limit))
@@ -226,8 +248,8 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn resolved_alerts(&self, limit: u32) -> Result<Vec<StoredAlert>> {
-        let sql = "SELECT monitor_id, fingerprint, labels, annotations, started_at, ended_at \
-                   FROM alerts WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT $1";
+        let sql =
+            select_alerts!("WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT $1");
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(i64::from(limit))
@@ -246,8 +268,7 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn sends_to(&self, receiver: &str, limit: u32) -> Result<Vec<SendRecord>> {
-        let sql = "SELECT receiver, group_key, at, firing, resolved, error FROM notifications \
-                   WHERE receiver = $1 ORDER BY id DESC LIMIT $2";
+        let sql = select_sends!("WHERE receiver = $1 ORDER BY id DESC LIMIT $2");
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(receiver)
@@ -266,7 +287,7 @@ pub(crate) mod tests {
     use valycheck_core::{Monitor, TcpCheck};
 
     use super::*;
-    use crate::test_support::TestDb;
+    use crate::test_support::{TestDb, Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -335,7 +356,7 @@ pub(crate) mod tests {
         async fn two_open_episodes_of_one_fingerprint_are_refused(db) {
             let store = with_monitor(db).await;
             store.save_alert(&alert(1, 0)).await.unwrap();
-            assert!(store.save_alert(&alert(1, 30)).await.is_err());
+            assert_violates(store.save_alert(&alert(1, 30)).await, Violation::Unique);
         }
 
         async fn last_sends_are_the_latest_successes_still_firing(db) {

@@ -22,7 +22,7 @@ clap.workspace = true
 jiff.workspace = true
 rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -103,6 +103,7 @@ serde_json = "1.0.154"
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
 surge-ping = "0.9.1"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", default-features = false }
@@ -120,6 +121,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 url = "2.5.9"
 x509-cert = { version = "0.3.1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = 3
@@ -133,7 +135,7 @@ strip = "symbols"      # Smaller binaries
 inherits = "release"
 
 # Tuned for build cost, not runtime. No incremental: sccache
-# (.cargo/config.toml) cannot cache incremental compilations. No debuginfo:
+# (mise.toml [env]) cannot cache incremental compilations. No debuginfo:
 # it is most of target/'s size and backtraces still name functions. `test`
 # inherits all of this, so build and test share one set of artifacts.
 [profile.dev]
@@ -152,7 +154,7 @@ cargo-edit = { description = "Dependency edits and the upgrade check `ops deps` 
 cargo-deny = { description = "Advisories, licenses, bans and sources, as configured by deny.toml. Usage: cargo deny check." }
 cargo-llvm-cov = { description = "Check for code coverage. Usage: cargo llvm-cov.", rustup-component = "llvm-tools-preview" }
 trivy = { description = "Security scans `ops sec` runs, as configured by trivy.yaml. Usage: trivy fs ." }
-sccache = { description = "Compilation cache; `.cargo/config.toml` sets it as the rustc-wrapper, so every build needs it. Usage: sccache --show-stats." }
+sccache = { description = "Compilation cache; mise.toml's [env] sets it as the rustc wrapper wherever mise is active. Usage: sccache --show-stats." }
 
 [workspace.metadata.project]
 name = "valycheck"

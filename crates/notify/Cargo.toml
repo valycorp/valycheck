@@ -36,10 +36,13 @@ tokio-util.workspace = true
 tracing.workspace = true
 valycheck-core.workspace = true
 valycheck-store.workspace = true
+# Wipes `Secret` (webhook and SMTP passwords) when it is dropped.
+zeroize.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
 insta.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 toml.workspace = true

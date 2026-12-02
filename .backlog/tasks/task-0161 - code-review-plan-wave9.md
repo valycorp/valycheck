@@ -1,10 +1,10 @@
 ---
 id: TASK-0161
 title: 'code-review-plan-wave9'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:23'
 labels:
   - code-review-wave
 dependencies:
@@ -51,4 +51,8 @@ Grouping: valycheck-web auth and HTTP security: rate limiter, argon2 bound, cons
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0162 (crates/web/src/lib.rs, crates/web/src/metrics.rs)
+
+Branch: code-review/TASK-0161
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0161
+
 <!-- SECTION:NOTES:END -->

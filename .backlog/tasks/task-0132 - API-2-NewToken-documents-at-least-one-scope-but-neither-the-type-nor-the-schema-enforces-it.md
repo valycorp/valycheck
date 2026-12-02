@@ -1,10 +1,10 @@
 ---
 id: TASK-0132
 title: 'API-2: NewToken documents "at least one" scope, but neither the type nor the schema enforces it'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - structure
@@ -29,12 +29,16 @@ dedup_key: 'API-2:crates/store/src/tokens.rs:NewToken'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Either the invariant is enforced (constructor or check in `insert_token` returning a typed error, with a test) or the "at least one" claim is removed from the docs
-- [ ] #2 `insert_token`'s `# Errors` section matches what is enforced
+- [x] #1 Either the invariant is enforced (constructor or check in `insert_token` returning a typed error, with a test) or the "at least one" claim is removed from the docs
+- [x] #2 `insert_token`'s `# Errors` section matches what is enforced
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+insert_token returns the new Error::NoScopes for an empty scope list (tested in the_table_checks_refuse_bad_tokens); its # Errors section and the NewToken.scopes doc say so.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0113
 title: 'VER-8: PingCheck uses the NonZeroU8 alias instead of NonZero<u8>'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - idioms
@@ -29,11 +29,15 @@ dedup_key: 'VER-8:crates/core/src/check.rs:PingCheck'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `PingCheck::count` and `default_ping_count` are spelled `NonZero<u8>`, importing `std::num::NonZero`; users in other crates still compile
+- [x] #1 `PingCheck::count` and `default_ping_count` are spelled `NonZero<u8>`, importing `std::num::NonZero`; users in other crates still compile
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: PingCheck.count and default_ping_count use NonZero<u8>; other crates still compile.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0075
 title: 'ASYNC-6: SMTP sends have no explicit deadline; Mailer relies on lettre implicit per-operation timeout'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:16'
 labels:
   - code-review-rust
   - async
@@ -30,12 +30,16 @@ dedup_key: 'ASYNC-6:crates/notify/src/email.rs:Mailer::with_env'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An SMTP send has an explicit overall deadline (named const default, optionally configurable in `[smtp]`), reported as a distinct timeout error
-- [ ] #2 A test with a fake SMTP server that never answers asserts the send fails at the deadline
+- [x] #1 An SMTP send has an explicit overall deadline (named const default, optionally configurable in `[smtp]`), reported as a distinct timeout error
+- [x] #2 A test with a fake SMTP server that never answers asserts the send fails at the deadline
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0156: DEFAULT_SMTP_TIMEOUT (30s), optional `timeout` in [smtp] (Smtp::timeout), Mailer::send wraps the transport send in tokio::time::timeout and reports "SMTP host:port: timed out after <d>". Documented in examples/valycheck.toml. Test: email::tests::a_server_that_never_answers_fails_the_send_at_the_deadline.
+
 <!-- SECTION:NOTES:END -->

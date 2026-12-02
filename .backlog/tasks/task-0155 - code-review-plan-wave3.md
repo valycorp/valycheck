@@ -1,10 +1,10 @@
 ---
 id: TASK-0155
 title: 'code-review-plan-wave3'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:40'
 labels:
   - code-review-wave
 dependencies:
@@ -45,4 +45,8 @@ Grouping: valycheck-checks: redirect policy and test quality (capability-gated t
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0154 (crates/checks/src/http.rs, crates/checks/src/mqtt.rs, crates/checks/src/ping.rs, crates/checks/src/redis.rs, crates/checks/src/smtp.rs)
+
+Branch: code-review/TASK-0155
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0155
+
 <!-- SECTION:NOTES:END -->

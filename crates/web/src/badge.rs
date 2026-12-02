@@ -18,9 +18,9 @@ use maud::Markup;
 use valycheck_core::{Health, Monitor, MonitorId, Rollup};
 use valycheck_store::{ChartRange, Store};
 
-use crate::AppState;
 use crate::views::badge::{Color, badge};
 use crate::views::monitors::{format_latency, format_percent};
+use crate::{AppState, list};
 
 /// The uptime ranges, as named in the badge's address and label.
 const RANGES: [(&str, ChartRange); 4] = [
@@ -61,7 +61,7 @@ impl IntoResponse for Failure {
         let status = match self {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Store(e) => {
-                tracing::error!("cannot draw a badge: {e}");
+                tracing::error!(error = %e, "cannot draw a badge");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
@@ -100,11 +100,7 @@ async fn merged(
     range: ChartRange,
     now: Timestamp,
 ) -> Result<Rollup, Failure> {
-    let mut total = Rollup::default();
-    for bucket in store.rollups(id, range, now).await? {
-        total.merge(&bucket.rollup);
-    }
-    Ok(total)
+    Ok(list::merged(&store.rollups(id, range, now).await?))
 }
 
 /// `GET /badge/{id}/status.svg`.

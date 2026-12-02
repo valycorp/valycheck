@@ -56,8 +56,9 @@ enum Level {
 }
 
 /// The SQL `$head <table> $tail` for each level's table, as static text.
+/// `$head` is a literal or `select_rollups_from!()`.
 macro_rules! per_level {
-    ($level:expr, $head:literal, $tail:literal) => {
+    ($level:expr, $head:expr, $tail:literal) => {
         match $level {
             Level::Minutely => concat!($head, "rollup_minutely", $tail),
             Level::Hourly => concat!($head, "rollup_hourly", $tail),
@@ -175,6 +176,15 @@ fn count(row: &impl Columns, column: &'static str) -> Result<u32> {
     u32::try_from(row.col::<i64>(column)?).map_err(|e| Error::corrupt(column, e))
 }
 
+/// `SELECT <the columns decode_rollup reads> FROM `, for [`per_level!`] to
+/// name the level's table after: the column list is written once, here,
+/// beside the decoder that reads the columns by name.
+macro_rules! select_rollups_from {
+    () => {
+        "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM "
+    };
+}
+
 fn decode_rollup(row: &impl Columns) -> Result<(String, i64, Rollup)> {
     let counts: Vec<u32> = serde_json::from_str(&row.col::<String>("latency")?)
         .map_err(|e| Error::corrupt("latency", e))?;
@@ -255,14 +265,11 @@ macro_rules! rollup_steps {
             start: i64,
             end: i64,
         ) -> Result<Buckets> {
-            let rows = sqlx::query(
-                "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
-                 FROM beats WHERE at >= $1 AND at < $2",
-            )
-            .bind(start)
-            .bind(end)
-            .fetch_all(conn)
-            .await?;
+            let rows = sqlx::query(crate::beats::select_beats!("WHERE at >= $1 AND at < $2"))
+                .bind(start)
+                .bind(end)
+                .fetch_all(conn)
+                .await?;
             let mut buckets = Buckets::new();
             for row in &rows {
                 let beat = decode(row)?;
@@ -280,7 +287,7 @@ macro_rules! rollup_steps {
         ) -> Result<Buckets> {
             let rows = sqlx::query(per_level!(
                 source,
-                "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
+                select_rollups_from!(),
                 " WHERE bucket >= $1 AND bucket < $2"
             ))
             .bind(start)
@@ -433,9 +440,11 @@ mod postgres {
 
     /// The key of the advisory lock that runs of the rollup and retention
     /// jobs take, so they run one at a time, as on SQLite.
-    const LOCK: i64 = 0x7661_6c79_726f_6c6c; // "valyroll"
+    pub(super) const LOCK: i64 = 0x7661_6c79_726f_6c6c; // "valyroll"
 
-    /// A transaction holding the jobs' advisory lock until it ends.
+    /// A transaction holding the jobs' advisory lock until it ends. Waiting
+    /// for the lock fails after the session's `lock_timeout`
+    /// ([`crate::LOCK_TIMEOUT`]), so a run never waits forever on another.
     async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
         let mut tx = pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx).await?;
@@ -505,7 +514,7 @@ impl Store {
         let from = floor(time_to_db(now).saturating_sub(range.span_us()), level.width_us());
         let sql = per_level!(
             level,
-            "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM ",
+            select_rollups_from!(),
             " WHERE monitor_id = $1 AND bucket >= $2 ORDER BY bucket"
         );
         with_pool!(self, pool => {
@@ -526,10 +535,16 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use valycheck_core::{Beat, Health, Outcome, Verdict};
 
     use super::*;
-    use crate::{codec::health_to_db, monitors::tests::tcp, test_support::TestDb};
+    use crate::{
+        codec::health_to_db,
+        monitors::tests::tcp,
+        test_support::{TestDb, concurrently},
+    };
 
     /// 2026-01-01T00:00:00Z.
     const T0: i64 = 1_767_225_600_000_000;
@@ -776,6 +791,44 @@ pub(crate) mod tests {
             assert_eq!(raw_beats(&store).await, i64::try_from(unrolled).unwrap());
         }
 
+        async fn racing_runs_of_either_job_add_up_to_one_run(db) {
+            const RUNS: usize = 4;
+            let now = T0 + 3 * DAY_US;
+            let beats = synthetic(now, 60);
+            let retention = Duration::from_hours(24);
+            let once = seeded(db, &beats).await;
+            let rolled = once.roll_up(at(now)).await.unwrap();
+            let pruned = once.prune(at(now), retention).await.unwrap();
+            assert_ne!(rolled, RollupReport::default());
+            assert_ne!(pruned, PruneReport::default());
+
+            let raced = seeded(db, &beats).await;
+            let rolls = concurrently(RUNS, |_| {
+                let store = raced.clone();
+                async move { store.roll_up(at(now)).await.unwrap() }
+            })
+            .await;
+            let total = rolls.iter().fold(RollupReport::default(), |sum, run| RollupReport {
+                minutely: sum.minutely.saturating_add(run.minutely),
+                hourly: sum.hourly.saturating_add(run.hourly),
+                daily: sum.daily.saturating_add(run.daily),
+            });
+            assert_eq!(total, rolled, "no bucket is written twice: {rolls:?}");
+            let prunes = concurrently(RUNS, |_| {
+                let store = raced.clone();
+                async move { store.prune(at(now), retention).await.unwrap() }
+            })
+            .await;
+            let total = prunes.iter().fold(PruneReport::default(), |sum, run| PruneReport {
+                beats: sum.beats.saturating_add(run.beats),
+                minutely: sum.minutely.saturating_add(run.minutely),
+                hourly: sum.hourly.saturating_add(run.hourly),
+            });
+            assert_eq!(total, pruned, "{prunes:?}");
+            assert_eq!(all_levels(&raced).await, all_levels(&once).await);
+            assert_eq!(raw_beats(&raced).await, raw_beats(&once).await);
+        }
+
         async fn a_bad_histogram_is_corrupt(db) {
             let store = db.fresh().await;
             store.insert_monitor(&tcp("a")).await.unwrap();
@@ -785,7 +838,32 @@ pub(crate) mod tests {
             sqlx::query(sql).bind(T0).execute(pool).await.unwrap();
         });
             let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
-            assert!(matches!(chart, Err(Error::Corrupt { column: "latency", .. })));
+            assert_matches!(chart, Err(Error::Corrupt { column: "latency", .. }));
         }
+    }
+
+    /// On Postgres, a run that cannot get the jobs' advisory lock, held by
+    /// another run, fails after the lock timeout instead of waiting forever.
+    /// Run by the crate's Postgres test.
+    pub(crate) async fn a_run_blocked_on_the_lock_gives_up(db: &TestDb) {
+        let store = db.fresh().await;
+        let Pool::Postgres(pool) = &store.pool else { panic!("not Postgres") };
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(super::postgres::LOCK)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = store.roll_up(at(T0)).await.unwrap_err();
+        assert!(started.elapsed() >= crate::LOCK_TIMEOUT, "gave up early: {err}");
+        let lock_timeout = |e: &Error| match e {
+            Error::Db(sqlx::Error::Database(e)) => e.code().as_deref() == Some("55P03"),
+            _ => false,
+        };
+        assert!(lock_timeout(&err), "{err}");
+        other.rollback().await.unwrap();
+        store.roll_up(at(T0)).await.unwrap();
+        store.close().await;
     }
 }

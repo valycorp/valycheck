@@ -7,11 +7,12 @@
 
 use jiff::Timestamp;
 use maud::{Markup, html};
+use valycheck_notify::TEST_GROUP_KEY;
 use valycheck_store::{SendRecord, StoredAlert};
 
 use super::layout;
 use super::monitor_form::monitor_path;
-use crate::alerts::{EVENTS_URL, ReceiverInfo, TEST_GROUP_KEY};
+use crate::alerts::{EVENTS_URL, ReceiverInfo};
 
 /// The SSE event, and section, of the firing alerts.
 pub(crate) const FIRING_EVENT: &str = "firing";

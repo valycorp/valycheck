@@ -6,8 +6,11 @@
 //! its health, its 24-hour uptime and its hourly uptime bars. Ids, labels,
 //! check targets and latencies never reach the page.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -25,6 +28,11 @@ use crate::views::{self, status::Entry};
 
 /// The longest slug, in characters.
 const MAX_SLUG_CHARS: usize = 64;
+
+/// How long a status page's entries are served from memory before the store
+/// is read again. The page is public, so this bounds the queries anonymous
+/// clients can cause to one read per page per period.
+const ENTRIES_TTL: Duration = Duration::from_secs(10);
 
 /// The status page routes.
 pub(crate) fn routes() -> Router<AppState> {
@@ -64,22 +72,61 @@ impl StatusPage {
     ///
     /// # Errors
     ///
-    /// Says which rule the page breaks.
-    pub fn check(&self) -> Result<(), String> {
+    /// [`InvalidStatusPage::EmptyTitle`] for a blank title, or
+    /// [`InvalidStatusPage::ReservedLabel`] with the first matcher on a
+    /// reserved label.
+    pub fn check(&self) -> Result<(), InvalidStatusPage> {
         if self.title.trim().is_empty() {
-            return Err("the title is empty".to_owned());
+            return Err(InvalidStatusPage::EmptyTitle);
         }
-        if let Some(matcher) =
-            self.matchers.iter().find(|m| RESERVED_LABELS.contains(&m.name.as_str()))
-        {
-            return Err(format!(
-                "matcher `{matcher}`: `{}` is not a monitor label; status pages match monitor labels only",
-                matcher.name
-            ));
+        if let Some(matcher) = self.matchers.iter().find(|m| RESERVED_LABELS.contains(&m.name())) {
+            return Err(InvalidStatusPage::ReservedLabel(matcher.clone()));
         }
         Ok(())
     }
 }
+
+/// A rule a [`StatusPage`] breaks, from [`StatusPage::check`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InvalidStatusPage {
+    /// The title is blank.
+    EmptyTitle,
+    /// The matcher is on a reserved label, which monitors never carry.
+    ReservedLabel(Matcher),
+}
+
+impl fmt::Display for InvalidStatusPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyTitle => f.write_str("the title is empty"),
+            Self::ReservedLabel(matcher) => write!(
+                f,
+                "matcher `{matcher}`: `{}` is not a monitor label; status pages match monitor labels only",
+                matcher.name()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for InvalidStatusPage {}
+
+/// Why a string is not a [`Slug`]; holds the string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidSlug(String);
+
+impl fmt::Display for InvalidSlug {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid slug `{}`: use 1 to {MAX_SLUG_CHARS} lowercase letters, digits and `-`, \
+             not starting or ending with `-`",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidSlug {}
 
 /// A status page's address: 1 to 64 lowercase ASCII letters, digits and
 /// `-`, neither starting nor ending with `-`.
@@ -96,27 +143,23 @@ impl Slug {
 }
 
 impl FromStr for Slug {
-    type Err = String;
+    type Err = InvalidSlug;
 
+    /// # Errors
+    ///
+    /// [`InvalidSlug`] when `s` breaks the rules [`Slug`] names.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let valid = !s.is_empty()
             && s.chars().count() <= MAX_SLUG_CHARS
             && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
             && !s.starts_with('-')
             && !s.ends_with('-');
-        if valid {
-            Ok(Self(s.to_owned()))
-        } else {
-            Err(format!(
-                "invalid slug `{s}`: use 1 to {MAX_SLUG_CHARS} lowercase letters, digits and `-`, \
-                 not starting or ending with `-`"
-            ))
-        }
+        if valid { Ok(Self(s.to_owned())) } else { Err(InvalidSlug(s.to_owned())) }
     }
 }
 
 impl TryFrom<String> for Slug {
-    type Error = String;
+    type Error = InvalidSlug;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.parse()
@@ -129,15 +172,47 @@ impl fmt::Display for Slug {
     }
 }
 
-/// `GET /status/{slug}`: the page, or a public `404`.
+/// Each status page's entries as last read from the store, and when.
+#[derive(Debug, Default)]
+pub(crate) struct EntriesCache(Mutex<HashMap<Slug, Cached>>);
+
+/// A page's entries and when they were read.
+type Cached = (Instant, Arc<[Entry]>);
+
+impl EntriesCache {
+    /// `slug`'s entries if they were read less than [`ENTRIES_TTL`] before
+    /// `now`.
+    fn fresh(&self, slug: &Slug, now: Instant) -> Option<Arc<[Entry]>> {
+        let cached = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(slug).cloned();
+        let (read_at, entries) = cached?;
+        (now.saturating_duration_since(read_at) < ENTRIES_TTL).then_some(entries)
+    }
+
+    /// Keeps `entries`, read at `read_at`, as `slug`'s.
+    fn keep(&self, slug: &Slug, read_at: Instant, entries: Arc<[Entry]>) {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.insert(slug.clone(), (read_at, entries));
+    }
+}
+
+/// `GET /status/{slug}`: the page, or a public `404`. Its entries are read
+/// at most once per [`ENTRIES_TTL`].
 async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
     let Some(page) = state.status_pages.iter().find(|page| page.slug.as_str() == slug) else {
         return views::status::not_found().into_response();
     };
+    let read_at = Instant::now();
+    if let Some(entries) = state.status_cache.fresh(&page.slug, read_at) {
+        return views::status::page(page, &entries).into_response();
+    }
     match entries(&state.store, page, Timestamp::now()).await {
-        Ok(entries) => views::status::page(page, &entries).into_response(),
+        Ok(entries) => {
+            let entries: Arc<[Entry]> = entries.into();
+            state.status_cache.keep(&page.slug, read_at, Arc::clone(&entries));
+            views::status::page(page, &entries).into_response()
+        }
         Err(e) => {
-            tracing::error!("cannot render status page {slug}: {e}");
+            tracing::error!(slug = %page.slug, error = %e, "cannot render a status page");
             views::status::unavailable().into_response()
         }
     }
@@ -149,15 +224,12 @@ async fn entries(
     page: &StatusPage,
     now: Timestamp,
 ) -> valycheck_store::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for monitor in store.monitors().await? {
-        if !page.selects(&monitor.labels) {
-            continue;
-        }
+    let selected = store.monitors().await?.into_iter().filter(|m| page.selects(&m.labels));
+    let mut entries = list::per_monitor(selected, |monitor| async move {
         let status = Status::stored(store, &monitor.id).await?;
-        let row = list::row(store, &monitor, status, now).await?;
-        entries.push(Entry::from(row));
-    }
+        list::row(store, &monitor, status, now).await.map(Entry::from)
+    })
+    .await?;
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
 }
@@ -191,7 +263,9 @@ mod tests {
         }
         let long = "a".repeat(65);
         for bad in ["", "Prod", "a b", "-a", "a-", "a/b", "é", long.as_str()] {
-            assert!(bad.parse::<Slug>().is_err(), "{bad:?} accepted");
+            let error = bad.parse::<Slug>().unwrap_err();
+            assert_eq!(error, InvalidSlug(bad.to_owned()));
+            assert!(error.to_string().starts_with("invalid slug"), "{error}");
         }
     }
 
@@ -218,9 +292,12 @@ mod tests {
     #[test]
     fn check_rejects_blank_titles_and_reserved_labels() {
         let blank = page("slug = \"a\"\ntitle = \" \"");
-        assert!(blank.check().unwrap_err().contains("title"));
+        assert_eq!(blank.check(), Err(InvalidStatusPage::EmptyTitle));
+        assert_eq!(InvalidStatusPage::EmptyTitle.to_string(), "the title is empty");
         let reserved = page("slug = \"a\"\ntitle = \"A\"\nmatchers = [\"monitor = api\"]");
-        assert!(reserved.check().unwrap_err().contains("not a monitor label"));
+        let error = reserved.check().unwrap_err();
+        assert!(matches!(&error, InvalidStatusPage::ReservedLabel(m) if m.name() == "monitor"));
+        assert!(error.to_string().contains("not a monitor label"), "{error}");
         assert!(toml::from_str::<StatusPage>("slug = \"a\"\ntitle = \"A\"\nurl = \"x\"").is_err());
     }
 
@@ -259,5 +336,34 @@ matchers = ["env = prod"]"#,
         let (status, html) = get(app, "/status/nope").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!html.contains("logout"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_page_is_read_from_the_store_once_per_ttl() {
+        let (state, _dir) = state().await;
+        let store = state.store.clone();
+        store.insert_monitor(&monitor("first")).await.unwrap();
+        let app = router(state.with_status_pages(vec![page("slug = \"all\"\ntitle = \"All\"")]));
+        let (_, html) = get(app.clone(), "/status/all").await;
+        assert!(html.contains("first"), "{html}");
+
+        // Within the TTL the page is served as first read.
+        store.insert_monitor(&monitor("second")).await.unwrap();
+        let (status, html) = get(app, "/status/all").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("first") && !html.contains("second"), "{html}");
+    }
+
+    #[test]
+    fn cached_entries_expire_after_the_ttl() {
+        let cache = EntriesCache::default();
+        let slug: Slug = "a".parse().unwrap();
+        let read_at = Instant::now();
+        cache.keep(&slug, read_at, Arc::new([]));
+        assert!(cache.fresh(&slug, read_at).is_some());
+        let almost = ENTRIES_TTL.checked_sub(Duration::from_millis(1)).unwrap();
+        assert!(cache.fresh(&slug, read_at.checked_add(almost).unwrap()).is_some());
+        assert!(cache.fresh(&slug, read_at.checked_add(ENTRIES_TTL).unwrap()).is_none());
+        assert!(cache.fresh(&"b".parse().unwrap(), read_at).is_none());
     }
 }

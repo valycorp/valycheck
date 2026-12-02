@@ -7,12 +7,14 @@ branch_whitelist = ["main"]
 # GitHub's "Merge pull request #n from ..." is not a conventional commit.
 ignore_merge_commits = true
 skip_ci = "[skip ci]"
+# Only the commits since the last tag decide the next version and changelog.
+from_latest_tag = true
 
 pre_bump_hooks = [
     # Every crate takes the workspace version; this also updates Cargo.lock.
-    # .cargo/config.toml makes sccache the rustc wrapper, and forge's bump
-    # runner has no sccache: set-version runs `cargo metadata`, which probes
-    # rustc through the wrapper and fails. `env` because cog runs a hook
+    # mise.toml's [env] makes sccache the rustc wrapper where mise is active,
+    # and forge's bump runner has no sccache: set-version runs
+    # `cargo metadata`, which probes rustc through the wrapper and fails. `env` because cog runs a hook
     # without a shell.
     "env RUSTC_WRAPPER= cargo set-version {{version}}",
 ]

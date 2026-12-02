@@ -1,10 +1,10 @@
 ---
 id: TASK-0082
 title: 'CL-3: Clock derives wall time from a start-up reading plus monotonic elapsed and never resynchronizes'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:16'
 labels:
   - code-review-rust
   - cl
@@ -29,13 +29,17 @@ dedup_key: 'CL-3:crates/notify/src/dispatch.rs:Clock'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The production clock reads real wall time for `now()` (or periodically re-anchors `origin`), while tests keep a deterministic clock tied to tokio's paused time
-- [ ] #2 Timer deadlines (`Clock::instant`) are still computed against tokio's monotonic clock
-- [ ] #3 The remaining assumption, if any, is documented on `Clock`
+- [x] #1 The production clock reads real wall time for `now()` (or periodically re-anchors `origin`), while tests keep a deterministic clock tied to tokio's paused time
+- [x] #2 Timer deadlines (`Clock::instant`) are still computed against tokio's monotonic clock
+- [x] #3 The remaining assumption, if any, is documented on `Clock`
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0156: Clock is now Clock(Source) with Source::System (reads Timestamp::now() on every call) and Source::Tokio { origin, start } (tests, follows paused tokio time). Clock::instant computes Instant::now() + (at - now()), so deadlines stay tokio-monotonic. The remaining assumption (a wall-clock step while sleeping shifts that one wake-up, corrected on the next) is documented on Clock.
+
 <!-- SECTION:NOTES:END -->

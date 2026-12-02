@@ -11,13 +11,14 @@
 //! - [`authorize`] checks `Authorization: Bearer <token>` against the stored
 //!   tokens and a [`Scope`], and records the token's last use.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use axum::Router;
 use axum::extract::{Form, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use data_encoding::HEXLOWER;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use valycheck_store::{ApiToken, NewToken, Scope, Store};
@@ -45,7 +46,7 @@ impl Plain {
     fn generate() -> Result<Self, getrandom::Error> {
         let mut bytes = [0_u8; TOKEN_BYTES];
         getrandom::fill(&mut bytes)?;
-        Ok(Self(format!("{PREFIX}{}", hex(&bytes))))
+        Ok(Self(format!("{PREFIX}{}", HEXLOWER.encode(&bytes))))
     }
 
     /// The token, to show it.
@@ -60,18 +61,9 @@ impl fmt::Debug for Plain {
     }
 }
 
-/// `bytes` as lowercase hex.
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
 /// What the store keeps of `token`: its SHA-256, as lowercase hex.
 pub(crate) fn hash(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
+    HEXLOWER.encode(&Sha256::digest(token.as_bytes()))
 }
 
 /// Whether `token` looks like one valycheck makes, so a stray value costs
@@ -180,7 +172,7 @@ impl TokenForm {
 
 /// The store or the random source failed; the cause is logged, not shown.
 fn internal(cause: impl fmt::Display) -> Response {
-    tracing::error!("tokens page: {cause}");
+    tracing::error!(error = %cause, "tokens page failed");
     views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
         .into_response()
 }

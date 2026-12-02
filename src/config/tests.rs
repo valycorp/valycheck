@@ -59,8 +59,9 @@ fn defaults_apply_without_flags() {
     let s = settings(&[]);
     assert_eq!(s.listen, "127.0.0.1:3001".parse().unwrap());
     assert_eq!(s.data_dir, PathBuf::from("data"));
-    assert_eq!(s.log, "info");
+    assert_eq!(s.log.to_string(), "info");
     assert_eq!(s.base_url, None);
+    assert_eq!(s.trusted_proxies, Vec::<IpAddr>::new());
     assert_eq!(s.config, None);
     assert_eq!(s.retention.as_duration(), Duration::from_hours(30 * 24));
     assert!(s.secure_cookie);
@@ -77,18 +78,23 @@ fn flags_parse_into_types() {
         "--base-url=https://up.example.com",
         "--config=/etc/valycheck.toml",
         "--retention=720h",
+        "--trusted-proxy=10.0.0.1,::1",
     ]);
     assert_eq!(s.listen, "0.0.0.0:8080".parse().unwrap());
     assert_eq!(s.data_dir, PathBuf::from("/var/lib/valycheck"));
-    assert_eq!(s.base_url.as_deref(), Some("https://up.example.com"));
+    assert_eq!(s.base_url.as_ref().map(BaseUrl::as_str), Some("https://up.example.com"));
     assert_eq!(s.config, Some(PathBuf::from("/etc/valycheck.toml")));
     assert_eq!(s.retention.as_duration(), Duration::from_hours(720));
+    let proxies: Vec<IpAddr> = vec!["10.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+    assert_eq!(s.trusted_proxies, proxies);
 }
 
 #[test]
 fn bad_flag_values_are_rejected() {
     let parse = |arg: &str| Settings::try_parse_from(["valycheck", arg]).unwrap_err().to_string();
     assert!(parse("--listen=localhost").contains("--listen"));
+    assert!(parse("--base-url=up.example.com").contains("VALYCHECK_BASE_URL"));
+    assert!(parse("--trusted-proxy=proxy.local").contains("--trusted-proxy"));
     for bad in ["--retention=0d", "--retention=soon", "--retention=-1d"] {
         let err = parse(bad);
         assert!(err.contains("\"30d\""), "{bad}: {err}");
@@ -174,14 +180,12 @@ fn plan_example_parses_and_validates() {
     let Some(Receiver::Email(mail)) = alerting.receiver("oncall-mail") else {
         panic!("{alerting:?}");
     };
-    assert_eq!(mail.to, ["ops@example.com"]);
+    let to: Vec<String> = mail.to().iter().map(ToString::to_string).collect();
+    assert_eq!(to, ["ops@example.com"]);
     let [route] = alerting.routes().routes() else { panic!("{alerting:?}") };
     assert_eq!(route.receiver(), "oncall-mail");
     assert_eq!(route.timing().repeat, Duration::from_hours(4));
-    assert_eq!(
-        route.matchers(),
-        [Matcher { name: "env".to_owned(), op: MatchOp::Equal, value: "prod".to_owned() }]
-    );
+    assert_eq!(route.matchers(), [Matcher::new("env", MatchOp::Equal, "prod").unwrap()]);
 
     // The monitor's alert reaches the route.
     let alert = Alert::firing(&config.monitors[0], jiff::Timestamp::UNIX_EPOCH);
@@ -258,8 +262,8 @@ fn invalid_files_get_a_pointed_error() {
 
 #[test]
 fn load_names_the_file_in_its_errors() {
-    let dir = std::env::temp_dir().join(format!("valycheck-config-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let path = dir.join("bad.toml");
     fs::write(&path, format!("{API}{API}")).unwrap();
     let err = FileConfig::load(&path).unwrap_err().to_string();
@@ -267,7 +271,6 @@ fn load_names_the_file_in_its_errors() {
     let missing = dir.join("missing.toml");
     let err = FileConfig::load(&missing).unwrap_err().to_string();
     assert!(err.starts_with(&format!("cannot read {}: ", missing.display())), "{err}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -311,28 +314,26 @@ fn diff_ignores_ui_monitors() {
     assert_eq!(diff(&file, &ui).removed, vec![MonitorId::new("api")]);
 }
 
-#[test]
-fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
-    let dir = std::env::temp_dir().join(format!("valycheck-reload-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("valycheck.toml");
+#[tokio::test]
+async fn reload_swaps_a_valid_file_and_keeps_the_old_one_on_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("valycheck.toml");
     fs::write(&path, API).unwrap();
     let mut current = FileConfig::load(&path).unwrap();
 
     fs::write(&path, format!("{API}{DB}")).unwrap();
-    let d = reload(&mut current, &path).unwrap();
+    let d = reload(&mut current, &path).await.unwrap();
     assert_eq!(d.added.len(), 1);
     assert_eq!(current.monitors.len(), 2);
 
     let before = current.clone();
     fs::write(&path, format!("{DB}{DB}")).unwrap();
-    assert!(reload(&mut current, &path).is_err());
+    assert!(reload(&mut current, &path).await.is_err());
     assert_eq!(current, before);
 
     fs::remove_file(&path).unwrap();
-    assert!(matches!(reload(&mut current, &path), Err(ConfigError::Read { .. })));
+    assert!(matches!(reload(&mut current, &path).await, Err(ConfigError::Read { .. })));
     assert_eq!(current, before);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 const STATUS_PAGE: &str = r#"

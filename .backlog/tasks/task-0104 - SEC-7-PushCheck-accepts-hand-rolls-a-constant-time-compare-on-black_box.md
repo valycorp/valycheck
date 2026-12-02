@@ -1,10 +1,10 @@
 ---
 id: TASK-0104
 title: 'SEC-7: PushCheck::accepts hand-rolls a constant-time compare on black_box'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - security
@@ -31,13 +31,17 @@ dedup_key: 'SEC-7:crates/core/src/check.rs:PushCheck::accepts'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `PushCheck::accepts` compares with `subtle::ConstantTimeEq` (declared in `[workspace.dependencies]`) or an equivalent audited primitive, with no `black_box`
-- [ ] #2 The doc comment states only the guarantee the implementation provides
-- [ ] #3 Existing `accepts_only_the_exact_token` cases still pass
+- [x] #1 `PushCheck::accepts` compares with `subtle::ConstantTimeEq` (declared in `[workspace.dependencies]`) or an equivalent audited primitive, with no `black_box`
+- [x] #2 The doc comment states only the guarantee the implementation provides
+- [x] #3 Existing `accepts_only_the_exact_token` cases still pass
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: PushCheck::accepts uses subtle::ConstantTimeEq (subtle 2.6.1 in [workspace.dependencies], already in Cargo.lock); doc states only what subtle provides; accepts_only_the_exact_token passes.
+
 <!-- SECTION:NOTES:END -->

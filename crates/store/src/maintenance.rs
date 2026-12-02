@@ -87,6 +87,7 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_support::{Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -117,8 +118,9 @@ pub(crate) mod tests {
 
         async fn a_window_ending_before_it_starts_or_without_a_name_is_refused(db) {
             let store = db.fresh().await;
-            assert!(store.insert_window(&window("backwards", 100, 100)).await.is_err());
-            assert!(store.insert_window(&window("", 0, 100)).await.is_err());
+            let backwards = store.insert_window(&window("backwards", 100, 100)).await;
+            assert_violates(backwards, Violation::Check);
+            assert_violates(store.insert_window(&window("", 0, 100)).await, Violation::Check);
         }
     }
 }

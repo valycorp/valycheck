@@ -6,11 +6,10 @@
 //! immutable; any other request (no `v`, or one from an older build) must be
 //! revalidated, which the `ETag` turns into a cheap `304 Not Modified`.
 
-use std::fmt::Write as _;
-
 use axum::extract::Path;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use data_encoding::HEXLOWER;
 use rust_embed::{Embed, EmbeddedFile};
 
 use crate::views;
@@ -67,16 +66,7 @@ pub fn url(name: &str) -> String {
 /// The first 8 bytes of the file's sha256, as hex: short, and enough to tell
 /// two builds' copies apart.
 fn version(file: &EmbeddedFile) -> String {
-    hex(file.metadata.sha256_hash().get(..8).unwrap_or_default())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        // Writing to a String cannot fail.
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    HEXLOWER.encode(file.metadata.sha256_hash().get(..8).unwrap_or_default())
 }
 
 /// Whether an `If-None-Match` header matches `etag` (weak comparison, as for
@@ -97,7 +87,7 @@ pub async fn serve(Path(path): Path<String>, uri: Uri, headers: HeaderMap) -> Re
     let (Some(kind), Some(file)) = (Kind::of(&path), Assets::get(&path)) else {
         return views::not_found().await.into_response();
     };
-    let etag = format!("\"{}\"", hex(&file.metadata.sha256_hash()));
+    let etag = format!("\"{}\"", HEXLOWER.encode(&file.metadata.sha256_hash()));
     let current = uri.query() == Some(format!("v={}", version(&file)).as_str());
     let cache = if current { IMMUTABLE } else { REVALIDATE };
     let not_modified =
@@ -116,7 +106,7 @@ mod tests {
     use axum::response::Response;
     use tower::ServiceExt;
 
-    use super::{Assets, HTMX, HTMX_SSE, STYLESHEET, hex, url};
+    use super::{Assets, HEXLOWER, HTMX, HTMX_SSE, STYLESHEET, url};
     use crate::router;
     use crate::test_support::state;
 
@@ -145,13 +135,13 @@ mod tests {
     #[test]
     fn vendored_htmx_matches_the_pinned_checksum() {
         let file = Assets::get(HTMX).unwrap();
-        assert_eq!(hex(&file.metadata.sha256_hash()), HTMX_SHA256);
+        assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), HTMX_SHA256);
     }
 
     #[test]
     fn vendored_htmx_sse_matches_the_pinned_checksum() {
         let file = Assets::get(HTMX_SSE).unwrap();
-        assert_eq!(hex(&file.metadata.sha256_hash()), HTMX_SSE_SHA256);
+        assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), HTMX_SSE_SHA256);
     }
 
     #[tokio::test]

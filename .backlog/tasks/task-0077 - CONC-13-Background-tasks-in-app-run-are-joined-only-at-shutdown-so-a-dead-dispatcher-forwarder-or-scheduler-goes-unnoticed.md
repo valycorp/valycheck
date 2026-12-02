@@ -1,10 +1,10 @@
 ---
 id: TASK-0077
 title: 'CONC-13: Background tasks in app::run are joined only at shutdown, so a dead dispatcher, forwarder or scheduler goes unnoticed'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - concurrency
@@ -30,14 +30,18 @@ dedup_key: 'CONC-13:src/app.rs:run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A background task (supervisor, forwarder, dispatcher, upkeep, reloader, backup) that ends or panics before shutdown is detected by run, logged with is_panic/is_cancelled distinguished, and stops the process with a failure exit (or is restarted)
-- [ ] #2 The scheduled backup task is joined before store.close()
-- [ ] #3 On shutdown every task is joined and the store closed even when one join returns a JoinError
-- [ ] #4 A test covers a background task ending early
+- [x] #1 A background task (supervisor, forwarder, dispatcher, upkeep, reloader, backup) that ends or panics before shutdown is detected by run, logged with is_panic/is_cancelled distinguished, and stops the process with a failure exit (or is restarted)
+- [x] #2 The scheduled backup task is joined before store.close()
+- [x] #3 On shutdown every task is joined and the store closed even when one join returns a JoinError
+- [x] #4 A test covers a background task ending early
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: app::run now holds every background task (web server, scheduler, alert dispatcher and forwarder, transition log, upkeep, scheduled backups, reloader) in app::tasks::Tasks (a named JoinSet). A task ending before shutdown is logged (panic and cancellation told apart) and makes run return an error; at shutdown every task is joined past failures before store.close(). backup::spawn became backup::job so the backup task is joined too.
+
 <!-- SECTION:NOTES:END -->

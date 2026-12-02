@@ -1,10 +1,10 @@
 ---
 id: TASK-0133
 title: 'ASYNC-5: Monitor list, JSON API, monitor metrics and public status pages run three serial queries per monitor'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - idioms
@@ -32,13 +32,17 @@ dedup_key: 'ASYNC-5:crates/web/src/list.rs:rows'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The four call sites read health, latest beat and day rollups for all monitors in a bounded number of queries (batched store methods) or with a bounded concurrent fan-out, not one monitor at a time
-- [ ] #2 `/status/{slug}` filters by the page's matchers before loading per-monitor data (already true) and its result is cached for a short named TTL or otherwise bounded per request
-- [ ] #3 The day-rollup merge exists once and is shared by api, badge and list
+- [x] #1 The four call sites read health, latest beat and day rollups for all monitors in a bounded number of queries (batched store methods) or with a bounded concurrent fan-out, not one monitor at a time
+- [x] #2 `/status/{slug}` filters by the page's matchers before loading per-monitor data (already true) and its result is cached for a short named TTL or otherwise bounded per request
+- [x] #3 The day-rollup merge exists once and is shared by api, badge and list
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+list::per_monitor runs per-monitor reads as a bounded fan-out (READ_FANOUT = 4, ordered via buffered) for list::rows, api::monitors, metrics::load and status::entries. Status pages filter by matchers first and cache their entries per slug for ENTRIES_TTL = 10s (status::EntriesCache in AppState). list::merged is the one rollup merge, used by list, api and badge.
+
 <!-- SECTION:NOTES:END -->

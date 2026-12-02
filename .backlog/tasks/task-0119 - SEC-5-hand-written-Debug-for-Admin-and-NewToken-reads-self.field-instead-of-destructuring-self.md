@@ -1,10 +1,10 @@
 ---
 id: TASK-0119
 title: 'SEC-5: hand-written Debug for Admin and NewToken reads self.field instead of destructuring self'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - security
@@ -30,12 +30,16 @@ dedup_key: 'SEC-5:crates/store/src/admin.rs:Admin'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Debug for Admin` and `Debug for NewToken` destructure `self` exhaustively (no `..`), ignoring the hash with `_`
-- [ ] #2 The `debug_hides_the_hash` tests in both modules still pass
+- [x] #1 `Debug for Admin` and `Debug for NewToken` destructure `self` exhaustively (no `..`), ignoring the hash with `_`
+- [x] #2 The `debug_hides_the_hash` tests in both modules still pass
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+Both Debug impls destructure self exhaustively with hash fields as _.
+
 <!-- SECTION:NOTES:END -->

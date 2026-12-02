@@ -26,6 +26,12 @@ pub trait MonitorControl: fmt::Debug + Send + Sync + 'static {
     fn remove(&self, id: MonitorId) -> ControlFuture<'_>;
 }
 
+/// Why the binary could not do what a [`TestSender`](crate::TestSender) or
+/// [`MaintenanceControl`](crate::MaintenanceControl) call asked: the
+/// implementor's own error, boxed so it keeps its type and source chain.
+/// The web shows and records it with `Display`.
+pub type ControlError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
 /// The scheduler has stopped and takes no more changes. The store already
 /// holds the change, so it applies when valycheck next starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -96,7 +96,10 @@ pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>
     let Database::Sqlite(db) = database else {
         return Err(NOT_POSTGRES.into());
     };
-    if !db.try_exists()? {
+    let exists = db
+        .try_exists()
+        .map_err(|e| format!("cannot look for the database {}: {e}", db.display()))?;
+    if !exists {
         return Err(format!("no database at {}", db.display()).into());
     }
     let store = Store::open(db).await?;
@@ -120,16 +123,18 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     }
 }
 
-/// Starts the scheduled backups when `settings` asks for them; they stop
-/// on `shutdown`.
-pub fn spawn(settings: &Settings, store: &Store, shutdown: &CancellationToken) {
-    if let Some(every) = &settings.backup.backup_interval {
-        let dir = settings.data_dir.join(DIR);
-        let keep = settings.backup.backup_keep;
-        tracing::info!("backing up every {every} into {}, keeping {keep}", dir.display());
-        let job = scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone());
-        tokio::spawn(job);
-    }
+/// The scheduled backups job when `settings` asks for one, for the caller
+/// to run and join; it stops on `shutdown`.
+pub fn job(
+    settings: &Settings,
+    store: &Store,
+    shutdown: &CancellationToken,
+) -> Option<impl Future<Output = ()> + Send + 'static> {
+    let every = settings.backup.backup_interval.as_ref()?;
+    let dir = settings.data_dir.join(DIR);
+    let keep = settings.backup.backup_keep;
+    tracing::info!(every = %every, dir = %dir.display(), keep = keep.get(), "scheduled backups on");
+    Some(scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone()))
 }
 
 /// Backs up into `dir` every `every`, first one `every` from now, keeping
@@ -161,22 +166,24 @@ async fn scheduled(
 /// next run tries again.
 async fn run_once(store: &Store, dir: &Path, keep: NonZeroUsize, now: Timestamp) {
     match backup_into(store, dir, now).await {
-        Ok(path) => tracing::info!("backed up to {}", path.display()),
+        Ok(path) => tracing::info!(path = %path.display(), "backed up"),
         Err(e) => {
-            tracing::error!("scheduled backup failed: {e}");
+            tracing::error!(error = %e, "scheduled backup failed");
             return;
         }
     }
-    match rotate(dir, keep) {
+    match rotate(dir, keep).await {
         Ok(0) => {}
-        Ok(n) => tracing::info!("deleted {n} old backup file(s)"),
-        Err(e) => tracing::error!("rotating backups failed: {e}"),
+        Ok(n) => tracing::info!(deleted = n, "old backups deleted"),
+        Err(e) => tracing::error!(error = %e, "rotating backups failed"),
     }
 }
 
 /// Backs up into a new file in `dir` named for `now`.
 async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBuf, Box<dyn Error>> {
-    std::fs::create_dir_all(dir)?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| format!("cannot create the backup directory {}: {e}", dir.display()))?;
     let path = dir.join(format!("{PREFIX}{}{SUFFIX}", now.strftime(TIME)));
     store.backup(&path).await?;
     Ok(path)
@@ -185,23 +192,39 @@ async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBu
 /// Deletes all but the newest `keep` scheduled backups in `dir`, and any
 /// `.partial` one left by an interrupted run; returns how many it deleted.
 /// Other files are left alone.
-fn rotate(dir: &Path, keep: NonZeroUsize) -> io::Result<usize> {
+async fn rotate(dir: &Path, keep: NonZeroUsize) -> Result<usize, String> {
+    let unreadable =
+        |e: io::Error| format!("cannot read the backup directory {}: {e}", dir.display());
     let mut backups = Vec::new();
     let mut partial = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
+    let mut entries = tokio::fs::read_dir(dir).await.map_err(unreadable)?;
+    while let Some(entry) = entries.next_entry().await.map_err(unreadable)? {
+        let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if is_backup(name) {
             backups.push(name.to_owned());
-        } else if name.strip_suffix(PARTIAL).is_some_and(is_backup) {
+        } else if is_partial(name) {
             partial.push(name.to_owned());
         }
     }
     let doomed: Vec<String> = expired(backups, keep).into_iter().chain(partial).collect();
     for name in &doomed {
-        std::fs::remove_file(dir.join(name))?;
+        let path = dir.join(name);
+        tokio::fs::remove_file(&path)
+            .await
+            .map_err(|e| format!("cannot delete the old backup {}: {e}", path.display()))?;
     }
     Ok(doomed.len())
+}
+
+/// Whether `name` is the copy of an unfinished scheduled backup: the
+/// backup's name, a tag the store adds so concurrent runs never share one,
+/// and `PARTIAL` (`<backup>.<tag>.partial`). The untagged
+/// `<backup>.partial` that older versions left is one too.
+fn is_partial(name: &str) -> bool {
+    name.strip_suffix(PARTIAL).is_some_and(|rest| {
+        is_backup(rest) || rest.rsplit_once('.').is_some_and(|(backup, _tag)| is_backup(backup))
+    })
 }
 
 /// Whether `name` is a scheduled backup's file name.
@@ -266,6 +289,24 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_scheduled_backups_are_partial() {
+        for partial in [
+            "valycheck-20261129T150000Z.db.partial",
+            "valycheck-20261129T150000Z.db.4242-0.partial",
+        ] {
+            assert!(is_partial(partial), "{partial}");
+        }
+        for other in [
+            "valycheck-20261129T150000Z.db",
+            "mine.db.4242-0.partial",
+            "valycheck-latest.db.4242-0.partial",
+            "notes.partial",
+        ] {
+            assert!(!is_partial(other), "{other}");
+        }
+    }
+
+    #[test]
     fn the_interval_is_at_least_a_minute() {
         assert_eq!("1m".parse::<Every>().unwrap().as_duration(), Duration::from_mins(1));
         assert_eq!("1d".parse::<Every>().unwrap().to_string(), "1d");
@@ -282,6 +323,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
         std::fs::write(dir.join("valycheck-20250101T000000Z.db.partial"), "crash").unwrap();
+        std::fs::write(dir.join("valycheck-20250102T000000Z.db.7-0.partial"), "crash").unwrap();
 
         for minute in 0..5 {
             run_once(&store, &dir, keep(3), at(&format!("2026-11-29T15:0{minute}:00Z"))).await;
@@ -330,10 +372,19 @@ mod tests {
         assert!(once(&sqlite(&data), &dest).is_err(), "an existing file is not overwritten");
     }
 
+    #[tokio::test]
+    async fn rotation_names_the_directory_it_cannot_read() {
+        let data = tempfile::tempdir().unwrap();
+        let missing = data.path().join(DIR);
+        let err = rotate(&missing, keep(1)).await.unwrap_err();
+        assert!(err.contains(&missing.display().to_string()), "{err}");
+    }
+
     #[test]
     fn a_postgres_store_is_not_backed_up() {
         let url = "postgres://u:s3cret@db/valycheck".parse().unwrap();
-        let dest = std::env::temp_dir().join("valycheck-never-written.db");
+        let data = tempfile::tempdir().unwrap();
+        let dest = data.path().join("never-written.db");
         let err = once(&Database::Postgres(url), &dest).unwrap_err().to_string();
         assert!(err.contains("pg_dump") && !err.contains("s3cret"), "{err}");
         assert!(!dest.exists());

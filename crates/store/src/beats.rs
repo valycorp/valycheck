@@ -14,6 +14,21 @@ const UPSERT_STATE: &str = "INSERT INTO monitor_state (monitor_id, health, attem
      VALUES ($1, $2, $3) \
      ON CONFLICT (monitor_id) DO UPDATE SET health = excluded.health, attempt = excluded.attempt";
 
+/// `SELECT <the columns decode reads> FROM beats ` followed by `$rest`, as
+/// one string literal: the column list is written once, here, beside the
+/// decoder that reads the columns by name. The rollup job reads beats with it
+/// too.
+macro_rules! select_beats {
+    ($rest:literal) => {
+        concat!(
+            "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
+             FROM beats ",
+            $rest
+        )
+    };
+}
+pub(crate) use select_beats;
+
 pub(crate) fn decode(row: &impl Columns) -> Result<Beat> {
     let message: Option<String> = row.col("message")?;
     let latency: Option<i64> = row.col("latency_us")?;
@@ -77,8 +92,7 @@ impl Store {
     ///
     /// When the query fails or a stored beat no longer decodes.
     pub async fn latest_beats(&self, id: &MonitorId, limit: u32) -> Result<Vec<Beat>> {
-        let sql = "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
-                   FROM beats WHERE monitor_id = $1 ORDER BY at DESC, id DESC LIMIT $2";
+        let sql = select_beats!("WHERE monitor_id = $1 ORDER BY at DESC, id DESC LIMIT $2");
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(id.as_str())
@@ -131,7 +145,8 @@ pub(crate) mod tests {
     use jiff::Timestamp;
 
     use super::*;
-    use crate::{Error, monitors::tests::tcp};
+    use crate::monitors::tests::tcp;
+    use crate::test_support::{Violation, assert_violates};
 
     fn beat(monitor: &str, second: i64, verdict: Verdict, health: Health) -> Beat {
         Beat {
@@ -195,9 +210,9 @@ pub(crate) mod tests {
         async fn beats_and_state_need_a_monitor_and_go_with_it(db) {
             let store = db.fresh().await;
             let orphan = beat("ghost", 0, Verdict::Up, Health::Up);
-            assert!(matches!(store.append_beat(&orphan).await, Err(Error::Db(_))));
+            assert_violates(store.append_beat(&orphan).await, Violation::ForeignKey);
             let ghost = MonitorId::new("ghost");
-            assert!(store.set_state(&ghost, Health::Up).await.is_err());
+            assert_violates(store.set_state(&ghost, Health::Up).await, Violation::ForeignKey);
             assert_eq!(store.state(&ghost).await.unwrap(), None);
 
             let id = MonitorId::new("a");

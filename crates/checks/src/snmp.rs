@@ -89,7 +89,7 @@ pub(crate) async fn run(check: &SnmpCheck, timeout: Duration) -> Outcome {
     };
     let latency = start.elapsed();
     match check.expect.as_ref().map(|expect| expect.evaluate(oid, &value)) {
-        Some(Err(reason)) => down(reason),
+        Some(Err(reason)) => down(reason.to_string()),
         None | Some(Ok(())) => up(latency),
     }
 }
@@ -406,6 +406,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use std::sync::Arc;
 
+    use proptest::{collection::vec, prelude::*};
     use valycheck_core::{Cmp, SnmpExpect, Verdict};
 
     use super::*;
@@ -637,6 +638,62 @@ mod tests {
         // The socket is dropped: nothing listens on `addr` any more.
         let outcome = run(&check(addr, None), Duration::from_secs(5)).await;
         assert!(reason(&outcome).contains("failed"), "{outcome:?}");
+    }
+
+    /// The arcs of any OID BER can encode: a first arc of 0 or 1 takes a
+    /// second below 40, a first arc of 2 any second.
+    fn any_arcs() -> impl Strategy<Value = Vec<u32>> {
+        let head = prop_oneof![(0_u32..=1, 0_u32..40), (Just(2_u32), any::<u32>())];
+        (head, vec(any::<u32>(), 0..16)).prop_map(|((a, b), rest)| [vec![a, b], rest].concat())
+    }
+
+    proptest! {
+        #[test]
+        fn any_oid_round_trips(arcs in any_arcs()) {
+            prop_assert_eq!(decode_oid(&encode_oid(&arcs)).unwrap(), arcs);
+        }
+
+        #[test]
+        fn any_integer_round_trips(value in any::<i64>()) {
+            let encoded = integer(value);
+            let mut reader = Reader(&encoded);
+            prop_assert_eq!(decode_integer(reader.expect(tag::INTEGER).unwrap()).unwrap(), value);
+            prop_assert!(reader.0.is_empty());
+        }
+
+        /// Up to 70 000 bytes, so short, one-, two- and three-byte long-form
+        /// lengths all occur; what follows the value is left to read.
+        #[test]
+        fn any_tlv_round_trips(
+            found in any::<u8>(),
+            value in vec(any::<u8>(), 0..70_000),
+            rest in vec(any::<u8>(), 0..8),
+        ) {
+            let encoded = [tlv(found, &value), rest.clone()].concat();
+            let mut reader = Reader(&encoded);
+            prop_assert_eq!(reader.read().unwrap(), (found, value.as_slice()));
+            prop_assert_eq!(reader.0, rest.as_slice());
+        }
+
+        #[test]
+        fn any_datagram_is_read_without_panicking(datagram in vec(any::<u8>(), 0..512)) {
+            let _ = response(&datagram, 7, &oid("1.3.6.1.2.1.1.3.0"));
+        }
+
+        /// A valid response with some bytes changed explores deeper than
+        /// random bytes, which rarely get past the first tag.
+        #[test]
+        fn any_corrupted_response_is_read_without_panicking(
+            changes in vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
+        ) {
+            let sys = oid("1.3.6.1.2.1.1.3.0");
+            let mut datagram = answer(7, 0, &sys, &tlv(tag::COUNTER64, &[0xff; 9]));
+            for (at, byte) in changes {
+                let at = at.index(datagram.len());
+                datagram[at] = byte;
+            }
+            let _ = response(&datagram, 7, &sys);
+        }
     }
 
     #[test]

@@ -1,10 +1,10 @@
 ---
 id: TASK-0140
 title: 'SEC-21: Push tokens travel in the URL path, which the request trace span records'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - security
@@ -30,12 +30,16 @@ dedup_key: 'SEC-21:crates/web/src/lib.rs:router'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The trace layer uses a custom `make_span_with` that records the matched route (or redacts the path under `/push/`) instead of the raw URI
-- [ ] #2 A test renders the span for a push request and asserts the token is absent
+- [x] #1 The trace layer uses a custom `make_span_with` that records the matched route (or redacts the path under `/push/`) instead of the raw URI
+- [x] #2 A test renders the span for a push request and asserts the token is absent
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+TraceLayer uses make_span_with(request_span), which records method and the MatchedPath route (or <unmatched>), never the URI. Test the_request_span_names_the_route_not_the_push_token captures DEBUG logs and asserts the token is absent and route="/push/{token}" is present.
+
 <!-- SECTION:NOTES:END -->

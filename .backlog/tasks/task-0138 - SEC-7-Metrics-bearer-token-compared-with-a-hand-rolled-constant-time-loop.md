@@ -1,10 +1,10 @@
 ---
 id: TASK-0138
 title: 'SEC-7: Metrics bearer token compared with a hand-rolled constant-time loop'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - security
@@ -29,12 +29,16 @@ dedup_key: 'SEC-7:crates/web/src/metrics.rs:same_token'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `same_token` uses `subtle::ConstantTimeEq` (or compares fixed-length SHA-256 digests with it), and `std::hint::black_box` is gone
-- [ ] #2 The existing metrics-token tests still pass
+- [x] #1 `same_token` uses `subtle::ConstantTimeEq` (or compares fixed-length SHA-256 digests with it), and `std::hint::black_box` is gone
+- [x] #2 The existing metrics-token tests still pass
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+same_token compares SHA-256 digests of both sides with subtle::ConstantTimeEq (no length early-exit, no black_box). subtle 2.6.1 was already in Cargo.lock transitively; it is now a direct workspace dependency. The metrics tests pass.
+
 <!-- SECTION:NOTES:END -->

@@ -119,15 +119,11 @@ impl ListView {
     }
 }
 
-/// A filter as the list writes it, in a URL and on the page: the value is
-/// quoted so surrounding spaces survive a round trip through [`Matcher`]'s
-/// parser.
+/// A filter as the list writes it, in a URL and on the page: [`Matcher`]'s
+/// own text, which quotes and escapes the value so it survives a round trip
+/// through the parser, surrounding spaces and quotes included.
 fn filter_text(matcher: &Matcher) -> String {
-    let op = match matcher.op {
-        MatchOp::Equal => "=",
-        MatchOp::NotEqual => "!=",
-    };
-    format!("{}{op}\"{}\"", matcher.name, matcher.value)
+    matcher.to_string()
 }
 
 /// `text` percent-encoded as one query value.
@@ -283,13 +279,12 @@ fn group_heading(view: &ListView, group: &Group<'_>) -> Markup {
             }
         } @else {
             @for &(name, value) in &group.labels {
-                @let matcher = Matcher {
-                    name: name.to_owned(),
-                    op: MatchOp::Equal,
-                    value: value.to_owned(),
-                };
-                a.label href=(view.with_filter(matcher).url()) title="Show only this label" {
-                    (name) "=" (value)
+                @if let Ok(matcher) = Matcher::new(name, MatchOp::Equal, value) {
+                    a.label href=(view.with_filter(matcher).url()) title="Show only this label" {
+                        (name) "=" (value)
+                    }
+                } @else {
+                    span.label { (name) "=" (value) }
                 }
                 " "
             }

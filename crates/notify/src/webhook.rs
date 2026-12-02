@@ -10,7 +10,7 @@ use serde::Deserialize;
 use valycheck_core::Interval;
 
 use crate::http::{self, BACKOFF, DEFAULT_TIMEOUT};
-use crate::{Context, Notification, Notifier, WebhookReceiver};
+use crate::{Context, Notification, Notifier, Secret, SendError, WebhookReceiver};
 
 /// Extra request headers, such as a token, checked when the config loads.
 ///
@@ -55,18 +55,36 @@ impl TryFrom<BTreeMap<String, String>> for Headers {
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BasicAuth {
+    username: String,
+    password: Secret,
+}
+
+impl BasicAuth {
+    /// A login as `username` with `password`.
+    #[must_use]
+    pub fn new(username: impl Into<String>, password: Secret) -> Self {
+        Self { username: username.into(), password }
+    }
+
     /// The user name.
-    pub username: String,
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
     /// The password.
-    pub password: String,
+    #[must_use]
+    pub const fn password(&self) -> &Secret {
+        &self.password
+    }
 }
 
 impl fmt::Debug for BasicAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BasicAuth")
-            .field("username", &self.username)
-            .field("password", &"<redacted>")
-            .finish()
+        // Destructured, so a field added later is a compile error here
+        // until someone decides whether it may be printed.
+        let Self { username, password } = self;
+        f.debug_struct("BasicAuth").field("username", username).field("password", password).finish()
     }
 }
 
@@ -98,7 +116,7 @@ impl WebhookNotifier {
 impl Notifier for WebhookNotifier {
     /// Posts the rendered body as `application/json`, with the receiver's
     /// headers and basic auth.
-    async fn notify(&self, notification: &Notification) -> Result<(), String> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let hook = &self.receiver;
         let body = hook.render(&Context::new(notification, &self.external_url))?;
         let request = |client: &reqwest::Client| {
@@ -109,7 +127,7 @@ impl Notifier for WebhookNotifier {
                 .timeout(hook.timeout())
                 .body(body.clone());
             match &hook.basic_auth {
-                Some(auth) => request.basic_auth(&auth.username, Some(&auth.password)),
+                Some(auth) => request.basic_auth(auth.username(), Some(auth.password().expose())),
                 None => request,
             }
         };
@@ -119,18 +137,19 @@ impl Notifier for WebhookNotifier {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use jiff::Timestamp;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
-    use valycheck_core::{Health, Labels, Monitor, MonitorId, Transition};
+    use valycheck_core::{Health, Labels, Monitor, Transition};
 
     use super::*;
+    use crate::dispatch::fake::SendHistory;
     use crate::http::fixture;
     use crate::{
-        Alert, AlertStore, Alerting, Annotations, Clock, Dispatcher, Fingerprint, GroupKey,
-        NamedReceiver, Receiver, RouteDef, SendLog,
+        Alert, Alerting, Annotations, Clock, Dispatcher, GroupKey, NamedReceiver, Receiver,
+        RouteDef,
     };
 
     fn at(secs: i64) -> Timestamp {
@@ -226,6 +245,9 @@ mod tests {
         assert_eq!(request.header("x-token"), "s3cret");
         assert_eq!(request.header("content-type"), "application/vnd.custom+json");
         assert_eq!(request.header("authorization"), "Basic dXNlcjpwYXNz");
+        // Neither the password nor the header value is printed.
+        let debug = format!("{hook:?}");
+        assert!(!debug.contains("\"pass\"") && !debug.contains("s3cret"), "{debug}");
     }
 
     #[tokio::test]
@@ -233,7 +255,13 @@ mod tests {
         let server = fixture::serve(&[500, 500, 500]).await;
         let hook = notifier(receiver(&server.url("/"), ", retries = 2"));
         let err = hook.notify(&notification(false)).await.unwrap_err();
-        assert_eq!(err, "HTTP 500 Internal Server Error: answered 500 (after 3 attempts)");
+        assert_eq!(
+            err,
+            SendError::Rejected {
+                message: "HTTP 500 Internal Server Error: answered 500 (after 3 attempts)".into(),
+                transient: true,
+            }
+        );
         assert_eq!(server.requests().len(), 3);
     }
 
@@ -242,34 +270,7 @@ mod tests {
         let server = fixture::serve(&[]).await;
         let hook = notifier(receiver(&server.url("/hang"), ", timeout = \"200ms\", retries = 0"));
         let err = hook.notify(&notification(false)).await.unwrap_err();
-        assert_eq!(err, "request timed out");
-    }
-
-    /// An [`AlertStore`] keeping only the send log.
-    #[derive(Debug, Default)]
-    struct SendsOnly(Mutex<Vec<SendLog>>);
-
-    #[allow(clippy::unused_async_trait_impl, reason = "the trait's futures, ready at once")]
-    impl AlertStore for Arc<SendsOnly> {
-        async fn save_alert(&self, _: &MonitorId, _: &Alert) -> valycheck_store::Result<()> {
-            Ok(())
-        }
-        async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-            Ok(Vec::new())
-        }
-        async fn latest_alerts(
-            &self,
-            _: &[Fingerprint],
-        ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-            Ok(Vec::new())
-        }
-        async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
-            self.0.lock().unwrap().push(send.clone());
-            Ok(())
-        }
-        async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
-            Ok(Vec::new())
-        }
+        assert_eq!(err, SendError::Timeout("request timed out".into()));
     }
 
     #[tokio::test]
@@ -290,7 +291,7 @@ mod tests {
         let Some(Receiver::Webhook(hook)) = alerting.receiver("hook").cloned() else {
             panic!("no webhook");
         };
-        let store = Arc::new(SendsOnly::default());
+        let store = Arc::new(SendHistory::default());
         let cancel = CancellationToken::new();
         let (dispatcher, handle) = Dispatcher::new(
             alerting.routes().clone(),
@@ -310,15 +311,10 @@ mod tests {
             .transition(&monitor, Transition { from: Health::Up, to: Health::Down, at })
             .await
             .unwrap();
-        let deadline = std::time::Instant::now().checked_add(Duration::from_secs(10)).unwrap();
-        while store.0.lock().unwrap().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "no send was logged");
-            tokio::task::yield_now().await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        store.first().await;
         cancel.cancel();
         task.await.unwrap();
-        let sends = store.0.lock().unwrap().clone();
+        let sends = store.sends();
         let [send] = sends.as_slice() else { panic!("{sends:?}") };
         assert_eq!(send.receiver, "hook");
         assert_eq!(send.error.as_deref(), Some("HTTP 503 Service Unavailable: answered 503"));
@@ -333,8 +329,8 @@ mod tests {
         let hook = receiver("http://h", ", timeout = \"3s\", retries = 5, headers = { a = \"b\" }");
         assert_eq!((hook.timeout(), hook.retries.get()), (Duration::from_secs(3), 5));
         assert_eq!(format!("{:?}", hook.headers), r#"{"a"}"#);
-        let auth = BasicAuth { username: "u".into(), password: "p".into() };
-        assert!(!format!("{auth:?}").contains("\"p\""));
+        let auth = BasicAuth::new("u", Secret::new("p"));
+        assert_eq!(format!("{auth:?}"), r#"BasicAuth { username: "u", password: <redacted> }"#);
         for (extra, needle) in [
             (", retries = 6", "maximum 5"),
             (", timeout = \"0s\"", "greater than zero"),

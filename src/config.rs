@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -19,10 +19,11 @@ use std::{
 use clap::{Parser, Subcommand, builder::BoolishValueParser};
 use jiff::{Span, SpanRelativeTo};
 use serde::Deserialize;
+use tracing_subscriber::{EnvFilter, filter::ParseError};
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
-use valycheck_web::StatusPage;
+use valycheck_web::{BaseUrl, StatusPage};
 
 use crate::{app, backup::BackupSettings};
 
@@ -47,10 +48,17 @@ pub struct Settings {
     pub listen: SocketAddr,
     /// Log filter, such as `info` or `valycheck=debug,warn`.
     #[arg(long, env = "VALYCHECK_LOG", default_value = "info")]
-    pub log: String,
-    /// The public URL valycheck is reached at, for links in notifications.
+    pub log: LogFilter,
+    /// The public URL valycheck is reached at, for links in notifications,
+    /// push URLs and form posts behind a proxy: an absolute `http` or
+    /// `https` URL, such as `https://status.example.com`.
     #[arg(long, env = "VALYCHECK_BASE_URL")]
-    pub base_url: Option<String>,
+    pub base_url: Option<BaseUrl>,
+    /// Reverse proxies (IP addresses, comma-separated) whose
+    /// `X-Forwarded-For` names the client that login rate limiting counts
+    /// against; without any, every client counts as its peer address.
+    #[arg(long = "trusted-proxy", env = "VALYCHECK_TRUSTED_PROXIES", value_delimiter = ',')]
+    pub trusted_proxies: Vec<IpAddr>,
     /// Path to `valycheck.toml`; without one, no monitors come from a file.
     #[arg(long, env = "VALYCHECK_CONFIG")]
     pub config: Option<PathBuf>,
@@ -161,13 +169,26 @@ impl clap::builder::TypedValueParser for PostgresUrlParser {
         value: &std::ffi::OsStr,
     ) -> Result<PostgresUrl, clap::Error> {
         let name = arg.map_or_else(|| "--database-url".to_owned(), ToString::to_string);
-        value.to_str().ok_or_else(|| "is not UTF-8".to_owned()).and_then(str::parse).map_err(
-            |why: String| {
-                let message = format!("invalid value for {name}: {why}\n");
-                clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd)
-            },
-        )
+        let why = match value.to_str().map(str::parse::<PostgresUrl>) {
+            Some(Ok(url)) => return Ok(url),
+            Some(Err(e)) => with_causes(&e),
+            None => "is not UTF-8".to_owned(),
+        };
+        let message = format!("invalid value for {name}: {why}\n");
+        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd))
     }
+}
+
+/// `e` followed by each of its sources, `: `-separated.
+fn with_causes(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 impl Settings {
@@ -192,13 +213,15 @@ impl Settings {
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
         let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
         let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
+        let proxies: Vec<String> = self.trusted_proxies.iter().map(ToString::to_string).collect();
         let mut out = String::new();
         for (key, value) in [
             ("data_dir", self.data_dir.display().to_string()),
             ("database", self.database().to_string()),
             ("listen", self.listen.to_string()),
-            ("log", self.log.clone()),
-            ("base_url", self.base_url.clone().unwrap_or_else(none)),
+            ("log", self.log.to_string()),
+            ("base_url", self.base_url.as_ref().map_or_else(none, ToString::to_string)),
+            ("trusted_proxies", proxies.join(", ")),
             ("config", self.config.as_ref().map_or_else(none, |p| p.display().to_string())),
             ("retention", self.retention.to_string()),
             ("secure_cookie", self.secure_cookie.to_string()),
@@ -221,6 +244,34 @@ impl Settings {
             let _ = writeln!(out, "{key} = {value}");
         }
         out
+    }
+}
+
+/// A log filter, such as `info` or `valycheck=debug,warn`, checked when
+/// parsed so an invalid one fails argument parsing and `--check-config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilter(String);
+
+impl LogFilter {
+    /// The filter for the log subscriber.
+    pub fn env_filter(&self) -> EnvFilter {
+        // Checked by `from_str`, so no directive is dropped here.
+        EnvFilter::new(&self.0)
+    }
+}
+
+impl FromStr for LogFilter {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        EnvFilter::try_new(s)?;
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl fmt::Display for LogFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -298,15 +349,27 @@ struct FileDef {
 impl FileConfig {
     /// Reads, parses and validates the file at `path`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
+        let text = std::fs::read_to_string(path);
+        Self::from_read(path, text)
+    }
+
+    /// [`Self::load`] for async callers: reads the file without blocking
+    /// the runtime.
+    pub async fn read(path: &Path) -> Result<Self, ConfigError> {
+        let text = tokio::fs::read_to_string(path).await;
+        Self::from_read(path, text)
+    }
+
+    /// Parses and validates `text`, read from `path`.
+    fn from_read(path: &Path, text: std::io::Result<String>) -> Result<Self, ConfigError> {
+        let text = text.map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
         Self::parse(&text).map_err(|reason| ConfigError::Invalid { path: path.to_owned(), reason })
     }
 
     /// Parses and validates the text of a `valycheck.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
-        let alerting = Alerting::new(def.receiver, def.route)?;
+        let alerting = Alerting::new(def.receiver, def.route).map_err(|e| e.to_string())?;
         let config = Self {
             monitors: def.monitor,
             alerting,
@@ -325,7 +388,6 @@ impl FileConfig {
             if !seen.insert(&monitor.id) {
                 return Err(format!("monitor name `{}` is used more than once", monitor.name));
             }
-            monitor.check_rules().map_err(|e| format!("monitor `{}`: {e}", monitor.name))?;
         }
         let mut slugs = BTreeSet::new();
         for page in &self.status_pages {
@@ -434,8 +496,8 @@ pub fn diff(old: &[Monitor], new: &[Monitor]) -> Diff {
 ///
 /// When the file is unreadable or invalid, `current` is left as it was and
 /// the error is returned for the caller to log.
-pub fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
-    let next = FileConfig::load(path)?;
+pub async fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
+    let next = FileConfig::read(path).await?;
     let changes = diff(&current.monitors, &next.monitors);
     *current = next;
     Ok(changes)

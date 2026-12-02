@@ -36,9 +36,6 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
-      # .cargo/config.toml makes sccache the rustc wrapper; target/ is cached
-      # with rust-cache instead, as a fresh runner's sccache holds nothing.
-      RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +45,11 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.11.10
+          # mise.toml's [env] makes sccache the rustc wrapper, and mise-action
+          # would export it to every later step (outranking a job-level
+          # RUSTC_WRAPPER). This job caches target/ with rust-cache instead,
+          # as a fresh runner's sccache holds nothing; tools stay on PATH.
+          env: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: deb

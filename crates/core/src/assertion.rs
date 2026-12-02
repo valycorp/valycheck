@@ -20,11 +20,11 @@ pub enum Assertion {
     BodyContains(String),
     /// The body does not contain this text.
     BodyNotContains(String),
-    /// The JSON body has a value at `pointer` (RFC 6901) that compares to
-    /// `value` with `op`.
+    /// The JSON body has a value at `pointer` that compares to `value` with
+    /// `op`.
     JsonPointer {
         /// Where to look, such as `/data/status`.
-        pointer: String,
+        pointer: JsonPointer,
         /// How to compare; equality when left out.
         #[serde(default)]
         op: Cmp,
@@ -138,14 +138,6 @@ impl FromStr for StatusRange {
     }
 }
 
-impl TryFrom<String> for StatusRange {
-    type Error = ParseError;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        s.parse()
-    }
-}
-
 impl fmt::Display for StatusRange {
     /// The shortest form that parses back: `2xx`, `200` or `200-204`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -161,11 +153,68 @@ impl fmt::Display for StatusRange {
     }
 }
 
-impl From<StatusRange> for String {
-    fn from(range: StatusRange) -> Self {
-        range.to_string()
+/// An RFC 6901 JSON pointer, such as `/data/status`: empty (the whole
+/// document), or `/` and a key or index per level, where `~` appears only as
+/// `~0` (a `~` in a key) or `~1` (a `/` in a key).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct JsonPointer(String);
+
+const EXPECTED_POINTER: &str = "expected a JSON pointer such as \"/data/status\"";
+
+impl JsonPointer {
+    /// The pointer as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `s` repaired into a pointer, for text stored before pointers were
+    /// validated, when the web form accepted any text: a missing leading `/`
+    /// is added (`status` becomes `/status`, the key it evidently meant), and
+    /// a `~` that is not `~0` or `~1` becomes `~0`, the literal `~` it was
+    /// looked up as then. A valid pointer comes back unchanged.
+    #[must_use]
+    pub fn from_legacy(s: &str) -> Self {
+        let mut out = String::with_capacity(s.len().saturating_add(1));
+        if !s.is_empty() && !s.starts_with('/') {
+            out.push('/');
+        }
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c == '~' && !matches!(chars.peek(), Some('0' | '1')) {
+                out.push('0');
+            }
+        }
+        Self(out)
     }
 }
+
+impl FromStr for JsonPointer {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = |reason: &str| {
+            ParseError::new("JSON pointer", s, format!("{EXPECTED_POINTER}; {reason}"))
+        };
+        if !s.is_empty() && !s.starts_with('/') {
+            return Err(err("it must start with `/`"));
+        }
+        if !s.split('~').skip(1).all(|after| after.starts_with(['0', '1'])) {
+            return Err(err("`~` must be written `~0`, and `/` within a key `~1`"));
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl fmt::Display for JsonPointer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+crate::parse::serde_via_string!(StatusRange, JsonPointer);
 
 #[cfg(test)]
 mod tests {
@@ -219,6 +268,39 @@ mod tests {
         assert!(ok.contains(299));
         assert!(!ok.contains(199));
         assert!(!ok.contains(300));
+    }
+
+    #[test]
+    fn json_pointers_follow_rfc_6901() {
+        for ok in ["", "/", "/data/status", "/a~0b/c~1d", "/items/0"] {
+            assert_eq!(ok.parse::<JsonPointer>().unwrap().to_string(), ok);
+        }
+        for (bad, reason) in [
+            ("status", "it must start with `/`"),
+            ("/a~b", "`~` must be written `~0`"),
+            ("/a~", "`~` must be written `~0`"),
+        ] {
+            let msg = bad.parse::<JsonPointer>().expect_err(bad).to_string();
+            assert!(msg.starts_with(&format!("invalid JSON pointer `{bad}`")), "{msg}");
+            assert!(msg.contains(EXPECTED_POINTER) && msg.contains(reason), "{msg}");
+        }
+    }
+
+    #[test]
+    fn legacy_pointers_are_repaired_into_valid_ones() {
+        for (legacy, repaired) in [
+            ("status", "/status"),
+            ("data/status", "/data/status"),
+            ("/a~b", "/a~0b"),
+            ("a~", "/a~0"),
+            ("/a~0b/c~1d", "/a~0b/c~1d"),
+            ("", ""),
+            ("/", "/"),
+        ] {
+            let pointer = JsonPointer::from_legacy(legacy);
+            assert_eq!(pointer.as_str(), repaired, "{legacy}");
+            assert_eq!(repaired.parse::<JsonPointer>(), Ok(pointer), "{legacy}");
+        }
     }
 
     #[test]

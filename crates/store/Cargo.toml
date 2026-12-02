@@ -18,9 +18,14 @@ serde_json.workspace = true
 # runtime-checked, so no DATABASE_URL or offline query data is needed. TLS to
 # Postgres is rustls/ring with the system roots, as the database checks have it.
 sqlx = { workspace = true, features = ["macros", "migrate", "postgres", "runtime-tokio", "sqlite-bundled", "tls-rustls-ring-native-roots"] }
+# `fs` for the backup's file operations, off the runtime's worker threads.
+tokio = { workspace = true, features = ["fs"] }
 tower-sessions.workspace = true
 tower-sessions-sqlx-store = { workspace = true, features = ["postgres"] }
+tracing.workspace = true
 valycheck-core.workspace = true
+# Wipes the admin's TOTP key from memory when it is dropped.
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

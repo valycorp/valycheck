@@ -20,11 +20,13 @@ mod alert;
 mod alertmanager;
 mod dispatch;
 mod email;
+mod error;
 mod group;
 mod http;
 mod maintenance;
 mod receiver;
 mod route;
+mod secret;
 mod template;
 mod webhook;
 
@@ -36,16 +38,24 @@ pub use alert::{
 };
 pub use alertmanager::AlertmanagerNotifier;
 pub use dispatch::{AlertStore, Clock, DispatchHandle, Dispatcher, Notifier, Stopped};
-pub use email::{EmailNotifier, Mailer, Password, Smtp, SmtpAuth, SmtpTls};
+pub use email::{
+    DEFAULT_SMTP_TIMEOUT, EmailNotifier, Mailer, MailerError, Password, Smtp, SmtpAuth, SmtpTls,
+};
+pub use error::SendError;
 pub use group::{GroupKey, Notification, SendLog, TEST_ALERTNAME, TEST_GROUP_KEY, needs_update};
 pub use http::Retries;
-pub use maintenance::{Recurrence, Schedule, Window, Windows};
+pub use maintenance::{Recurrence, Schedule, Window, WindowError, Windows};
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
 };
-pub use route::{MatchOp, Matcher, Route, RouteDef, RouteTree, Timing};
+pub use route::{
+    AlertingError, LabelNameError, MatchOp, Matcher, MatcherError, Route, RouteDef, RouteTree,
+    Timing,
+};
+pub use secret::Secret;
 pub use template::{
     Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_HTML, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template,
+    TemplateError,
 };
 pub use webhook::{BasicAuth, Headers, WebhookNotifier};
 
@@ -65,12 +75,16 @@ impl Alerting {
     ///
     /// # Errors
     ///
-    /// A message naming the receiver or route that breaks a rule.
-    pub fn new(receivers: Vec<NamedReceiver>, routes: Vec<RouteDef>) -> Result<Self, String> {
+    /// [`AlertingError::DuplicateReceiver`] when two receivers share a
+    /// name, or the error of [`RouteTree::new`].
+    pub fn new(
+        receivers: Vec<NamedReceiver>,
+        routes: Vec<RouteDef>,
+    ) -> Result<Self, AlertingError> {
         let mut by_name = BTreeMap::new();
         for NamedReceiver { name, receiver } in receivers {
             if by_name.contains_key(&name) {
-                return Err(format!("receiver name `{name}` is used more than once"));
+                return Err(AlertingError::DuplicateReceiver(name));
             }
             by_name.insert(name, receiver);
         }

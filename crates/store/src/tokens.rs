@@ -70,7 +70,8 @@ pub struct NewToken {
     pub name: String,
     /// The SHA-256 of the token, as 64 lowercase hex digits.
     pub hash: String,
-    /// What it may be used for; at least one.
+    /// What it may be used for; at least one, which
+    /// [`Store::insert_token`] checks.
     pub scopes: Vec<Scope>,
     /// When it was made.
     pub created_at: Timestamp,
@@ -78,11 +79,12 @@ pub struct NewToken {
 
 impl fmt::Debug for NewToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { name, hash: _, scopes, created_at } = self;
         f.debug_struct("NewToken")
-            .field("name", &self.name)
+            .field("name", name)
             .field("hash", &"[redacted]")
-            .field("scopes", &self.scopes)
-            .field("created_at", &self.created_at)
+            .field("scopes", scopes)
+            .field("created_at", created_at)
             .finish()
     }
 }
@@ -120,6 +122,15 @@ fn scope_names(scopes: &str) -> Result<Vec<String>> {
     serde_json::from_str(scopes).map_err(|e| Error::corrupt("scopes", e))
 }
 
+/// `SELECT <the columns decode reads> FROM api_tokens ` followed by `$rest`,
+/// as one string literal: the column list is written once, here, beside the
+/// decoder that reads the columns by name.
+macro_rules! select_tokens {
+    ($rest:literal) => {
+        concat!("SELECT id, name, scopes, created_at, last_used_at FROM api_tokens ", $rest)
+    };
+}
+
 fn decode(row: &impl Columns) -> Result<ApiToken> {
     let names = scope_names(&row.col::<String>("scopes")?)?;
     let scopes = names
@@ -142,9 +153,13 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the name is blank, the hash is not 64 lowercase hex digits or
-    /// is already stored, or the insert fails.
+    /// [`Error::NoScopes`] when `scopes` is empty; otherwise when the name is
+    /// blank, the hash is not 64 lowercase hex digits or is already stored,
+    /// or the insert fails.
     pub async fn insert_token(&self, token: &NewToken) -> Result<i64> {
+        if token.scopes.is_empty() {
+            return Err(Error::NoScopes);
+        }
         let scopes = scopes_to_db(&token.scopes)?;
         let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
@@ -166,8 +181,7 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn tokens(&self) -> Result<Vec<ApiToken>> {
-        let sql = "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens \
-                   ORDER BY created_at DESC, id DESC";
+        let sql = select_tokens!("ORDER BY created_at DESC, id DESC");
         with_pool!(self, pool => sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect())
     }
 
@@ -177,8 +191,7 @@ impl Store {
     ///
     /// When the query fails or the row no longer decodes.
     pub async fn token_by_hash(&self, hash: &str) -> Result<Option<ApiToken>> {
-        let sql =
-            "SELECT id, name, scopes, created_at, last_used_at FROM api_tokens WHERE hash = $1";
+        let sql = select_tokens!("WHERE hash = $1");
         with_pool!(self, pool => {
             sqlx::query(sql).bind(hash).fetch_optional(pool).await?.as_ref().map(decode).transpose()
         })
@@ -236,7 +249,10 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use super::*;
+    use crate::test_support::{Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -314,13 +330,17 @@ pub(crate) mod tests {
 
         async fn the_table_checks_refuse_bad_tokens(db) {
             let store = db.fresh().await;
-            assert!(store.insert_token(&new(" ", 'a', &[Scope::Read], 0)).await.is_err());
+            let blank = new(" ", 'a', &[Scope::Read], 0);
+            assert_violates(store.insert_token(&blank).await, Violation::Check);
             let short = NewToken { hash: "ab".to_owned(), ..new("ci", 'a', &[Scope::Read], 0) };
-            assert!(store.insert_token(&short).await.is_err());
+            assert_violates(store.insert_token(&short).await, Violation::Check);
             let upper = new("ci", 'A', &[Scope::Read], 0);
-            assert!(store.insert_token(&upper).await.is_err());
+            assert_violates(store.insert_token(&upper).await, Violation::Check);
+            let unscoped = new("ci", 'a', &[], 0);
+            assert_matches!(store.insert_token(&unscoped).await, Err(Error::NoScopes));
             store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
-            assert!(store.insert_token(&new("dup", 'a', &[Scope::Read], 0)).await.is_err());
+            let dup = new("dup", 'a', &[Scope::Read], 0);
+            assert_violates(store.insert_token(&dup).await, Violation::Unique);
             assert_eq!(store.tokens().await.unwrap().len(), 1);
         }
     }

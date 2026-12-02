@@ -1,10 +1,10 @@
 ---
 id: TASK-0112
 title: 'DUP-3: String-backed serde conversions and timeout defaults are repeated per type'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - duplication
@@ -34,13 +34,17 @@ dedup_key: 'DUP-3:crates/core/src/check.rs:serde-string-conversions'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The `TryFrom<String>`/`From<T> for String` pair is generated once (one `macro_rules!` or helper) for the five types
-- [ ] #2 The 10-second default timeout has one definition that the per-kind `DEFAULT_TIMEOUT` constants and serde defaults refer to
-- [ ] #3 Header redaction in Debug is one shared helper used by `HttpCheck` and `WebSocketCheck`
+- [x] #1 The `TryFrom<String>`/`From<T> for String` pair is generated once (one `macro_rules!` or helper) for the five types
+- [x] #2 The 10-second default timeout has one definition that the per-kind `DEFAULT_TIMEOUT` constants and serde defaults refer to
+- [x] #3 Header redaction in Debug is one shared helper used by `HttpCheck` and `WebSocketCheck`
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: serde_via_string! macro (crates/core/src/parse.rs) for Interval, StatusRange, ContainerName, DockerHost, Oid (and the new JsonPointer); one DEFAULT_TIMEOUT and default_timeout in check.rs that every kind refers to; header_names helper in check/redact.rs used by HttpCheck and WebSocketCheck.
+
 <!-- SECTION:NOTES:END -->

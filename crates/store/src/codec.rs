@@ -109,6 +109,8 @@ pub fn duration_from_db(column: &'static str, micros: i64) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -129,7 +131,7 @@ mod tests {
     #[test]
     fn inconsistent_health_is_corrupt() {
         for (name, attempt) in [("pending", 0), ("pending", 256), ("up", 1), ("sideways", 0)] {
-            assert!(matches!(health_from_db(name, attempt), Err(Error::Corrupt { .. })));
+            assert_matches!(health_from_db(name, attempt), Err(Error::Corrupt { .. }));
         }
     }
 
@@ -137,8 +139,8 @@ mod tests {
     fn durations_and_times_round_trip_at_microsecond_precision() {
         let d = Duration::from_micros(1_234_567);
         assert_eq!(duration_from_db("d", duration_to_db(d).unwrap()).unwrap(), d);
-        assert!(duration_to_db(Duration::MAX).is_err());
-        assert!(duration_from_db("d", -1).is_err());
+        assert_matches!(duration_to_db(Duration::MAX), Err(Error::Encode { what: "duration", .. }));
+        assert_matches!(duration_from_db("d", -1), Err(Error::Corrupt { column: "d", .. }));
         let at = Timestamp::from_microsecond(1_764_000_000_123_456).unwrap();
         assert_eq!(time_from_db("at", time_to_db(at)).unwrap(), at);
     }

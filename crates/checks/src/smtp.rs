@@ -16,11 +16,13 @@ use jiff::Timestamp;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
-    time,
 };
 use valycheck_core::{Outcome, SmtpCheck, SmtpTls, Verdict, cert_expires_after};
 
-use crate::{down, tls};
+use crate::{
+    tls::{self, Alpn},
+    within,
+};
 
 /// The `EHLO` command for a connection from `local`. The client has no
 /// domain name of its own, so it gives its address as a literal, as RFC 5321
@@ -39,14 +41,76 @@ const MAX_LINE: u64 = 1024;
 /// The most lines one reply may have.
 const MAX_LINES: usize = 100;
 
+/// Why the check is down; its `Display` is the reason. `what` names the
+/// reply concerned, such as `greeting` or `EHLO reply`.
+#[derive(Debug)]
+enum Error {
+    Connect {
+        addr: String,
+        source: io::Error,
+    },
+    Tls(tls::Error),
+    NoStarttls,
+    /// The server spoke before it was spoken to, after its `after`.
+    Buffered {
+        after: &'static str,
+    },
+    Send {
+        name: String,
+        source: io::Error,
+    },
+    Unexpected {
+        what: String,
+        reply: Reply,
+    },
+    TooLong {
+        what: String,
+    },
+    Read {
+        what: String,
+        source: io::Error,
+    },
+    Closed {
+        what: String,
+    },
+    Incomplete {
+        what: String,
+        partial: String,
+    },
+    Malformed {
+        what: String,
+        line: String,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect { addr, source } => write!(f, "connecting to {addr} failed: {source}"),
+            Self::Tls(err) => write!(f, "{err}"),
+            Self::NoStarttls => f.write_str("the server does not offer STARTTLS"),
+            Self::Buffered { after } => write!(f, "the server sent data after its {after}"),
+            Self::Send { name, source } => write!(f, "sending {name} failed: {source}"),
+            Self::Unexpected { what, reply } => write!(f, "unexpected {what} `{reply}`"),
+            Self::TooLong { what } => write!(f, "the {what} is longer than {MAX_LINES} lines"),
+            Self::Read { what, source } => write!(f, "reading the {what} failed: {source}"),
+            Self::Closed { what } => {
+                write!(f, "the server closed the connection before its {what}")
+            }
+            Self::Incomplete { what, partial } => write!(f, "incomplete {what} `{partial}`"),
+            Self::Malformed { what, line } => write!(f, "malformed {what} `{line}`"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 /// Talks to the check's server and judges what it found.
 pub(crate) async fn run(check: &SmtpCheck) -> Outcome {
-    let timeout = check.timeout.as_duration();
     let start = Instant::now();
-    match time::timeout(timeout, session(check)).await {
-        Ok(Ok(cert_expires_at)) => judge(check, start, cert_expires_at, Timestamp::now()),
-        Ok(Err(reason)) => down(reason),
-        Err(_elapsed) => down(format!("timed out after {timeout:?}")),
+    match within(check.timeout.as_duration(), None, session(check)).await {
+        Ok(cert_expires_at) => judge(check, start, cert_expires_at, Timestamp::now()),
+        Err(outcome) => outcome,
     }
 }
 
@@ -58,23 +122,27 @@ fn judge(
     cert_expires_at: Option<Timestamp>,
     now: Timestamp,
 ) -> Outcome {
-    let verdict =
-        match check.min_cert_days.map(|days| cert_expires_after(cert_expires_at, days, now)) {
-            Some(Err(reason)) => Verdict::Down { reason },
-            None | Some(Ok(())) => Verdict::Up,
-        };
+    let verdict = match check
+        .security
+        .min_cert_days()
+        .map(|days| cert_expires_after(cert_expires_at, days, now))
+    {
+        Some(Err(reason)) => Verdict::Down { reason: reason.to_string() },
+        None | Some(Ok(())) => Verdict::Up,
+    };
     Outcome { verdict, latency: Some(start.elapsed()), cert_expires_at }
 }
 
 /// The whole conversation; it yields when the certificate expires, over
 /// TLS. The error is the reason the check is down.
-async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
+async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, Error> {
     let (host, port) = (check.host.as_str(), check.port());
     let tcp = TcpStream::connect((host, port))
         .await
-        .map_err(|e| format!("connecting to {host}:{port} failed: {e}"))?;
+        .map_err(|source| Error::Connect { addr: format!("{host}:{port}"), source })?;
     let ehlo = ehlo_command(tcp.local_addr());
-    match check.tls {
+    let certificate = check.security.certificate();
+    match check.security.tls() {
         SmtpTls::None => {
             let mut conn = BufReader::new(tcp);
             hello(&mut conn, &ehlo).await?;
@@ -82,7 +150,9 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             Ok(None)
         }
         SmtpTls::Tls => {
-            let tls = tls::connect(tcp, &check.host, check.certificate).await?;
+            let tls = tls::connect(tcp, &check.host, certificate, Alpn::None)
+                .await
+                .map_err(Error::Tls)?;
             let expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             hello(&mut conn, &ehlo).await?;
@@ -93,12 +163,14 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
             let mut conn = BufReader::new(tcp);
             let reply = hello(&mut conn, &ehlo).await?;
             if !reply.offers("STARTTLS") {
-                return Err("the server does not offer STARTTLS".to_owned());
+                return Err(Error::NoStarttls);
             }
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
             nothing_buffered(&conn, "STARTTLS reply")?;
-            let tls = tls::connect(conn.into_inner(), &check.host, check.certificate).await?;
+            let tls = tls::connect(conn.into_inner(), &check.host, certificate, Alpn::None)
+                .await
+                .map_err(Error::Tls)?;
             let expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             command(&mut conn, &ehlo, 250).await?;
@@ -113,7 +185,7 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, String> {
 async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     ehlo: &str,
-) -> Result<Reply, String> {
+) -> Result<Reply, Error> {
     expect(read_reply(conn, "greeting").await?, 220, "greeting")?;
     // A reply already sent would be read as the answer to `EHLO`.
     nothing_buffered(conn, "greeting")?;
@@ -122,12 +194,8 @@ async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Fails when the server sent more than the reply read last, `after`: a
 /// server may not speak before it is spoken to.
-fn nothing_buffered<S: AsyncRead>(conn: &BufReader<S>, after: &str) -> Result<(), String> {
-    if conn.buffer().is_empty() {
-        Ok(())
-    } else {
-        Err(format!("the server sent data after its {after}"))
-    }
+fn nothing_buffered<S: AsyncRead>(conn: &BufReader<S>, after: &'static str) -> Result<(), Error> {
+    if conn.buffer().is_empty() { Ok(()) } else { Err(Error::Buffered { after }) }
 }
 
 /// Says `QUIT` without waiting for the reply: the server has already
@@ -142,7 +210,7 @@ async fn command<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     line: &str,
     want: u16,
-) -> Result<Reply, String> {
+) -> Result<Reply, Error> {
     let name = line.split(' ').next().unwrap_or(line);
     send(conn, line).await?;
     let what = format!("{name} reply");
@@ -152,19 +220,23 @@ async fn command<S: AsyncRead + AsyncWrite + Unpin>(
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     line: &str,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let name = line.split(' ').next().unwrap_or(line);
     let stream = conn.get_mut();
     let sent = async {
         stream.write_all(format!("{line}\r\n").as_bytes()).await?;
         stream.flush().await
     };
-    sent.await.map_err(|e| format!("sending {name} failed: {e}"))
+    sent.await.map_err(|source| Error::Send { name: name.to_owned(), source })
 }
 
 /// `reply` when its code is `want`.
-fn expect(reply: Reply, want: u16, what: &str) -> Result<Reply, String> {
-    if reply.code == want { Ok(reply) } else { Err(format!("unexpected {what} `{reply}`")) }
+fn expect(reply: Reply, want: u16, what: &str) -> Result<Reply, Error> {
+    if reply.code == want {
+        Ok(reply)
+    } else {
+        Err(Error::Unexpected { what: what.to_owned(), reply })
+    }
 }
 
 /// A server reply: its code and the text of each of its lines.
@@ -198,28 +270,28 @@ impl fmt::Display for Reply {
 async fn read_reply<S: AsyncRead + Unpin>(
     conn: &mut BufReader<S>,
     what: &str,
-) -> Result<Reply, String> {
+) -> Result<Reply, Error> {
     let mut code = None;
     let mut lines = Vec::new();
     loop {
         if lines.len() >= MAX_LINES {
-            return Err(format!("the {what} is longer than {MAX_LINES} lines"));
+            return Err(Error::TooLong { what: what.to_owned() });
         }
         let mut raw = Vec::new();
         (&mut *conn)
             .take(MAX_LINE)
             .read_until(b'\n', &mut raw)
             .await
-            .map_err(|e| format!("reading the {what} failed: {e}"))?;
+            .map_err(|source| Error::Read { what: what.to_owned(), source })?;
         if raw.is_empty() {
-            return Err(format!("the server closed the connection before its {what}"));
+            return Err(Error::Closed { what: what.to_owned() });
         }
         let Some(line) = raw.strip_suffix(b"\n") else {
-            let partial = String::from_utf8_lossy(&raw);
-            return Err(format!("incomplete {what} `{}`", partial.trim_end()));
+            let partial = String::from_utf8_lossy(&raw).trim_end().to_owned();
+            return Err(Error::Incomplete { what: what.to_owned(), partial });
         };
         let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
-        let malformed = || format!("malformed {what} `{line}`");
+        let malformed = || Error::Malformed { what: what.to_owned(), line: line.to_string() };
         let (this, more, text) = parse_line(&line).ok_or_else(malformed)?;
         if *code.get_or_insert(this) != this {
             return Err(malformed());
@@ -245,8 +317,9 @@ fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use tokio::{net::TcpListener, task::JoinHandle};
-    use valycheck_core::TlsPolicy;
+    use valycheck_core::{SmtpSecurity, TlsPolicy};
 
     use super::*;
     use crate::{
@@ -362,11 +435,13 @@ mod tests {
         SmtpCheck {
             host: "127.0.0.1".to_owned(),
             port: Some(port),
-            tls,
-            certificate: TlsPolicy::Insecure,
-            min_cert_days: None,
+            security: security(tls, TlsPolicy::Insecure, None),
             timeout: "2s".parse().unwrap(),
         }
+    }
+
+    fn security(tls: SmtpTls, certificate: TlsPolicy, min_cert_days: Option<u16>) -> SmtpSecurity {
+        SmtpSecurity::new(tls, certificate, min_cert_days).unwrap()
     }
 
     #[test]
@@ -434,8 +509,11 @@ mod tests {
     #[tokio::test]
     async fn min_cert_days_fails_a_certificate_expiring_sooner() {
         let (port, _) = serve(STARTTLS).await;
-        let outcome =
-            run(&SmtpCheck { min_cert_days: Some(40_000), ..check(port, SmtpTls::Starttls) }).await;
+        let outcome = run(&SmtpCheck {
+            security: security(SmtpTls::Starttls, TlsPolicy::Insecure, Some(40_000)),
+            ..check(port, SmtpTls::Starttls)
+        })
+        .await;
         assert_eq!(
             reason(&outcome),
             "certificate expires at 2100-01-02T00:00:00Z, less than 40000 days away"
@@ -450,7 +528,10 @@ mod tests {
 
     #[test]
     fn min_cert_days_measures_from_now() {
-        let check = SmtpCheck { min_cert_days: Some(14), ..check(25, SmtpTls::Tls) };
+        let check = SmtpCheck {
+            security: security(SmtpTls::Tls, TlsPolicy::Insecure, Some(14)),
+            ..check(25, SmtpTls::Tls)
+        };
         let now: Timestamp = "2099-12-20T00:00:00Z".parse().unwrap();
         let outcome = judge(&check, Instant::now(), Some(fixture_expiry()), now);
         assert!(reason(&outcome).ends_with("less than 14 days away"), "{outcome:?}");
@@ -466,7 +547,8 @@ mod tests {
     async fn the_verify_policy_rejects_a_self_signed_certificate() {
         for (fixture, tls) in [(STARTTLS, SmtpTls::Starttls), (IMPLICIT, SmtpTls::Tls)] {
             let (port, _) = serve(fixture).await;
-            let check = SmtpCheck { certificate: TlsPolicy::Verify, ..check(port, tls) };
+            let check =
+                SmtpCheck { security: security(tls, TlsPolicy::Verify, None), ..check(port, tls) };
             let outcome = run(&check).await;
             let reason = reason(&outcome);
             assert!(reason.starts_with("TLS handshake failed: "), "{reason}");
@@ -505,9 +587,9 @@ mod tests {
         let mut conn = BufReader::new(&b"220 go ahead\r\n250 injected\r\n"[..]);
         read_reply(&mut conn, "STARTTLS reply").await.unwrap();
         let err = nothing_buffered(&conn, "STARTTLS reply").unwrap_err();
-        assert_eq!(err, "the server sent data after its STARTTLS reply");
+        assert_eq!(err.to_string(), "the server sent data after its STARTTLS reply");
         read_reply(&mut conn, "next reply").await.unwrap();
-        assert_eq!(nothing_buffered(&conn, "next reply"), Ok(()));
+        assert!(nothing_buffered(&conn, "next reply").is_ok());
     }
 
     #[tokio::test]
@@ -566,5 +648,32 @@ mod tests {
         let name_only = Reply { code: 250, lines: vec!["STARTTLS".into(), "SIZE 1".into()] };
         assert!(!name_only.offers("STARTTLS"));
         assert_eq!(Reply { code: 221, lines: vec![String::new()] }.to_string(), "221");
+    }
+
+    /// Lines that start like a reply (three digits, then a separator or
+    /// anything) as well as arbitrary text, which rarely does.
+    fn any_line() -> impl Strategy<Value = String> {
+        let separator = prop::sample::select(vec!["", "-", " ", "_", "é", "0"]);
+        prop_oneof![
+            any::<String>(),
+            (0_u16..1000, separator, any::<String>())
+                .prop_map(|(code, separator, text)| format!("{code:03}{separator}{text}")),
+        ]
+    }
+
+    proptest! {
+        /// Any line parses or is refused without panicking, and a parsed one
+        /// is its code, its separator and its text, in that order.
+        #[test]
+        fn any_line_parses_without_panicking(line in any_line()) {
+            if let Some((code, more, text)) = parse_line(&line) {
+                let separator = match (more, text.is_empty() && line.len() == 3) {
+                    (true, _) => "-",
+                    (false, true) => "",
+                    (false, false) => " ",
+                };
+                prop_assert_eq!(format!("{code:03}{separator}{text}"), line);
+            }
+        }
     }
 }

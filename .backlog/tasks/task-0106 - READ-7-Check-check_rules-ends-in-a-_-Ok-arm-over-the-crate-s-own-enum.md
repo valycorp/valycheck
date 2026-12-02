@@ -1,10 +1,10 @@
 ---
 id: TASK-0106
 title: 'READ-7: Check::check_rules ends in a `_ => Ok(())` arm over the crate''s own enum'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - readability
@@ -29,12 +29,16 @@ dedup_key: 'READ-7:crates/core/src/check.rs:Check::check_rules'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The `match` in `Check::check_rules` names every variant (rule-less ones grouped in one explicit `|` arm) with no `_` arm
-- [ ] #2 Adding a variant to `Check` fails to compile until `check_rules` handles it
+- [x] #1 The `match` in `Check::check_rules` names every variant (rule-less ones grouped in one explicit `|` arm) with no `_` arm
+- [x] #2 Adding a variant to `Check` fails to compile until `check_rules` handles it
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: Check::check_rules names every variant, rule-less kinds in one explicit | arm, no wildcard.
+
 <!-- SECTION:NOTES:END -->

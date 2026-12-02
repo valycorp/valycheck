@@ -1,10 +1,10 @@
 ---
 id: TASK-0111
 title: 'ARCH-1: check.rs is a 990-line module mixing 13 check kinds, URL redaction, Docker and OID parsing'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:25'
 labels:
   - code-review-rust
   - architecture
@@ -30,13 +30,17 @@ dedup_key: 'ARCH-1:crates/core/src/check.rs:module'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `check.rs` becomes `check.rs` + submodules by concern (e.g. `check/redact.rs`, `check/docker.rs`, `check/snmp.rs`, per-kind files as fits), each under ~500 lines, tests moving with their code
-- [ ] #2 The public paths re-exported from `lib.rs` are unchanged
-- [ ] #3 No behaviour change; `cargo test -p valycheck-core` passes
+- [x] #1 `check.rs` becomes `check.rs` + submodules by concern (e.g. `check/redact.rs`, `check/docker.rs`, `check/snmp.rs`, per-kind files as fits), each under ~500 lines, tests moving with their code
+- [x] #2 The public paths re-exported from `lib.rs` are unchanged
+- [x] #3 No behaviour change; `cargo test -p valycheck-core` passes
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.03; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0158: check.rs split into check/{database,docker,http,mqtt,push,redact,smtp,snmp,websocket}.rs, largest file 254 lines, tests moved with their code. lib.rs public paths unchanged (only additions). cargo test -p valycheck-core: 91 passed.
+
 <!-- SECTION:NOTES:END -->

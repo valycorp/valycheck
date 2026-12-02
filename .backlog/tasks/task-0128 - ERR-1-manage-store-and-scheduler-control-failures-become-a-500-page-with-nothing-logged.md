@@ -1,10 +1,10 @@
 ---
 id: TASK-0128
 title: 'ERR-1: manage: store and scheduler-control failures become a 500 page with nothing logged'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - idioms
@@ -29,12 +29,16 @@ dedup_key: 'ERR-1:crates/web/src/manage.rs:internal'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `manage::internal` logs the cause with `tracing::error!` before returning `Failure::Internal`
-- [ ] #2 A name collision reported by the store on insert/update is shown as the same form error `check_name_free` produces, not as a 500
+- [x] #1 `manage::internal` logs the cause with `tracing::error!` before returning `Failure::Internal`
+- [x] #2 A name collision reported by the store on insert/update is shown as the same form error `check_name_free` produces, not as a 500
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+manage::internal logs the cause with tracing::error!(error = %cause). A store failure on insert/update goes through store_failed, which re-runs check_name_free: a name another monitor took since the check (the race, surfaced by the UNIQUE index as a Db error) becomes the same form error; anything else is a logged 500.
+
 <!-- SECTION:NOTES:END -->

@@ -11,8 +11,6 @@ use crate::assets;
 /// announces it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlashKind {
-    /// Neutral information.
-    Info,
     /// An action succeeded.
     Success,
     /// An action failed.
@@ -22,7 +20,6 @@ pub enum FlashKind {
 impl FlashKind {
     const fn class(self) -> &'static str {
         match self {
-            Self::Info => "flash flash-info",
             Self::Success => "flash flash-success",
             Self::Error => "flash flash-error",
         }
@@ -32,7 +29,7 @@ impl FlashKind {
     const fn role(self) -> &'static str {
         match self {
             Self::Error => "alert",
-            Self::Info | Self::Success => "status",
+            Self::Success => "status",
         }
     }
 }
@@ -66,6 +63,9 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · valycheck" }
+                // No inline <style> from htmx: the content security policy
+                // allows styles from the stylesheet only.
+                meta name="htmx-config" content=r#"{"includeIndicatorStyles":false}"#;
                 link rel="stylesheet" href=(assets::url(assets::STYLESHEET));
                 script src=(assets::url(assets::HTMX)) defer {}
                 script src=(assets::url(assets::HTMX_SSE)) defer {}
@@ -135,12 +135,12 @@ mod tests {
 
     #[test]
     fn flash_kinds_have_distinct_classes() {
-        let kinds = [FlashKind::Info, FlashKind::Success, FlashKind::Error];
+        let kinds = [FlashKind::Success, FlashKind::Error];
         for kind in kinds {
             let html = render("t", Some(&Flash::new(kind, "m")));
             assert!(html.contains(kind.class()), "{html}");
         }
-        assert_eq!(FlashKind::Info.role(), "status");
+        assert_eq!(FlashKind::Success.role(), "status");
         assert_eq!(FlashKind::Error.role(), "alert");
     }
 }

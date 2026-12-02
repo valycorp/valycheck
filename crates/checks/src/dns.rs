@@ -12,10 +12,9 @@ use hickory_resolver::{
     net::{NetError, runtime::TokioRuntimeProvider},
     proto::rr::RecordType as WireType,
 };
-use tokio::time;
 use valycheck_core::{DnsCheck, Outcome, RecordType};
 
-use crate::{down, up};
+use crate::{down, up, within};
 
 /// Looks up the check's name and judges the answer.
 pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
@@ -25,13 +24,12 @@ pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
         Err(err) => return down(format!("cannot set up the DNS resolver: {err}")),
     };
     let start = Instant::now();
-    let lookup = match time::timeout(timeout, resolver.lookup(check.name.as_str(), record)).await {
-        Ok(Ok(lookup)) => lookup,
-        Ok(Err(err)) => return down(format!("{record} lookup of {} failed: {err}", check.name)),
-        Err(_elapsed) => {
-            return down(format!("{record} lookup of {} timed out after {timeout:?}", check.name));
-        }
-    };
+    let what = format!("{record} lookup of {}", check.name);
+    let lookup =
+        match within(timeout, Some(&what), resolver.lookup(check.name.as_str(), record)).await {
+            Ok(lookup) => lookup,
+            Err(outcome) => return outcome,
+        };
     let latency = start.elapsed();
     // A lookup that followed a CNAME also answers with the CNAME: keep only the
     // records of the type asked for.
@@ -263,7 +261,9 @@ mod tests {
     }
 
     /// Where the hosts file has no such name, the test is skipped at run time,
-    /// saying so: that is the environment, not the check.
+    /// saying so: that is the environment, not the check. CI's runners map
+    /// only `localhost`, so there it skips; what it proves is also asserted
+    /// in every environment by [`the_resolver_never_reads_the_hosts_file`].
     #[tokio::test]
     async fn hosts_file_does_not_answer_for_the_server() {
         let Some(name) = hosts_file_name() else {
@@ -276,6 +276,18 @@ mod tests {
         let dns = check(server, &name, RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
         assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{name}: {outcome:?}");
+    }
+
+    /// Both kinds of resolver the check builds skip the hosts file, so a
+    /// name it maps is still asked of the server.
+    #[tokio::test]
+    async fn the_resolver_never_reads_the_hosts_file() {
+        let chosen = resolver(Some("127.0.0.1:53".parse().unwrap()), SHORT).unwrap();
+        assert_eq!(chosen.options().use_hosts_file, ResolveHosts::Never);
+        assert_eq!(chosen.options().cache_size, 0);
+        let system = resolver(None, SHORT).unwrap();
+        assert_eq!(system.options().use_hosts_file, ResolveHosts::Never);
+        assert_eq!(system.options().cache_size, 0);
     }
 
     #[test]

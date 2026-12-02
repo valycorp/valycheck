@@ -11,12 +11,13 @@
 //! resolved alerts leave the group, and a group with no alert left is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use valycheck_core::Labels;
 
+use crate::route::write_quoted;
 use crate::{Alert, AlertState, Annotations, Fingerprint, Route, RouteTree};
 
 /// The group key of a test notification ([`Notification::test`]).
@@ -31,7 +32,10 @@ pub const TEST_ALERTNAME: &str = "TestNotification";
 
 /// Which group an alert is in: the route's path and the alert's values of
 /// the route's `group_by` labels, such as `1:{alertname="MonitorDown"}`.
-/// Stable across restarts while the routes are.
+///
+/// Stable across restarts while the routes are: values are quoted by the
+/// crate's own escaping (`route::write_quoted`), never by `{:?}`, whose
+/// output follows the toolchain's Unicode tables.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupKey(String);
 
@@ -45,8 +49,13 @@ impl GroupKey {
             .collect();
         let mut key = format!("{}:{{", route.path());
         for (n, (name, value)) in grouped.iter().enumerate() {
-            let comma = if n == 0 { "" } else { "," };
-            let _ = write!(key, "{comma}{name}={value:?}");
+            if n > 0 {
+                key.push(',');
+            }
+            key.push_str(name);
+            key.push('=');
+            // Writing to a String cannot fail.
+            let _ = write_quoted(&mut key, value);
         }
         key.push('}');
         (Self(key), grouped)
@@ -224,6 +233,18 @@ impl Groups {
         }
     }
 
+    /// The receiver and key of every group `routes` put `alert` in.
+    pub fn keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
+        let labels = alert.labels();
+        let groups = routes.matches(labels).into_iter();
+        groups.map(|route| (route.receiver().to_owned(), GroupKey::of(route, labels).0)).collect()
+    }
+
+    /// Whether the group `key` exists.
+    pub fn contains(&self, key: &GroupKey) -> bool {
+        self.groups.contains_key(key)
+    }
+
     /// Every alert in a group, once each.
     pub fn alerts(&self) -> BTreeMap<Fingerprint, Alert> {
         let all = self.groups.values().flat_map(|g| g.alerts.iter());
@@ -385,6 +406,24 @@ mod tests {
         let batch = groups.batch(&groups.due(at(30))[0]).unwrap();
         assert_eq!(batch.notification.receiver, "a");
         assert_eq!(batch.notification.group_labels, Labels::from([("team".into(), "core".into())]));
+    }
+
+    #[test]
+    fn group_keys_escape_values_the_crates_own_way() {
+        let tree = routes("[[route]]\nreceiver = \"a\"\ngroup_by = [\"team\"]");
+        let route = &tree.routes()[0];
+        for (value, key) in [
+            ("core", r#"1:{team="core"}"#),
+            (r#"a"b"#, r#"1:{team="a\"b"}"#),
+            (r"c\d", r#"1:{team="c\\d"}"#),
+            ("caf\u{e9}", "1:{team=\"caf\u{e9}\"}"),
+            // A combining accent, which `{:?}` escapes or not by toolchain.
+            ("e\u{301}", "1:{team=\"e\u{301}\"}"),
+            ("tab\there", r#"1:{team="tab\there"}"#),
+        ] {
+            let labels = Labels::from([("team".to_owned(), value.to_owned())]);
+            assert_eq!(GroupKey::of(route, &labels).0.as_str(), key, "{value:?}");
+        }
     }
 
     #[test]

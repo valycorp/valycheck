@@ -17,7 +17,8 @@ from conventional commits; see [Installing](#installing) and
 
 ## Features
 
-- Checks: HTTP (status, body, JSON pointer, response-time and TLS-expiry assertions),
+- Checks: HTTP (status, body, JSON pointer, response-time and TLS-expiry assertions;
+  redirects followed only on the URL's own host unless `follow_redirects = "any_host"`),
   TCP, DNS, ping, push, Docker containers, PostgreSQL, MySQL, Redis, MQTT,
   WebSocket, SMTP (with STARTTLS and certificate expiry) and SNMP v2c.
 - Monitors as code in `valycheck.toml`, alongside monitors created in the UI.
@@ -89,7 +90,8 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_DATABASE_URL` | Keep the store in Postgres (`postgres://...`) instead of the SQLite file (default: unset, SQLite) |
 | `VALYCHECK_LISTEN` | Listen address (default `127.0.0.1:3001`) |
 | `VALYCHECK_LOG` | tracing filter |
-| `VALYCHECK_BASE_URL` | Public URL, used for links in notifications |
+| `VALYCHECK_BASE_URL` | Public URL (an absolute `http(s)://` URL), used for links in notifications, push URLs and form posts behind a proxy |
+| `VALYCHECK_TRUSTED_PROXIES` | Comma-separated reverse-proxy IP addresses whose `X-Forwarded-For` names the client for login rate limiting (default: none). Behind a proxy without it, every visitor shares the proxy's limit of 5 failed logins per 15 minutes, so anyone can lock the admin out |
 | `VALYCHECK_CONFIG` | Path to `valycheck.toml` |
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
@@ -131,6 +133,10 @@ while valycheck runs (the copy is consistent, made with SQLite's `VACUUM INTO`):
 valycheck backup /backups/valycheck-$(date -u +%Y%m%d).db   # refuses an existing file
 ```
 
+The copy is written beside the target as a `.partial` file and hard-linked into
+place, so the backup directory must be on a file system with hard links (not FAT
+or exFAT); a file that appears at the target meanwhile is never overwritten.
+
 With `VALYCHECK_BACKUP_INTERVAL` set, valycheck also backs up on its own into
 `<data dir>/backups` as `valycheck-<UTC time>.db` and keeps only the newest
 `VALYCHECK_BACKUP_KEEP`. Copy them off the machine: a backup on the same disk does
@@ -161,7 +167,12 @@ valycheck creates its tables on start (and a `tower_sessions` schema for the log
 sessions), so the role needs to own the database or have `CREATE` on it. The URL
 takes the usual libpq options (`sslmode`, `sslrootcert`, `application_name`,
 ...); what it leaves out comes from the `PG*` environment variables. TLS is
-verified against the system's root certificates. The URL is never logged or
+verified against the system's root certificates. Without an `sslmode` in the URL
+or `PGSSLMODE`, a server on another host is reached with `sslmode=verify-full`
+(one on `localhost`, a loopback address or a Unix socket keeps libpq's `prefer`);
+the mode in use is logged at startup. Each statement is cancelled after 2 minutes
+and each lock wait after 5 seconds, unless the URL's `options` set
+`statement_timeout` or `lock_timeout`. The URL is never logged or
 printed in full: the password shows as `***`.
 
 There is no migration of data between the two backends: switching starts with an

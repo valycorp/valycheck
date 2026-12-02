@@ -1,10 +1,10 @@
 ---
 id: TASK-0085
 title: 'CONC-16: Receivers recovers through a poisoned RwLock with PoisonError::into_inner'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - concurrency
@@ -29,12 +29,16 @@ dedup_key: 'CONC-16:src/app/alerting.rs:Receivers'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No PoisonError::into_inner on the receivers lock: either propagate with expect("... poisoned") or replace the RwLock with a watch channel / ArcSwap that has no poisoning
-- [ ] #2 Reload and notify behaviour is unchanged, covered by a test
+- [x] #1 No PoisonError::into_inner on the receivers lock: either propagate with expect("... poisoned") or replace the RwLock with a watch channel / ArcSwap that has no poisoning
+- [x] #2 Reload and notify behaviour is unchanged, covered by a test
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: Receivers holds a tokio watch::Sender<Arc<Senders>> (no poisoning); replace merges under send_modify. Covered by a_reload_keeps_the_dropped_receivers_and_sends_count_by_receiver.
+
 <!-- SECTION:NOTES:END -->

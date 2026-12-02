@@ -1,10 +1,10 @@
 ---
 id: TASK-0129
 title: 'DUP-1: enable_totp and replace_recovery_codes repeat the same delete-and-insert block for recovery codes'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - duplication
@@ -29,12 +29,16 @@ dedup_key: 'DUP-1:crates/store/src/totp.rs:Store::replace_recovery_codes'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The recovery-code replacement exists once (a helper compiled per backend, in the style of the other per-backend code in the crate) and both methods call it
-- [ ] #2 The totp suite passes unchanged on both backends
+- [x] #1 The recovery-code replacement exists once (a helper compiled per backend, in the style of the other per-backend code in the crate) and both methods call it
+- [x] #2 The totp suite passes unchanged on both backends
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+then_replace_recovery_codes! (compiled per backend inside with_pool!) holds the transaction, conditional first statement, delete-and-insert and commit/rollback; enable_totp and replace_recovery_codes both use it. Totp suite passed on SQLite (ops test) and Postgres (ignored suite run locally).
+
 <!-- SECTION:NOTES:END -->

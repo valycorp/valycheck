@@ -1,10 +1,10 @@
 ---
 id: TASK-0064
 title: 'ASYNC-6: MySQL check times out client-side only, leaving the query running on the server'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:29'
 labels:
   - code-review-rust
   - async
@@ -29,13 +29,17 @@ dedup_key: 'ASYNC-6:crates/checks/src/sql.rs:mysql'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The MySQL probe bounds the statement server-side to the check timeout before running the query (e.g. SET SESSION max_execution_time on MySQL, max_statement_time on MariaDB), or the limitation is handled another explicit way such as KILL QUERY from a second connection
-- [ ] #2 A setup statement the server does not support does not turn a healthy server into a down outcome
-- [ ] #3 A test covers the setup statement that is sent, as postgres_sessions_get_the_check_timeout_as_statement_timeout does for Postgres
+- [x] #1 The MySQL probe bounds the statement server-side to the check timeout before running the query (e.g. SET SESSION max_execution_time on MySQL, max_statement_time on MariaDB), or the limitation is handled another explicit way such as KILL QUERY from a second connection
+- [x] #2 A setup statement the server does not support does not turn a healthy server into a down outcome
+- [x] #3 A test covers the setup statement that is sent, as postgres_sessions_get_the_check_timeout_as_statement_timeout does for Postgres
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.02; parent link cleared at triage so the finding can join a wave.
+
+mysql() runs SET SESSION max_execution_time = <ms> and, if the server rejects it, SET SESSION max_statement_time = <s> (MariaDB); a server that accepts neither still runs the query (Setup { required: false }). Test mysql_sessions_get_the_check_timeout_as_their_statement_limit covers the statements; mysql_container asserts @@max_execution_time and a new mariadb_container asserts @@max_statement_time and that the rejected MySQL statement does not make the server down (both ran green locally against Docker).
+
 <!-- SECTION:NOTES:END -->

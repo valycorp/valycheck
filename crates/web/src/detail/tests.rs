@@ -5,7 +5,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use jiff::SignedDuration;
 use tower::ServiceExt;
-use valycheck_core::{Check, Health, HttpCheck, Method, Outcome, TlsPolicy, Verdict};
+use valycheck_core::{
+    Check, FollowRedirects, Health, HttpCheck, Method, Outcome, TlsPolicy, Verdict,
+};
 
 use super::*;
 use crate::test_support::{monitor, state};
@@ -27,6 +29,7 @@ fn http(name: &str) -> Monitor {
             headers: BTreeMap::new(),
             timeout: HttpCheck::DEFAULT_TIMEOUT,
             tls: TlsPolicy::default(),
+            follow_redirects: FollowRedirects::default(),
             assertions: Vec::new(),
         }),
         ..monitor(name)

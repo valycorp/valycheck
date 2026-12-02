@@ -11,6 +11,8 @@ use std::{error::Error, sync::LazyLock, time::Duration};
 use reqwest::{Client, RequestBuilder, Response, redirect};
 use serde::Deserialize;
 
+use crate::SendError;
+
 /// How long one request may take when the receiver sets no `timeout`.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -19,6 +21,11 @@ pub(crate) const BACKOFF: Duration = Duration::from_secs(1);
 
 /// How much of an error response's body the error message keeps.
 const ERROR_BODY_CHARS: usize = 256;
+
+/// How much of an error response's body is read at most: enough for
+/// [`ERROR_BODY_CHARS`] characters of up to four bytes each. The rest is
+/// never read, however much the receiver sends.
+const ERROR_BODY_BYTES: usize = ERROR_BODY_CHARS * 4;
 
 /// The client every receiver shares, built on first use.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(client);
@@ -66,27 +73,25 @@ impl TryFrom<u8> for Retries {
     }
 }
 
-/// Why one attempt failed, and whether trying again may help.
-struct Failure {
-    message: String,
-    transient: bool,
-}
-
 /// Sends the request `request` builds, trying again up to `retries` times
 /// after a transient failure, waiting `backoff` and then twice as long
 /// each time.
 ///
 /// # Errors
 ///
-/// The last attempt's failure, such as `HTTP 500 Internal Server Error`
-/// and the start of the response body, with the number of attempts when
-/// there were several.
+/// The last attempt's failure: [`SendError::Rejected`] for a non-2xx
+/// answer, such as `HTTP 500 Internal Server Error` and the start of the
+/// response body, [`SendError::Timeout`] or [`SendError::Transport`] for
+/// none, with the number of attempts when there were several.
+/// [`SendError::Setup`] when the HTTP client cannot be set up.
 pub(crate) async fn post(
     request: impl Fn(&Client) -> RequestBuilder,
     retries: Retries,
     backoff: Duration,
-) -> Result<(), String> {
-    let client = CLIENT.as_ref().map_err(|e| format!("cannot set up the HTTP client: {e}"))?;
+) -> Result<(), SendError> {
+    let client = CLIENT
+        .as_ref()
+        .map_err(|e| SendError::Setup(format!("cannot set up the HTTP client: {e}")))?;
     let mut wait = backoff;
     let mut attempt: u8 = 0;
     loop {
@@ -96,41 +101,74 @@ pub(crate) async fn post(
                 Ok(()) => return Ok(()),
                 Err(failure) => failure,
             },
-            Err(err) => Failure { message: describe(err), transient: true },
+            Err(err) => unanswered(err),
         };
-        if !failure.transient || attempt > retries.get() {
-            return Err(if attempt > 1 {
-                format!("{} (after {attempt} attempts)", failure.message)
-            } else {
-                failure.message
-            });
+        if !failure.is_transient() || attempt > retries.get() {
+            return Err(after_attempts(failure, attempt));
         }
         tokio::time::sleep(wait).await;
         wait = wait.saturating_mul(2);
     }
 }
 
-/// Success for a 2xx response, otherwise its status and the start of its
-/// body.
-async fn judge(response: Response) -> Result<(), Failure> {
+/// `failure`, its message noting the `attempts` when there were several.
+fn after_attempts(failure: SendError, attempts: u8) -> SendError {
+    if attempts <= 1 {
+        return failure;
+    }
+    let note = |message: String| format!("{message} (after {attempts} attempts)");
+    match failure {
+        SendError::Transport(message) => SendError::Transport(note(message)),
+        SendError::Timeout(message) => SendError::Timeout(note(message)),
+        SendError::Rejected { message, transient } => {
+            SendError::Rejected { message: note(message), transient }
+        }
+        other => other,
+    }
+}
+
+/// Success for a 2xx response, otherwise a rejection with its status and
+/// the start of its body; transient for a 5xx or a 429.
+async fn judge(response: Response) -> Result<(), SendError> {
     let status = response.status();
     if status.is_success() {
         return Ok(());
     }
     let transient = status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
-    let body = response.text().await.unwrap_or_default();
-    let body: String = body.trim().chars().take(ERROR_BODY_CHARS).collect();
+    let body = error_body(response).await;
     let message =
         if body.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}: {body}") };
-    Err(Failure { message, transient })
+    Err(SendError::Rejected { message, transient })
+}
+
+/// The first [`ERROR_BODY_CHARS`] characters of `response`'s body,
+/// trimmed. At most [`ERROR_BODY_BYTES`] are read: a receiver that answers
+/// with a huge or endless body costs no more than that. A body that breaks
+/// off is cut where it broke.
+async fn error_body(mut response: Response) -> String {
+    let mut bytes = Vec::with_capacity(ERROR_BODY_BYTES);
+    while bytes.len() < ERROR_BODY_BYTES {
+        let Ok(Some(chunk)) = response.chunk().await else { break };
+        let room = ERROR_BODY_BYTES.saturating_sub(bytes.len());
+        bytes.extend_from_slice(chunk.get(..room).unwrap_or_else(|| chunk.as_ref()));
+    }
+    // A character cut at the byte cap shows as U+FFFD past the characters
+    // kept, which are at least ERROR_BODY_CHARS before it.
+    String::from_utf8_lossy(&bytes).trim().chars().take(ERROR_BODY_CHARS).collect()
+}
+
+/// A request that got no answer: timed out, or failed on the way.
+fn unanswered(err: reqwest::Error) -> SendError {
+    if err.is_timeout() {
+        SendError::Timeout("request timed out".to_owned())
+    } else {
+        SendError::Transport(describe(err))
+    }
 }
 
 /// `err` and its sources, outermost first: reqwest's own message rarely
 /// says what went wrong. The URL is left out, as it may hold a secret.
 fn describe(err: reqwest::Error) -> String {
-    if err.is_timeout() {
-        return "request timed out".to_owned();
-    }
     let err = err.without_url();
     let mut text = err.to_string();
     let mut source = err.source();
@@ -230,7 +268,7 @@ mod tests {
         assert!(Retries::try_from(6).unwrap_err().contains("maximum 5"));
     }
 
-    async fn post_to(url: &str, retries: u8) -> Result<(), String> {
+    async fn post_to(url: &str, retries: u8) -> Result<(), SendError> {
         let retries = Retries::try_from(retries).unwrap();
         post(
             |client| client.post(url).timeout(Duration::from_millis(500)),
@@ -251,7 +289,8 @@ mod tests {
     async fn retries_stop_at_the_bound() {
         let server = fixture::serve(&[500, 502, 503]).await;
         let err = post_to(&server.url("/"), 1).await.unwrap_err();
-        assert_eq!(err, "HTTP 502 Bad Gateway: answered 502 (after 2 attempts)");
+        let message = "HTTP 502 Bad Gateway: answered 502 (after 2 attempts)".to_owned();
+        assert_eq!(err, SendError::Rejected { message, transient: true });
         assert_eq!(server.requests().len(), 2);
     }
 
@@ -259,14 +298,15 @@ mod tests {
     async fn a_client_error_is_not_retried() {
         let server = fixture::serve(&[404]).await;
         let err = post_to(&server.url("/"), 2).await.unwrap_err();
-        assert_eq!(err, "HTTP 404 Not Found: answered 404");
+        let message = "HTTP 404 Not Found: answered 404".to_owned();
+        assert_eq!(err, SendError::Rejected { message, transient: false });
         assert_eq!(server.requests().len(), 1);
     }
 
     #[tokio::test]
     async fn a_redirect_is_a_failure() {
         let server = fixture::serve(&[302]).await;
-        let err = post_to(&server.url("/"), 2).await.unwrap_err();
+        let err = post_to(&server.url("/"), 2).await.unwrap_err().to_string();
         assert!(err.starts_with("HTTP 302 Found"), "{err}");
     }
 
@@ -274,6 +314,42 @@ mod tests {
     async fn a_timeout_is_a_failure() {
         let server = fixture::serve(&[]).await;
         let err = post_to(&server.url("/hang"), 0).await.unwrap_err();
-        assert_eq!(err, "request timed out");
+        assert_eq!(err, SendError::Timeout("request timed out".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn an_endless_error_body_is_read_only_up_to_the_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Answers 500 and then sends its body for as long as anyone reads.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            let head = "HTTP/1.1 500 Internal Server Error\r\nconnection: close\r\n\r\n";
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let chunk = vec![b'x'; 65_536];
+            let mut sent: usize = 0;
+            while stream.write_all(&chunk).await.is_ok() {
+                sent = sent.saturating_add(chunk.len());
+            }
+            sent
+        });
+        // Read to the end, the body would outlast this timeout and the
+        // message would say so.
+        let err = post(
+            |client| client.post(&url).timeout(Duration::from_secs(5)),
+            Retries::try_from(0).unwrap(),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap_err();
+        let body = "x".repeat(ERROR_BODY_CHARS);
+        let message = format!("HTTP 500 Internal Server Error: {body}");
+        assert_eq!(err, SendError::Rejected { message, transient: true });
+        // The client hung up long before the server ran out of body.
+        let sent = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+        assert!(sent < 67_108_864, "{sent} bytes sent");
     }
 }

@@ -1,11 +1,23 @@
 //! The monitor repository.
 
-use valycheck_core::{Interval, Labels, Monitor, MonitorId, Source};
+use valycheck_core::{Check, Interval, JsonPointer, Labels, Monitor, MonitorId, Source};
 
 use crate::{
     Error, Result, Store,
     codec::{Columns, source_from_db, source_to_db},
 };
+
+/// `SELECT <the columns decode reads> FROM monitors`, followed by ` $rest`
+/// when given, as one string literal: the column list is written once, here,
+/// beside the decoder that reads the columns by name.
+macro_rules! select_monitors {
+    () => {
+        "SELECT id, name, interval, retries, labels, source, badges, check_json FROM monitors"
+    };
+    ($rest:literal) => {
+        concat!(select_monitors!(), " ", $rest)
+    };
+}
 
 /// A monitor's columns, encoded.
 struct Encoded {
@@ -45,17 +57,108 @@ fn decode(row: &impl Columns) -> Result<Monitor> {
     })
 }
 
+/// The stored `check_json` `json`, repaired and encoded again, when it no
+/// longer parses only because of a JSON pointer saved before pointers were
+/// validated, when the web form took any text (`status` for `/status`);
+/// `None` for a check that parses, or that the repair does not fix.
+fn repaired_check(json: &str) -> Option<String> {
+    if serde_json::from_str::<Check>(json).is_ok() {
+        return None;
+    }
+    let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+    if !repair_legacy_pointers(&mut value) {
+        return None;
+    }
+    let check: Check = serde_json::from_value(value).ok()?;
+    serde_json::to_string(&check).ok()
+}
+
+/// Rewrites each pointer of an HTTP check's `json_pointer` assertions (its
+/// `assert` list) that
+/// no longer parses; whether any was rewritten. Only HTTP checks have
+/// assertions, and only the `pointer` field is touched: the compared
+/// `value` is arbitrary JSON.
+fn repair_legacy_pointers(check: &mut serde_json::Value) -> bool {
+    let Some(assertions) = check.pointer_mut("/http/assert").and_then(|a| a.as_array_mut()) else {
+        return false;
+    };
+    let mut repaired = false;
+    for assertion in assertions {
+        let Some(serde_json::Value::String(pointer)) =
+            assertion.pointer_mut("/json_pointer/pointer")
+        else {
+            continue;
+        };
+        if pointer.parse::<JsonPointer>().is_err() {
+            *pointer = JsonPointer::from_legacy(pointer).to_string();
+            repaired = true;
+        }
+    }
+    repaired
+}
+
 /// Whether `e` is a unique-constraint violation.
 fn is_unique_violation(e: &sqlx::Error) -> bool {
     e.as_database_error().is_some_and(sqlx::error::DatabaseError::is_unique_violation)
 }
 
+/// Whether `e` is a unique-constraint violation on `monitors.name` rather
+/// than on the id: Postgres names the constraint (`monitors_name_key`, the
+/// default name of the column's `UNIQUE`), SQLite only its message
+/// (`UNIQUE constraint failed: monitors.name`).
+fn is_name_violation(e: &sqlx::Error) -> bool {
+    e.as_database_error().is_some_and(|db| {
+        db.is_unique_violation()
+            && (db.constraint() == Some("monitors_name_key")
+                || db.message().contains("monitors.name"))
+    })
+}
+
+/// `e` as [`Error::NameTaken`] when it is a unique violation on the name of
+/// `monitor`.
+fn name_taken(monitor: &Monitor, e: sqlx::Error) -> Error {
+    if is_name_violation(&e) { Error::NameTaken(monitor.name.clone()) } else { e.into() }
+}
+
 impl Store {
+    /// Rewrites every stored check whose JSON pointer assertions were saved
+    /// before pointers were validated with [`JsonPointer::from_legacy`];
+    /// how many monitors were rewritten. A check that does not parse for any
+    /// other reason is left as it is, and loading it reports it corrupt.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails.
+    pub(crate) async fn rewrite_legacy_pointers(&self) -> Result<usize> {
+        let rows: Vec<(String, String)> = with_pool!(self, pool => {
+            sqlx::query_as("SELECT id, check_json FROM monitors").fetch_all(pool).await?
+        });
+        let mut rewritten = 0_usize;
+        for (id, json) in rows {
+            let Some(repaired) = repaired_check(&json) else { continue };
+            // Only the text read above is replaced, so a concurrent save wins.
+            let done = with_pool!(self, pool => {
+                sqlx::query("UPDATE monitors SET check_json = $1 WHERE id = $2 AND check_json = $3")
+                    .bind(&repaired)
+                    .bind(&id)
+                    .bind(&json)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            });
+            if done > 0 {
+                rewritten = rewritten.saturating_add(1);
+            }
+        }
+        Ok(rewritten)
+    }
+
     /// Adds `monitor`.
     ///
     /// # Errors
     ///
-    /// When a monitor with the same id or name exists, or the query fails.
+    /// [`Error::NameTaken`] when another monitor has the name; otherwise when
+    /// a monitor with the same id exists, or the query fails.
     pub async fn insert_monitor(&self, monitor: &Monitor) -> Result<()> {
         let enc = Encoded::new(monitor)?;
         let sql = "INSERT INTO monitors \
@@ -72,7 +175,8 @@ impl Store {
                 .bind(monitor.badges)
                 .bind(&enc.check)
                 .execute(pool)
-                .await?;
+                .await
+                .map_err(|e| name_taken(monitor, e))?;
         });
         Ok(())
     }
@@ -82,7 +186,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When another monitor has the new name, or the query fails.
+    /// [`Error::NameTaken`] when another monitor has the new name, or when
+    /// the query fails.
     pub async fn update_monitor(&self, monitor: &Monitor) -> Result<bool> {
         let enc = Encoded::new(monitor)?;
         let sql = "UPDATE monitors SET name = $1, interval = $2, retries = $3, labels = $4, \
@@ -98,7 +203,8 @@ impl Store {
                 .bind(&enc.check)
                 .bind(monitor.id.as_str())
                 .execute(pool)
-                .await?
+                .await
+                .map_err(|e| name_taken(monitor, e))?
                 .rows_affected()
         });
         Ok(done > 0)
@@ -153,8 +259,7 @@ impl Store {
     ///
     /// When the query fails or the stored monitor no longer decodes.
     pub async fn monitor(&self, id: &MonitorId) -> Result<Option<Monitor>> {
-        let sql = "SELECT id, name, interval, retries, labels, source, badges, check_json \
-                   FROM monitors WHERE id = $1";
+        let sql = select_monitors!("WHERE id = $1");
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(id.as_str())
@@ -172,8 +277,7 @@ impl Store {
     ///
     /// When the query fails or a stored monitor no longer decodes.
     pub async fn monitors(&self) -> Result<Vec<Monitor>> {
-        let sql = "SELECT id, name, interval, retries, labels, source, badges, check_json \
-                   FROM monitors";
+        let sql = select_monitors!();
         let mut monitors = with_pool!(self, pool => {
             sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect::<Result<Vec<_>>>()
         })?;
@@ -203,9 +307,9 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::BTreeMap;
+    use std::{assert_matches, collections::BTreeMap};
 
-    use valycheck_core::{Check, HttpCheck, Method, TcpCheck, TlsPolicy};
+    use valycheck_core::{Assertion, Cmp, FollowRedirects, HttpCheck, Method, TcpCheck, TlsPolicy};
 
     use super::*;
 
@@ -238,9 +342,60 @@ pub(crate) mod tests {
                 headers: BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]),
                 timeout: "5s".parse().unwrap(),
                 tls: TlsPolicy::Insecure,
+                follow_redirects: FollowRedirects::AnyHost,
                 assertions: vec![],
             }),
         }
+    }
+
+    /// An HTTP monitor with JSON pointer assertions, and its `check_json`
+    /// as the web form stored it before pointers were validated: `status`
+    /// for `/status` and `/a~b` for `/a~0b`.
+    fn legacy_pointers() -> (Monitor, String) {
+        let assertions = vec![
+            Assertion::Status("2xx".parse().unwrap()),
+            Assertion::JsonPointer {
+                pointer: "/status".parse().unwrap(),
+                op: Cmp::Eq,
+                value: serde_json::json!({"pointer": "kept"}),
+            },
+            Assertion::JsonPointer {
+                pointer: "/a~0b".parse().unwrap(),
+                op: Cmp::Ne,
+                value: serde_json::json!(0),
+            },
+        ];
+        let monitor = Monitor {
+            check: Check::Http(HttpCheck {
+                url: "https://example.com/health".to_owned(),
+                method: Method::Get,
+                headers: BTreeMap::new(),
+                timeout: "5s".parse().unwrap(),
+                tls: TlsPolicy::Verify,
+                follow_redirects: FollowRedirects::default(),
+                assertions,
+            }),
+            ..http_ui("ui-1", "legacy")
+        };
+        let stored = serde_json::to_string(&monitor.check)
+            .unwrap()
+            .replace(r#""pointer":"/status""#, r#""pointer":"status""#)
+            .replace(r#""pointer":"/a~0b""#, r#""pointer":"/a~b""#);
+        assert!(stored.contains(r#""pointer":"status""#), "{stored}");
+        assert!(stored.contains(r#""pointer":"/a~b""#), "{stored}");
+        (monitor, stored)
+    }
+
+    /// Overwrites the stored `check_json` of the monitor `id`.
+    async fn set_check_json(store: &Store, id: &MonitorId, json: &str) {
+        with_pool!(store, pool => {
+            sqlx::query("UPDATE monitors SET check_json = $1 WHERE id = $2")
+                .bind(json)
+                .bind(id.as_str())
+                .execute(pool)
+                .await
+                .unwrap();
+        });
     }
 
     store_tests! {
@@ -265,11 +420,63 @@ pub(crate) mod tests {
             assert_eq!(store.monitors().await.unwrap(), [b]);
         }
 
+        async fn legacy_json_pointers_are_rewritten_once(db) {
+            let store = db.fresh().await;
+            let (legacy, stored) = legacy_pointers();
+            store.insert_monitor(&legacy).await.unwrap();
+            store.insert_monitor(&tcp("other")).await.unwrap();
+            set_check_json(&store, &legacy.id, &stored).await;
+
+            // Loading does not repair: only the rewrite does, once.
+            let err = store.monitor(&legacy.id).await.unwrap_err();
+            assert_matches!(err, Error::Corrupt { column: "check_json", .. });
+            assert_eq!(store.rewrite_legacy_pointers().await.unwrap(), 1);
+            assert_eq!(store.rewrite_legacy_pointers().await.unwrap(), 0);
+            let rewritten: String = with_pool!(store, pool => {
+                sqlx::query_scalar("SELECT check_json FROM monitors WHERE id = $1")
+                    .bind(legacy.id.as_str())
+                    .fetch_one(pool)
+                    .await
+                    .unwrap()
+            });
+            assert_eq!(rewritten, serde_json::to_string(&legacy.check).unwrap());
+            assert_eq!(store.monitors().await.unwrap(), [legacy, tcp("other")]);
+        }
+
+        async fn opening_the_store_rewrites_legacy_json_pointers(db) {
+            let store = db.fresh().await;
+            let (legacy, stored) = legacy_pointers();
+            store.insert_monitor(&legacy).await.unwrap();
+            set_check_json(&store, &legacy.id, &stored).await;
+            store.close().await;
+
+            let store = db.reopen().await;
+            assert_eq!(store.monitor(&legacy.id).await.unwrap(), Some(legacy));
+        }
+
+        async fn a_check_that_is_not_a_legacy_pointer_is_still_corrupt(db) {
+            let store = db.fresh().await;
+            let monitor = tcp("a");
+            store.insert_monitor(&monitor).await.unwrap();
+            set_check_json(&store, &monitor.id, r#"{"tcp":{"host":"db","port":"not a port"}}"#).await;
+            assert_eq!(store.rewrite_legacy_pointers().await.unwrap(), 0);
+            let err = store.monitor(&monitor.id).await.unwrap_err();
+            assert_matches!(err, Error::Corrupt { column: "check_json", .. });
+        }
+
         async fn names_are_unique(db) {
             let store = db.fresh().await;
             store.insert_monitor(&tcp("a")).await.unwrap();
             let err = store.insert_monitor(&http_ui("ui-1", "a")).await.unwrap_err();
-            assert!(matches!(err, Error::Db(e) if is_unique_violation(&e)));
+            assert_matches!(err, Error::NameTaken(name) if name == "a");
+
+            store.insert_monitor(&http_ui("ui-2", "b")).await.unwrap();
+            let err = store.update_monitor(&http_ui("ui-2", "a")).await.unwrap_err();
+            assert_matches!(err, Error::NameTaken(name) if name == "a");
+
+            // A clash on the id is not one on the name.
+            let err = store.insert_monitor(&http_ui("ui-2", "c")).await.unwrap_err();
+            assert_matches!(err, Error::Db(e) if is_unique_violation(&e));
         }
 
         async fn file_monitors_upsert_idempotently_by_name(db) {
@@ -290,16 +497,16 @@ pub(crate) mod tests {
             let store = db.fresh().await;
             store.insert_monitor(&http_ui("ui-1", "web")).await.unwrap();
             let err = store.upsert_file_monitor(&tcp("web")).await.unwrap_err();
-            assert!(matches!(err, Error::NameTaken(name) if name == "web"));
+            assert_matches!(err, Error::NameTaken(name) if name == "web");
 
             let ui = http_ui("same", "same");
             store.insert_monitor(&ui).await.unwrap();
             let err = store.upsert_file_monitor(&tcp("same")).await.unwrap_err();
-            assert!(matches!(err, Error::NameTaken(_)));
+            assert_matches!(err, Error::NameTaken(_));
             assert_eq!(store.monitor(&ui.id).await.unwrap(), Some(ui.clone()));
 
             let err = store.upsert_file_monitor(&ui).await.unwrap_err();
-            assert!(matches!(err, Error::NotFromFile(_)));
+            assert_matches!(err, Error::NotFromFile(_));
         }
     }
 }

@@ -9,6 +9,7 @@
 mod container;
 mod dns;
 mod docker;
+mod endpoint;
 mod http;
 mod mqtt;
 mod ping;
@@ -20,15 +21,25 @@ mod tcp;
 mod tls;
 mod websocket;
 
-use std::time::Duration;
+use std::{
+    convert::identity,
+    fmt,
+    future::Future,
+    time::{Duration, Instant},
+};
 
 use jiff::{SignedDuration, Timestamp};
+use tokio::time;
 use valycheck_core::{Check, Outcome, Verdict};
 use x509_cert::{Certificate, der::Decode};
 
-/// How long a TCP connect, a DNS lookup, one ICMP echo, a Docker API call or
-/// an SNMP GET may take before the check counts as down. HTTP, database, MQTT,
-/// SMTP and WebSocket checks carry their own timeout.
+/// How long a TCP connect, a DNS lookup, a Docker API call, an SNMP GET or a
+/// whole ping run may take before the check counts as down.
+///
+/// A ping run's lookup and all its echo requests share this one deadline,
+/// whatever its count, so a ping run takes at most this long plus the time to
+/// open its socket. HTTP, database, MQTT, SMTP and WebSocket checks carry
+/// their own timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs `check` once and reports what it found.
@@ -74,6 +85,34 @@ fn down(reason: impl Into<String>) -> Outcome {
         latency: None,
         cert_expires_at: None,
     }
+}
+
+/// Runs `work` within `timeout`; the error is the down outcome. Its reason
+/// is `work`'s error, or `timed out after ..` when the timeout passed first;
+/// when `what` names the work, the reasons read `{what} failed: {error}` and
+/// `{what} timed out after ..`.
+async fn within<T, E: fmt::Display>(
+    timeout: Duration,
+    what: Option<&str>,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, Outcome> {
+    match (time::timeout(timeout, work).await, what) {
+        (Ok(Ok(value)), _) => Ok(value),
+        (Ok(Err(err)), Some(what)) => Err(down(format!("{what} failed: {err}"))),
+        (Ok(Err(err)), None) => Err(down(err.to_string())),
+        (Err(_elapsed), Some(what)) => Err(down(format!("{what} timed out after {timeout:?}"))),
+        (Err(_elapsed), None) => Err(down(format!("timed out after {timeout:?}"))),
+    }
+}
+
+/// The outcome of `session`, cut short after `timeout`: up, with the time
+/// since `start` as latency, when it ends well in time.
+async fn finish<E: fmt::Display>(
+    timeout: Duration,
+    start: Instant,
+    session: impl Future<Output = Result<(), E>>,
+) -> Outcome {
+    within(timeout, None, session).await.map_or_else(identity, |()| up(start.elapsed()))
 }
 
 #[cfg(test)]

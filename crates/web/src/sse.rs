@@ -120,7 +120,7 @@ impl Feed {
         match result.await {
             Ok(row) => row.as_ref().map(to_event),
             Err(e) => {
-                tracing::warn!(monitor = %id, "cannot render a live row: {e}");
+                tracing::warn!(monitor = %id, error = %e, "cannot render a live row");
                 None
             }
         }
@@ -134,7 +134,7 @@ impl Feed {
         match list::rows(&self.store, Timestamp::now()).await {
             Ok(rows) => rows.iter().map(to_event).collect(),
             Err(e) => {
-                tracing::warn!("cannot render the snapshot of live rows: {e}");
+                tracing::warn!(error = %e, "cannot render the snapshot of live rows");
                 VecDeque::new()
             }
         }

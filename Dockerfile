@@ -9,8 +9,6 @@
 
 FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS builder
 WORKDIR /src
-# .cargo/config.toml names sccache as the rustc wrapper; the image has none.
-ENV RUSTC_WRAPPER=""
 COPY . .
 # The registry and target/ are BuildKit cache mounts, so a rebuild after a
 # source change reuses the compiled dependencies. target/ is not in the image,

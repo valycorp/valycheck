@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use argon2::password_hash::PasswordHasher;
@@ -11,8 +12,8 @@ use tower::ServiceExt;
 use valycheck_core::{Check, Health, Monitor, MonitorId, Source};
 use valycheck_store::{Admin, Store};
 
-use crate::test_support::state;
-use crate::{ControlFuture, MonitorControl, router};
+use crate::test_support::{capture_logs, state};
+use crate::{ControlFuture, MonitorControl, SchedulerStopped, router};
 
 const HOST: &str = "valycheck.test";
 const ORIGIN: &str = "http://valycheck.test";
@@ -27,18 +28,27 @@ enum Call {
     Remove(MonitorId),
 }
 
-/// A [`MonitorControl`] that records its calls.
+/// A [`MonitorControl`] that records its calls, and answers
+/// [`SchedulerStopped`] to each once `stopped` is set.
 #[derive(Debug, Default)]
-struct Recorder(Mutex<Vec<Call>>);
+struct Recorder {
+    calls: Mutex<Vec<Call>>,
+    stopped: AtomicBool,
+}
 
 impl Recorder {
     fn record(&self, call: Call) -> ControlFuture<'_> {
-        self.0.lock().unwrap().push(call);
-        Box::pin(async { Ok(()) })
+        self.calls.lock().unwrap().push(call);
+        let stopped = self.stopped.load(Ordering::SeqCst);
+        Box::pin(async move { if stopped { Err(SchedulerStopped) } else { Ok(()) } })
     }
 
     fn take(&self) -> Vec<Call> {
-        std::mem::take(&mut self.0.lock().unwrap())
+        std::mem::take(&mut self.calls.lock().unwrap())
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
     }
 }
 
@@ -70,7 +80,8 @@ impl App {
         let (state, dir) = state().await;
         let store = state.store.clone();
         let control = Arc::new(Recorder::default());
-        let state = state.with_monitor_control(control.clone()).with_base_url(BASE_URL);
+        let state =
+            state.with_monitor_control(control.clone()).with_base_url(BASE_URL.parse().unwrap());
         // The cheapest argon2id parameters keep the login fast in debug builds.
         let params = Params::new(Params::MIN_M_COST, 1, 1, None).unwrap();
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -493,4 +504,79 @@ async fn changes_need_a_same_origin_request_and_a_login() {
     let anonymous = Request::get("/monitors/new").body(Body::empty()).unwrap();
     assert_eq!(app.send(anonymous).await.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.store.monitors().await.unwrap(), []);
+}
+
+/// The page a stored change gets when the scheduler has stopped.
+const STOPPED: &str = "The change is saved, but the scheduler is not running";
+
+#[tokio::test]
+async fn changes_are_stored_when_the_scheduler_has_stopped() {
+    let app = App::new().await;
+    app.control.stop();
+
+    let response = app.post_fields("/monitors/new", &http_fields("api", &[])).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body(response).await.contains(STOPPED));
+    let id = app.only_monitor().await.id;
+    assert_eq!(app.only_monitor().await, expected_http(id.clone(), "api"));
+    assert_eq!(app.control.take(), [Call::Add(id.clone())]);
+
+    let path = format!("/monitors/{id}/edit");
+    let response = app.post_fields(&path, &http_fields("api v2", &[])).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body(response).await.contains(STOPPED));
+    assert_eq!(app.only_monitor().await, expected_http(id.clone(), "api v2"));
+    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+
+    let response = app.post(&format!("/monitors/{id}/pause"), "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body(response).await.contains(STOPPED));
+    assert_eq!(app.store.state(&id).await.unwrap(), Some(Health::Paused));
+    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+
+    let response = app.post(&format!("/monitors/{id}/resume"), "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body(response).await.contains(STOPPED));
+    assert_eq!(app.store.state(&id).await.unwrap(), Some(Health::Up));
+    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+}
+
+#[tokio::test]
+async fn deleting_while_the_scheduler_has_stopped_deletes_the_monitor() {
+    let app = App::new().await;
+    app.post_fields("/monitors/new", &http_fields("api", &[])).await;
+    let id = app.only_monitor().await.id;
+    app.control.take();
+    app.control.stop();
+
+    let response = app.post(&format!("/monitors/{id}/delete"), "").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+    assert_eq!(app.store.monitors().await.unwrap(), []);
+    assert_eq!(app.control.take(), [Call::Remove(id)]);
+}
+
+#[tokio::test]
+async fn a_name_the_store_refuses_is_a_form_error() {
+    let (state, _dir) = state().await;
+    let first = expected_http(MonitorId::new("ui-1"), "api");
+    state.store.insert_monitor(&first).await.unwrap();
+    // A second monitor that passed `check_name_free` before the first was
+    // stored, as when two creates race.
+    let second = expected_http(MonitorId::new("ui-2"), "api");
+    let cause = state.store.insert_monitor(&second).await.unwrap_err();
+    let error = super::store_failed(cause).unwrap();
+    assert_eq!(error.0, "Name: another monitor is called `api`.");
+
+    let renamed = expected_http(MonitorId::new("ui-1"), "web");
+    state.store.insert_monitor(&expected_http(MonitorId::new("ui-3"), "web")).await.unwrap();
+    let cause = state.store.update_monitor(&renamed).await.unwrap_err();
+    let error = super::store_failed(cause).unwrap();
+    assert_eq!(error.0, "Name: another monitor is called `web`.");
+
+    // Any other failure is a logged 500.
+    let (_guard, logs) = capture_logs();
+    let cause = valycheck_store::Error::Unsupported("the test failure");
+    assert_eq!(super::store_failed(cause).unwrap_err(), super::Failure::Internal);
+    assert!(logs.text().contains("the test failure"), "{}", logs.text());
 }

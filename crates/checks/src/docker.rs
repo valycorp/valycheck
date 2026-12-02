@@ -21,11 +21,10 @@ use serde::Deserialize;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpStream, UnixStream},
-    time,
 };
 use valycheck_core::{DockerCheck, DockerHost, Outcome};
 
-use crate::{down, up};
+use crate::{down, up, within};
 
 /// The most of a response body read; an inspect answer is a few KiB.
 const MAX_BODY: usize = 1 << 20;
@@ -38,12 +37,10 @@ const MAX_MESSAGE: usize = 256;
 /// down, so the monitor's retries decide how long it may take.
 pub(crate) async fn run(check: &DockerCheck, timeout: Duration) -> Outcome {
     let start = Instant::now();
-    let answer = match time::timeout(timeout, inspect(check)).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(err)) => return down(format!("asking Docker at {} failed: {err}", check.host)),
-        Err(_elapsed) => {
-            return down(format!("asking Docker at {} timed out after {timeout:?}", check.host));
-        }
+    let what = format!("asking Docker at {}", check.host);
+    let answer = match within(timeout, Some(&what), inspect(check)).await {
+        Ok(answer) => answer,
+        Err(outcome) => return outcome,
     };
     let latency = start.elapsed();
     match failure(check, &answer) {
@@ -86,12 +83,12 @@ async fn inspect(check: &DockerCheck) -> Result<Answer, Error> {
     let path = format!("/containers/{}/json", check.container);
     match &check.host {
         DockerHost::Unix(socket) => {
-            let stream = UnixStream::connect(socket).await.map_err(Error::Connect)?;
+            let stream = UnixStream::connect(socket.path()).await.map_err(Error::Connect)?;
             get(stream, "docker", &path).await
         }
         DockerHost::Tcp(address) => {
             let stream = TcpStream::connect(address.as_str()).await.map_err(Error::Connect)?;
-            get(stream, address, &path).await
+            get(stream, address.as_str(), &path).await
         }
     }
 }
@@ -191,6 +188,7 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, UnixListener},
+        time,
     };
     use valycheck_core::{ContainerName, Verdict};
 
@@ -250,7 +248,7 @@ mod tests {
                     tokio::spawn(mock.clone().answer(stream));
                 }
             });
-            (dir, DockerHost::Unix(path))
+            (dir, DockerHost::unix(&path).unwrap())
         }
 
         /// Serves on a local TCP port.
@@ -263,7 +261,7 @@ mod tests {
                     tokio::spawn(mock.clone().answer(stream));
                 }
             });
-            DockerHost::Tcp(address)
+            format!("tcp://{address}").parse().unwrap()
         }
     }
 
@@ -345,7 +343,7 @@ mod tests {
     #[tokio::test]
     async fn a_missing_socket_is_down() {
         let dir = tempfile::tempdir().unwrap();
-        let host = DockerHost::Unix(dir.path().join("absent.sock"));
+        let host = DockerHost::unix(&dir.path().join("absent.sock")).unwrap();
         let outcome = run(&check("web", host), SHORT).await;
         assert!(reason(&outcome).contains("connecting:"), "{outcome:?}");
     }

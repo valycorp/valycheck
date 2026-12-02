@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::BTreeMap, fmt, time::Duration};
 
 use serde::Deserialize;
 
-use crate::{Check, Interval};
+use crate::{Check, Interval, RuleError};
 
 /// A monitor's labels, which routes match to pick receivers.
 pub type Labels = BTreeMap<String, String>;
@@ -39,11 +39,12 @@ pub fn label_name(name: &str) -> Cow<'_, str> {
 /// # Errors
 ///
 /// The first label that breaks a rule, described for people.
-pub fn check_labels(labels: &Labels) -> Result<(), String> {
+pub fn check_labels(labels: &Labels) -> Result<(), RuleError> {
     let mut seen: BTreeMap<Cow<'_, str>, &str> = BTreeMap::new();
+    let err = |message: String| -> Result<(), RuleError> { Err(RuleError::new(message)) };
     for name in labels.keys() {
         if name.is_empty() {
-            return Err("a label name must not be empty".to_owned());
+            return err("a label name must not be empty".to_owned());
         }
         let metric = label_name(name);
         let shown = if metric == name.as_str() {
@@ -52,13 +53,13 @@ pub fn check_labels(labels: &Labels) -> Result<(), String> {
             format!("label `{name}` (`{metric}` in metrics)")
         };
         if RESERVED_LABELS.contains(&metric.as_ref()) {
-            return Err(format!("{shown} is reserved; alerts and metrics set it themselves"));
+            return err(format!("{shown} is reserved; alerts and metrics set it themselves"));
         }
         if metric.starts_with("__") {
-            return Err(format!("{shown} is reserved: names starting with `__` are Prometheus'"));
+            return err(format!("{shown} is reserved: names starting with `__` are Prometheus'"));
         }
         if let Some(other) = seen.insert(metric.clone(), name) {
-            return Err(format!("labels `{other}` and `{name}` are both `{metric}` in metrics"));
+            return err(format!("labels `{other}` and `{name}` are both `{metric}` in metrics"));
         }
     }
     Ok(())
@@ -103,7 +104,8 @@ pub enum Source {
 ///
 /// Deserializing builds a [`Source::File`] monitor whose id is its name, so
 /// neither `id` nor `source` may appear in the file. Unknown fields are
-/// rejected and the name must not be blank.
+/// rejected, the name must not be blank and the monitor must pass
+/// [`Monitor::check_rules`], so a deserialized monitor always does.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "MonitorDef")]
 pub struct Monitor {
@@ -127,23 +129,26 @@ pub struct Monitor {
 }
 
 /// The shortest interval a monitor may run at.
-pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
+pub const MIN_INTERVAL: Duration = MIN.as_duration();
+
+/// [`MIN_INTERVAL`] as an [`Interval`], to say it in a message.
+const MIN: Interval = Interval::from_secs(1);
 
 impl Monitor {
     /// Checks the rules a monitor's types cannot carry on their own: the
     /// interval is at least [`MIN_INTERVAL`], the check passes
     /// [`Check::check_rules`] and the labels pass
     /// [`check_labels`] (no reserved name, no `__` prefix, no two labels
-    /// with the same Prometheus name). `valycheck.toml` and the web forms
-    /// both apply them, so a monitor breaks them nowhere.
+    /// with the same Prometheus name). Deserializing applies them, and so do
+    /// the web forms, which build a monitor field by field.
     ///
     /// # Errors
     ///
-    /// A sentence naming the rule broken, such as
-    /// `interval 500ms is below the minimum of 1s`.
-    pub fn check_rules(&self) -> Result<(), String> {
+    /// The rule broken, such as `interval 500ms is below the minimum of 1s`.
+    pub fn check_rules(&self) -> Result<(), RuleError> {
         if self.interval.as_duration() < MIN_INTERVAL {
-            return Err(format!("interval {} is below the minimum of 1s", self.interval));
+            let message = format!("interval {} is below the minimum of {MIN}", self.interval);
+            return Err(RuleError::new(message));
         }
         self.check.check_rules()?;
         check_labels(&self.labels)
@@ -166,13 +171,13 @@ struct MonitorDef {
 }
 
 impl TryFrom<MonitorDef> for Monitor {
-    type Error = String;
+    type Error = RuleError;
 
     fn try_from(def: MonitorDef) -> Result<Self, Self::Error> {
         if def.name.trim().is_empty() {
-            return Err("monitor name must not be blank".to_owned());
+            return Err(RuleError::new("monitor name must not be blank"));
         }
-        Ok(Self {
+        let monitor = Self {
             id: MonitorId::new(def.name.clone()),
             name: def.name,
             interval: def.interval,
@@ -181,14 +186,22 @@ impl TryFrom<MonitorDef> for Monitor {
             source: Source::File,
             badges: def.badges,
             check: def.check,
-        })
+        };
+        monitor
+            .check_rules()
+            .map_err(|rule| RuleError::new(format!("monitor `{}`: {rule}", monitor.name)))?;
+        Ok(monitor)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
-    use crate::{Assertion, Cmp, HttpCheck, Method, RecordType, StatusRange, TlsPolicy};
+    use crate::{
+        Assertion, Cmp, FollowRedirects, HttpCheck, Method, RecordType, StatusRange, TlsPolicy,
+    };
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -236,6 +249,7 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
                 headers: BTreeMap::new(),
                 timeout: "10s".parse().unwrap(),
                 tls: TlsPolicy::Verify,
+                follow_redirects: FollowRedirects::SameHost,
                 assertions: vec![
                     Assertion::Status("2xx".parse().unwrap()),
                     Assertion::BodyContains("ok".to_owned()),
@@ -254,6 +268,9 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
     }
 
     /// One monitor of every check kind, and every assertion kind.
+    ///
+    /// [`kind_index`] and [`assertion_index`] match without a wildcard, so
+    /// a new kind fails to compile there until it is added here too.
     const EVERY_KIND: &str = r#"
 [[monitor]]
 name = "web"
@@ -271,6 +288,7 @@ assert = [
   { json_pointer = { pointer = "/count", op = "ge", value = 3 } },
   { response_time = { max = "500ms" } },
   { cert_expires_after = { days = 14 } },
+  { body_contains = "ok" },
 ]
 
 [[monitor]]
@@ -297,12 +315,86 @@ check = { push = { token = "s3cret", grace = "5m" } }
 name = "container"
 interval = "1m"
 check = { docker = { container = "web", host = "tcp://127.0.0.1:2375" } }
+
+[[monitor]]
+name = "pg"
+interval = "1m"
+check = { postgres = { url = "postgres://db/app" } }
+
+[[monitor]]
+name = "my"
+interval = "1m"
+check = { mysql = { url = "mysql://db/app" } }
+
+[[monitor]]
+name = "cache"
+interval = "1m"
+check = { redis = { url = "redis://cache" } }
+
+[[monitor]]
+name = "mail"
+interval = "1m"
+check = { smtp = { host = "mail.example.com", min_cert_days = 14 } }
+
+[[monitor]]
+name = "switch"
+interval = "1m"
+check = { snmp = { host = "switch", oid = "1.3.6.1.2.1.1.3.0" } }
+
+[[monitor]]
+name = "broker"
+interval = "1m"
+check = { mqtt = { url = "mqtt://broker", topic = "home/door", contains = "on" } }
+
+[[monitor]]
+name = "socket"
+interval = "1m"
+check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "pong" } }
 "#;
+
+    /// How many kinds [`Check`] has.
+    const KINDS: usize = 13;
+
+    /// `check`'s kind as a number below [`KINDS`].
+    const fn kind_index(check: &Check) -> usize {
+        match check {
+            Check::Http(_) => 0,
+            Check::Tcp(_) => 1,
+            Check::Dns(_) => 2,
+            Check::Ping(_) => 3,
+            Check::Push(_) => 4,
+            Check::Docker(_) => 5,
+            Check::Postgres(_) => 6,
+            Check::Mysql(_) => 7,
+            Check::Redis(_) => 8,
+            Check::Smtp(_) => 9,
+            Check::Snmp(_) => 10,
+            Check::Mqtt(_) => 11,
+            Check::WebSocket(_) => 12,
+        }
+    }
+
+    /// How many kinds [`Assertion`] has.
+    const ASSERTIONS: usize = 6;
+
+    /// `assertion`'s kind as a number below [`ASSERTIONS`].
+    const fn assertion_index(assertion: &Assertion) -> usize {
+        match assertion {
+            Assertion::Status(_) => 0,
+            Assertion::BodyContains(_) => 1,
+            Assertion::BodyNotContains(_) => 2,
+            Assertion::JsonPointer { .. } => 3,
+            Assertion::ResponseTime { .. } => 4,
+            Assertion::CertExpiresAfter { .. } => 5,
+        }
+    }
 
     #[test]
     fn every_check_kind_and_assertion_deserializes() {
         let monitors = parse(EVERY_KIND).unwrap();
         let checks: Vec<_> = monitors.into_iter().map(|m| m.check).collect();
+        let kinds: BTreeSet<_> = checks.iter().map(kind_index).collect();
+        assert_eq!(kinds, (0..KINDS).collect(), "a check kind is missing from EVERY_KIND");
         let [
             Check::Http(http),
             Check::Tcp(tcp),
@@ -310,17 +402,19 @@ check = { docker = { container = "web", host = "tcp://127.0.0.1:2375" } }
             Check::Ping(ping),
             Check::Push(push),
             Check::Docker(docker),
+            ..,
         ] = checks.as_slice()
         else {
             panic!("unexpected checks: {checks:?}");
         };
+        let assertions: BTreeSet<_> = http.assertions.iter().map(assertion_index).collect();
+        assert_eq!(assertions, (0..ASSERTIONS).collect(), "an assertion kind is missing");
         assert_eq!(http.method, Method::Head);
         assert_eq!(http.tls, TlsPolicy::Insecure);
-        assert_eq!(http.assertions.len(), 6);
         assert_eq!(
             http.assertions[3],
             Assertion::JsonPointer {
-                pointer: "/count".to_owned(),
+                pointer: "/count".parse().unwrap(),
                 op: Cmp::Ge,
                 value: serde_json::json!(3),
             }
@@ -336,7 +430,7 @@ check = { docker = { container = "web", host = "tcp://127.0.0.1:2375" } }
         assert_eq!(ping.count.get(), 3);
         assert_eq!(push.grace, Some("5m".parse().unwrap()));
         assert_eq!(docker.container.as_str(), "web");
-        assert_eq!(docker.host, crate::DockerHost::Tcp("127.0.0.1:2375".to_owned()));
+        assert_eq!(docker.host, "tcp://127.0.0.1:2375".parse().unwrap());
     }
 
     #[test]
@@ -364,16 +458,46 @@ check = { docker = { container = "web", host = "tcp://127.0.0.1:2375" } }
         assert_eq!(monitor.check_rules(), Ok(()));
         monitor.interval = "500ms".parse().unwrap();
         assert_eq!(
-            monitor.check_rules(),
+            monitor.check_rules().map_err(|rule| rule.to_string()),
             Err("interval 500ms is below the minimum of 1s".to_owned())
         );
         monitor.interval = "30s".parse().unwrap();
         for label in RESERVED_LABELS {
             let mut labelled = monitor.clone();
             labelled.labels.insert(label.to_owned(), "x".to_owned());
-            let err = labelled.check_rules().unwrap_err();
+            let err = labelled.check_rules().unwrap_err().to_string();
             assert!(err.contains(&format!("label `{label}` is reserved")), "{err}");
         }
+    }
+
+    #[test]
+    fn deserializing_applies_the_monitor_rules() {
+        let monitor = |interval: &str, extra: &str| {
+            format!(
+                "[[monitor]]\nname = \"api\"\ninterval = \"{interval}\"\n{extra}check = {{ tcp = {{ host = \"h\", port = 1 }} }}"
+            )
+        };
+        assert_rejected(
+            &monitor("500ms", ""),
+            &["monitor `api`: interval 500ms is below the minimum of 1s"],
+        );
+        assert_rejected(
+            &monitor("30s", "labels = { kind = \"x\" }\n"),
+            &["label `kind` is reserved"],
+        );
+        assert_rejected(
+            "[[monitor]]\nname = \"db\"\ninterval = \"30s\"\ncheck = { postgres = { url = \"mysql://db\" } }",
+            &["monitor `db`: URL `mysql://db` must start with `postgres://`"],
+        );
+        assert_eq!(parse_one(&monitor(&MIN.to_string(), "")).interval, MIN);
+    }
+
+    #[test]
+    fn a_json_pointer_without_a_leading_slash_is_rejected_at_load_time() {
+        assert_rejected(
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", assert = [{ json_pointer = { pointer = \"status\", value = \"ok\" } }] } }",
+            &["invalid JSON pointer `status`", "expected a JSON pointer such as"],
+        );
     }
 
     #[test]
@@ -453,7 +577,7 @@ check = { docker = { container = "web", host = "tcp://127.0.0.1:2375" } }
             (&["a-b", "a.b"], "labels `a-b` and `a.b` are both `a_b` in metrics"),
             (&[""], "a label name must not be empty"),
         ] {
-            let err = check_labels(&labels(names)).unwrap_err();
+            let err = check_labels(&labels(names)).unwrap_err().to_string();
             assert!(err.starts_with(error), "{names:?}: {err}");
         }
     }

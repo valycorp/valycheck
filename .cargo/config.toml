@@ -1,8 +1,0 @@
-[build]
-# sccache caches at crate level; Cargo.toml turns incremental off so workspace
-# crates are cacheable too. Don't set codegen-units via rustflags: the profiles
-# control it per profile.
-# Cargo does not fall back when the wrapper is missing, so sccache is a build
-# prerequisite: `mise install` provides it (mise.toml pins it). To build
-# without it, override the wrapper: `RUSTC_WRAPPER= ops verify`.
-rustc-wrapper = "sccache"

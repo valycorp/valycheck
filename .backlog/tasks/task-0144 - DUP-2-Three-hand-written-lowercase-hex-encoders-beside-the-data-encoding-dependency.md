@@ -1,10 +1,10 @@
 ---
 id: TASK-0144
 title: 'DUP-2: Three hand-written lowercase-hex encoders beside the data-encoding dependency'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - duplication
@@ -31,8 +31,9 @@ dedup_key: 'DUP-2:crates/web/src/assets.rs:hex'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All three sites call `data_encoding::HEXLOWER.encode` (or one shared helper), and the hand-written loops are removed
-- [ ] #2 Existing token-format tests (`vct_` + 64 hex digits, 64-digit push tokens) still pass
+- [x] #1 All three sites call `data_encoding::HEXLOWER.encode` (or one shared helper), and the hand-written loops are removed
+- [x] #2 Existing token-format tests (`vct_` + 64 hex digits, 64-digit push tokens) still pass
+
 <!-- AC:END -->
 
 ## Implementation Notes

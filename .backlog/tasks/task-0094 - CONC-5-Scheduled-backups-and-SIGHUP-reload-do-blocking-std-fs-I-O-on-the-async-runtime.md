@@ -1,10 +1,10 @@
 ---
 id: TASK-0094
 title: 'CONC-5: Scheduled backups and SIGHUP reload do blocking std::fs I/O on the async runtime'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - concurrency
@@ -31,12 +31,16 @@ dedup_key: 'CONC-5:src/backup.rs:run_once'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Filesystem work in backup_into/rotate and the reload read run through tokio::fs or spawn_blocking
-- [ ] #2 Existing backup and reload tests still pass
+- [x] #1 Filesystem work in backup_into/rotate and the reload read run through tokio::fs or spawn_blocking
+- [x] #2 Existing backup and reload tests still pass
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: backup_into/rotate use tokio::fs (root crate tokio gains the fs feature); config::reload is async and reads through FileConfig::read (tokio::fs). open_store also uses tokio::fs::create_dir_all.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0124
 title: 'ERR-10: PostgresUrl::from_str returns String as its error type'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - idioms
@@ -29,13 +29,17 @@ dedup_key: 'ERR-10:crates/store/src/database.rs:PostgresUrl::from_str'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `PostgresUrl::from_str` returns a typed error implementing `std::error::Error` (its own small enum or a variant of `Error`) that distinguishes a wrong scheme from an unparsable URL
-- [ ] #2 The error still never repeats the URL or its password, and the existing test for that is kept
-- [ ] #3 `src/config.rs` compiles against the new error type
+- [x] #1 `PostgresUrl::from_str` returns a typed error implementing `std::error::Error` (its own small enum or a variant of `Error`) that distinguishes a wrong scheme from an unparsable URL
+- [x] #2 The error still never repeats the URL or its password, and the existing test for that is kept
+- [x] #3 `src/config.rs` compiles against the new error type
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+PostgresUrl::from_str returns PostgresUrlError { Scheme, Invalid(sqlx::Error) } with the sqlx error as source(); Display never repeats the URL; password test kept and extended. src/config.rs builds the clap message from the error and its causes.
+
 <!-- SECTION:NOTES:END -->

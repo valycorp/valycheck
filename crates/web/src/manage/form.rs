@@ -4,25 +4,26 @@
 //!
 //! Each field is kept as the text the admin typed, so a form that fails to
 //! parse is shown again as it was sent. Parsing goes through the core types
-//! themselves ([`Interval`], [`StatusRange`], [`NonZeroU8`], the serde names of
+//! themselves ([`Interval`], [`StatusRange`], [`NonZero<u8>`], the serde names of
 //! the enums), then [`Monitor::check_rules`], so the form accepts what the file
 //! accepts.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::num::NonZeroU8;
+use std::num::NonZero;
 use std::str::FromStr;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use valycheck_core::{
-    Assertion, Check, Cmp, DatabaseCheck, DnsCheck, HttpCheck, Interval, Labels, Monitor,
-    MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, SmtpCheck, SmtpTls, Source,
-    StatusRange, TcpCheck, TlsPolicy, WebSocketCheck,
+    Assertion, Check, Cmp, DatabaseCheck, DnsCheck, FollowRedirects, HttpCheck, Interval, Labels,
+    Monitor, MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, RuleError, SmtpCheck,
+    SmtpSecurity, SmtpTls, Source, StatusRange, TcpCheck, TlsPolicy, WebSocketCheck,
 };
 use valycheck_core::{
-    ContainerName, DockerCheck, DockerHost, MqttCheck, Oid, SnmpCheck, SnmpExpect,
+    ContainerName, DockerCheck, DockerHost, JsonPointer, MqttCheck, MqttSubscription, Oid,
+    SnmpCheck, SnmpExpect,
 };
 
 /// A check kind: which form is shown and which check it parses into.
@@ -180,6 +181,8 @@ pub(crate) struct MonitorForm {
     pub headers: String,
     pub timeout: String,
     pub tls: String,
+    /// Which redirects an HTTP check follows (`same_host`, `any_host`).
+    pub follow_redirects: String,
     pub assertions: Vec<AssertionRow>,
     pub host: String,
     pub port: String,
@@ -245,7 +248,8 @@ impl MonitorForm {
             method: "GET".to_owned(),
             timeout: HttpCheck::DEFAULT_TIMEOUT.to_string(),
             tls: "verify".to_owned(),
-            count: NonZeroU8::MIN.to_string(),
+            follow_redirects: variant_name(&FollowRedirects::default()),
+            count: NonZero::<u8>::MIN.to_string(),
             record: "A".to_owned(),
             query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
             smtp_tls: variant_name(&SmtpTls::default()),
@@ -302,6 +306,7 @@ impl MonitorForm {
             "headers" => &mut self.headers,
             "timeout" => &mut self.timeout,
             "tls" => &mut self.tls,
+            "follow_redirects" => &mut self.follow_redirects,
             "host" => &mut self.host,
             "port" => &mut self.port,
             "count" => &mut self.count,
@@ -350,6 +355,7 @@ impl MonitorForm {
         self.headers = header_lines(&http.headers);
         self.timeout = http.timeout.to_string();
         self.tls = variant_name(&http.tls);
+        self.follow_redirects = variant_name(&http.follow_redirects);
         self.assertions = http.assertions.iter().map(row_of).collect();
     }
 
@@ -406,8 +412,10 @@ impl MonitorForm {
 
     fn show_mqtt(&mut self, mqtt: &MqttCheck) {
         self.url.clone_from(&mqtt.url);
-        self.topic = mqtt.topic.clone().unwrap_or_default();
-        self.contains = mqtt.contains.clone().unwrap_or_default();
+        let subscription = mqtt.subscription.as_ref();
+        self.topic = subscription.map_or_default(|sub| sub.topic().to_owned());
+        self.contains =
+            subscription.and_then(MqttSubscription::contains).map_or_default(str::to_owned);
         self.timeout = mqtt.timeout.to_string();
         self.tls = variant_name(&mqtt.tls);
     }
@@ -426,9 +434,9 @@ impl MonitorForm {
     fn show_smtp(&mut self, smtp: &SmtpCheck) {
         self.host.clone_from(&smtp.host);
         self.port = smtp.port.map_or_default(|p| p.to_string());
-        self.smtp_tls = variant_name(&smtp.tls);
-        self.tls = variant_name(&smtp.certificate);
-        self.min_cert_days = smtp.min_cert_days.map_or_default(|d| d.to_string());
+        self.smtp_tls = variant_name(&smtp.security.tls());
+        self.tls = variant_name(&smtp.security.certificate());
+        self.min_cert_days = smtp.security.min_cert_days().map_or_default(|d| d.to_string());
         self.timeout = smtp.timeout.to_string();
     }
 
@@ -456,7 +464,7 @@ impl MonitorForm {
             Kind::Ping => Check::Ping(PingCheck {
                 host: required("Host", &self.host)?.to_owned(),
                 count: match self.count.trim() {
-                    "" => NonZeroU8::MIN,
+                    "" => NonZero::<u8>::MIN,
                     text => number("Count", text, "a number from 1 to 255")?,
                 },
             }),
@@ -480,7 +488,7 @@ impl MonitorForm {
         let badges = self.badges;
         let monitor =
             Monitor { id, name, interval, retries, labels, source: Source::Ui, badges, check };
-        monitor.check_rules().map_err(|rule| FormError(sentence(&rule)))?;
+        monitor.check_rules().map_err(|rule| rule_error(&rule))?;
         Ok(monitor)
     }
 
@@ -499,30 +507,35 @@ impl MonitorForm {
             timeout: optional(&self.timeout)
                 .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
             tls: variant("TLS", &self.tls)?,
+            follow_redirects: optional(&self.follow_redirects)
+                .map(|f| variant("Redirects", f))
+                .transpose()?
+                .unwrap_or_default(),
             assertions,
         })
     }
 
     fn smtp(&self) -> Parsed<SmtpCheck> {
-        Ok(SmtpCheck {
-            host: required("Host", &self.host)?.to_owned(),
-            port: optional(&self.port)
-                .map(|p| number("Port", p, "a number from 0 to 65535"))
-                .transpose()?,
-            tls: optional(&self.smtp_tls)
-                .map(|t| variant::<SmtpTls>("TLS", t))
-                .transpose()?
-                .unwrap_or_default(),
-            certificate: optional(&self.tls)
-                .map(|t| variant::<TlsPolicy>("Certificate", t))
-                .transpose()?
-                .unwrap_or_default(),
-            min_cert_days: optional(&self.min_cert_days)
-                .map(|d| number("Certificate valid for", d, "a number of days"))
-                .transpose()?,
-            timeout: optional(&self.timeout)
-                .map_or(Ok(SmtpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
-        })
+        let host = required("Host", &self.host)?.to_owned();
+        let port = optional(&self.port)
+            .map(|p| number("Port", p, "a number from 0 to 65535"))
+            .transpose()?;
+        let min_cert_days = optional(&self.min_cert_days)
+            .map(|d| number("Certificate valid for", d, "a number of days"))
+            .transpose()?;
+        let tls = optional(&self.smtp_tls)
+            .map(|t| variant::<SmtpTls>("TLS", t))
+            .transpose()?
+            .unwrap_or_default();
+        let certificate = optional(&self.tls)
+            .map(|t| variant::<TlsPolicy>("Certificate", t))
+            .transpose()?
+            .unwrap_or_default();
+        let security =
+            SmtpSecurity::new(tls, certificate, min_cert_days).map_err(|rule| rule_error(&rule))?;
+        let timeout = optional(&self.timeout)
+            .map_or(Ok(SmtpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?;
+        Ok(SmtpCheck { host, port, security, timeout })
     }
 
     fn docker(&self) -> Parsed<DockerCheck> {
@@ -539,11 +552,14 @@ impl MonitorForm {
     }
 
     fn mqtt(&self) -> Parsed<MqttCheck> {
+        let url = required("URL", &self.url)?.to_owned();
+        // Spaces are significant in topics and payloads: kept as typed.
+        let subscription =
+            MqttSubscription::from_parts(verbatim(&self.topic), verbatim(&self.contains))
+                .map_err(|rule| rule_error(&rule))?;
         Ok(MqttCheck {
-            url: required("URL", &self.url)?.to_owned(),
-            // Spaces are significant in topics and payloads: kept as typed.
-            topic: verbatim(&self.topic),
-            contains: verbatim(&self.contains),
+            url,
+            subscription,
             timeout: optional(&self.timeout)
                 .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
             tls: variant("TLS", &self.tls)?,
@@ -630,7 +646,7 @@ fn row_of(assertion: &Assertion) -> AssertionRow {
         Assertion::BodyContains(text) => row("body_contains", text.clone()),
         Assertion::BodyNotContains(text) => row("body_not_contains", text.clone()),
         Assertion::JsonPointer { pointer, op, value } => AssertionRow {
-            pointer: pointer.clone(),
+            pointer: pointer.to_string(),
             op: variant_name(op),
             ..row("json_pointer", value.to_string())
         },
@@ -650,7 +666,7 @@ fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
         "body_contains" => Assertion::BodyContains(row.value.clone()),
         "body_not_contains" => Assertion::BodyNotContains(row.value.clone()),
         "json_pointer" => Assertion::JsonPointer {
-            pointer: row.pointer.trim().to_owned(),
+            pointer: parsed::<JsonPointer>(&label, &row.pointer)?,
             op: match row.op.trim() {
                 "" => Cmp::default(),
                 op => variant(&label, op)?,
@@ -748,6 +764,11 @@ fn pairs(label: &str, text: &str, separator: char) -> Parsed<BTreeMap<String, St
     Ok(map)
 }
 
+/// The form error for a rule the monitor breaks, as a sentence.
+fn rule_error(rule: &RuleError) -> FormError {
+    FormError(sentence(&rule.to_string()))
+}
+
 /// `text` as a sentence: a capital first letter and a full stop.
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
@@ -794,6 +815,7 @@ method = "POST"
 headers = { Accept = "text/html", "X-Token" = "a:b" }
 timeout = "5s"
 tls = "insecure"
+follow_redirects = "any_host"
 assert = [
   { status = "200-204" },
   { body_contains = " ok " },
@@ -879,6 +901,34 @@ assert = [
     }
 
     #[test]
+    fn a_json_pointer_without_a_leading_slash_is_refused() {
+        let form = |pointer: &str| {
+            MonitorForm::from_pairs(vec![
+                pair("kind", "http"),
+                pair("name", "web"),
+                pair("interval", "30s"),
+                pair("url", "https://example.com"),
+                pair("method", "GET"),
+                pair("tls", "verify"),
+                pair("assert_kind", "json_pointer"),
+                pair("assert_pointer", pointer),
+                pair("assert_value", "ok"),
+            ])
+            .unwrap()
+        };
+        let err = parse(&form("status")).unwrap_err().0;
+        assert!(err.starts_with("Assertion 1: invalid JSON pointer `status`"), "{err}");
+        assert!(err.contains("expected a JSON pointer such as"), "{err}");
+        let Check::Http(http) = parse(&form(" /status ")).unwrap().check else {
+            panic!("not http")
+        };
+        let Assertion::JsonPointer { pointer, .. } = &http.assertions[0] else {
+            panic!("not a pointer: {:?}", http.assertions)
+        };
+        assert_eq!(pointer.as_str(), "/status");
+    }
+
+    #[test]
     fn repeated_assertion_fields_make_rows_and_blank_rows_are_dropped() {
         let form = MonitorForm::from_pairs(vec![
             pair("kind", "http"),
@@ -907,7 +957,7 @@ assert = [
             [
                 Assertion::Status("2xx".parse().unwrap()),
                 Assertion::JsonPointer {
-                    pointer: "/up".to_owned(),
+                    pointer: "/up".parse().unwrap(),
                     op: Cmp::Ne,
                     value: serde_json::Value::Bool(false),
                 },
@@ -1126,10 +1176,8 @@ assert = [
         mqtt.topic = " home/door ".to_owned();
         mqtt.contains = " on ".to_owned();
         let Check::Mqtt(parsed) = parse(&mqtt).unwrap().check else { panic!("not mqtt") };
-        assert_eq!(
-            (parsed.topic.as_deref(), parsed.contains.as_deref()),
-            (Some(" home/door "), Some(" on "))
-        );
+        let sub = parsed.subscription.unwrap();
+        assert_eq!((sub.topic(), sub.contains()), (" home/door ", Some(" on ")));
         mqtt.topic = " ".to_owned();
         mqtt.contains = String::new();
         assert_eq!(parse(&mqtt).unwrap().check, check(r#"mqtt = { url = "mqtt://broker" }"#));

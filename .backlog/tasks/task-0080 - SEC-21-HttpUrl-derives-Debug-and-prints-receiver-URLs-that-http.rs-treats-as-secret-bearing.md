@@ -1,10 +1,10 @@
 ---
 id: TASK-0080
 title: 'SEC-21: HttpUrl derives Debug and prints receiver URLs that http.rs treats as secret-bearing'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:39'
 labels:
   - code-review-rust
   - sec
@@ -29,12 +29,16 @@ dedup_key: 'SEC-21:crates/notify/src/receiver.rs:HttpUrl'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `HttpUrl`'s `Debug` prints at most scheme and host (no userinfo, path or query)
-- [ ] #2 A test asserts `format!("{:?}")` of a `WebhookReceiver` whose URL has a token in the path and userinfo does not contain them
+- [x] #1 `HttpUrl`'s `Debug` prints at most scheme and host (no userinfo, path or query)
+- [x] #2 A test asserts `format!("{:?}")` of a `WebhookReceiver` whose URL has a token in the path and userinfo does not contain them
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Wave TASK-0157: HttpUrl Debug prints scheme://host[:port] only; parsing now also requires a non-empty host after any userinfo. Test in receiver.rs.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0115
 title: 'SEC-25: Store::backup checks dest with try_exists then renames over it, so a file created in between is overwritten'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:33'
 labels:
   - code-review-rust
   - security
@@ -29,13 +29,17 @@ dedup_key: 'SEC-25:crates/store/src/backup.rs:Store::backup'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The final step fails with `AlreadyExists` when `dest` appeared after the initial check (for example `hard_link(partial, dest)` then remove the partial, or a no-replace rename), instead of replacing it
-- [ ] #2 Two concurrent backups to the same `dest` cannot delete or clobber each other's partial file (unique partial name or an exclusive create)
-- [ ] #3 A test creates `dest` after the backup starts (or pre-creates it between check and rename via a seam) and asserts the existing file is kept
+- [x] #1 The final step fails with `AlreadyExists` when `dest` appeared after the initial check (for example `hard_link(partial, dest)` then remove the partial, or a no-replace rename), instead of replacing it
+- [x] #2 Two concurrent backups to the same `dest` cannot delete or clobber each other's partial file (unique partial name or an exclusive create)
+- [x] #3 A test creates `dest` after the backup starts (or pre-creates it between check and rename via a seam) and asserts the existing file is kept
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.05; parent link cleared at triage so the finding can join a wave.
+
+The copy goes to a unique `<dest>.<pid>-<n>.partial` reserved with create_new, and is put in place with hard_link (fails AlreadyExists, never replaces) then the partial is removed. Tests: a_file_that_appears_at_dest_during_the_copy_is_kept (seam: put_in_place), concurrent_backups_to_one_dest_leave_one_intact_copy, reserved_partials_never_collide. The binary rotate() now also recognises tagged partials. Backups now need a file system with hard links (README notes it).
+
 <!-- SECTION:NOTES:END -->

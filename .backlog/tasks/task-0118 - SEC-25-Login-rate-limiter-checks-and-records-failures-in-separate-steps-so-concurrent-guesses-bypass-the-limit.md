@@ -1,10 +1,10 @@
 ---
 id: TASK-0118
 title: 'SEC-25: Login rate limiter checks and records failures in separate steps, so concurrent guesses bypass the limit'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:22'
 labels:
   - code-review-rust
   - security
@@ -31,13 +31,17 @@ dedup_key: 'SEC-25:crates/web/src/auth/limiter.rs:Limiter'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The limiter exposes one atomic operation that counts an attempt before verification starts (reserve, then clear or keep on the outcome), and `login`, `submit_code`, `disable` and `regenerate` use it
-- [ ] #2 A test fires more than MAX_FAILURES concurrent wrong logins from one address and asserts at most MAX_FAILURES reach verification
-- [ ] #3 Same test for `/login/code` with a pending second factor
+- [x] #1 The limiter exposes one atomic operation that counts an attempt before verification starts (reserve, then clear or keep on the outcome), and `login`, `submit_code`, `disable` and `regenerate` use it
+- [x] #2 A test fires more than MAX_FAILURES concurrent wrong logins from one address and asserts at most MAX_FAILURES reach verification
+- [x] #3 Same test for `/login/code` with a pending second factor
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+Limiter::attempt reserves the failure before verification; Attempt::fail/succeed/release settle it (drop keeps it). login, submit_code, and (via the verified_totp helper) disable and regenerate use it. Tests: auth::tests::concurrent_wrong_logins_reach_verification_at_most_max_failures_times and auth::tests::totp::concurrent_wrong_codes_reach_verification_at_most_max_failures_times, plus limiter unit test attempts_in_flight_count_before_their_outcome.
+
 <!-- SECTION:NOTES:END -->

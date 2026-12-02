@@ -1,10 +1,10 @@
 ---
 id: TASK-0149
 title: 'API-13: TEST_GROUP_KEY from valycheck-notify is re-exported under a second public path'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - structure
@@ -30,8 +30,9 @@ dedup_key: 'API-13:crates/web/src/alerts.rs:TEST_GROUP_KEY'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `alerts.rs` imports the constant privately (`use valycheck_notify::TEST_GROUP_KEY;`) and `lib.rs` no longer re-exports it
-- [ ] #2 Any outside user names it as `valycheck_notify::TEST_GROUP_KEY`
+- [x] #1 `alerts.rs` imports the constant privately (`use valycheck_notify::TEST_GROUP_KEY;`) and `lib.rs` no longer re-exports it
+- [x] #2 Any outside user names it as `valycheck_notify::TEST_GROUP_KEY`
+
 <!-- AC:END -->
 
 ## Implementation Notes

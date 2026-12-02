@@ -43,14 +43,14 @@ async fn run_once(store: &Store, retention: Duration, metrics: &Metrics, now: Ti
     metrics.observe_store_query("roll_up", started.elapsed());
     match rolled {
         Ok(report) => tracing::debug!(?report, "rolled up"),
-        Err(e) => tracing::error!("rollup failed: {e}"),
+        Err(e) => tracing::error!(error = %e, "rollup failed"),
     }
     let started = Instant::now();
     let pruned = store.prune(now, retention).await;
     metrics.observe_store_query("prune", started.elapsed());
     match pruned {
         Ok(report) => tracing::debug!(?report, "pruned"),
-        Err(e) => tracing::error!("pruning failed: {e}"),
+        Err(e) => tracing::error!(error = %e, "pruning failed"),
     }
 }
 

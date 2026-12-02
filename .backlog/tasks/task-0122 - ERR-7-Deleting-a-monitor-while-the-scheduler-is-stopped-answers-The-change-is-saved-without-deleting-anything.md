@@ -1,10 +1,10 @@
 ---
 id: TASK-0122
 title: 'ERR-7: Deleting a monitor while the scheduler is stopped answers "The change is saved" without deleting anything'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:50'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:32'
 labels:
   - code-review-rust
   - idioms
@@ -29,12 +29,16 @@ dedup_key: 'ERR-7:crates/web/src/manage.rs:delete'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `delete` with a stopped scheduler either deletes the stored monitor (no task is running to race it) or answers with a message that says the monitor was not deleted
-- [ ] #2 Tests cover create, update, pause/resume and delete against a `MonitorControl` that returns `SchedulerStopped`, asserting both the response and what the store holds
+- [x] #1 `delete` with a stopped scheduler either deletes the stored monitor (no task is running to race it) or answers with a message that says the monitor was not deleted
+- [x] #2 Tests cover create, update, pause/resume and delete against a `MonitorControl` that returns `SchedulerStopped`, asserting both the response and what the store holds
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.06; parent link cleared at triage so the finding can join a wave.
+
+delete now treats SchedulerStopped from control.remove as "no task is running" and deletes the stored monitor (manage.rs). Recorder in manage/tests.rs gained a stopped mode; tests cover create, update, pause, resume (503 + stored) and delete (303 + gone).
+
 <!-- SECTION:NOTES:END -->

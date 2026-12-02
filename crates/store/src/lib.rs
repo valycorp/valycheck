@@ -88,19 +88,30 @@ use sqlx::{
 
 pub use admin::Admin;
 pub use alerts::{SendRecord, StoredAlert};
-pub use database::{Database, PostgresUrl};
+pub use database::{Database, PostgresUrl, PostgresUrlError};
 pub use error::Error;
 pub use maintenance::StoredWindow;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use sessions::Sessions;
 pub use tokens::{ApiToken, NewToken, Scope, UnknownScope};
-pub use totp::StoredTotp;
+pub use totp::{StoredTotp, TotpKey};
 
 /// The result of a store operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// How long a connection waits for another writer before giving up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a Postgres statement waits for a lock (a row's, or the rollup
+/// jobs' advisory lock) before it fails: the Postgres counterpart of
+/// [`BUSY_TIMEOUT`]. Set as the session's `lock_timeout`.
+const LOCK_TIMEOUT: Duration = BUSY_TIMEOUT;
+
+/// How long a Postgres statement may run before the server cancels it, so a
+/// stalled server or query fails the call instead of hanging it. Set as the
+/// session's `statement_timeout`; generous, as a rollup or prune over a
+/// large table is one statement.
+const STATEMENT_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// A handle to the database: a connection pool, cheap to clone.
 #[derive(Debug, Clone)]
@@ -121,14 +132,17 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the database cannot be opened or reached, or a migration fails.
+    /// When the database cannot be opened or reached, or a migration or the
+    /// rewrite of legacy JSON pointers fails.
     pub async fn connect(database: &Database) -> Result<Self> {
         match database {
             Database::Sqlite(path) => Self::open(path).await,
             Database::Postgres(url) => {
-                let pool = PgPoolOptions::new().connect_with(url.options()?).await?;
+                let options = url.options()?;
+                tracing::info!(database = %url, tls = ?options.get_ssl_mode(), "connecting to Postgres");
+                let pool = PgPoolOptions::new().connect_with(options).await?;
                 sqlx::migrate!("./migrations-postgres").run(&pool).await?;
-                Ok(Self { pool: Pool::Postgres(pool) })
+                Self::ready(Pool::Postgres(pool)).await
             }
         }
     }
@@ -138,7 +152,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the file cannot be opened or a migration fails.
+    /// When the file cannot be opened, or a migration or the rewrite of legacy
+    /// JSON pointers fails.
     pub async fn open(path: &Path) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -149,7 +164,22 @@ impl Store {
             .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new().connect_with(options).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool: Pool::Sqlite(pool) })
+        Self::ready(Pool::Sqlite(pool)).await
+    }
+
+    /// The store on `pool`, whose schema is up to date, once the data fixes
+    /// SQL migrations cannot express have run: the JSON pointers stored
+    /// before they were validated are rewritten.
+    async fn ready(pool: Pool) -> Result<Self> {
+        let store = Self { pool };
+        let rewritten = store.rewrite_legacy_pointers().await?;
+        if rewritten > 0 {
+            tracing::info!(
+                monitors = rewritten,
+                "rewrote stored JSON pointer assertions saved before pointers were validated"
+            );
+        }
+        Ok(store)
     }
 
     /// Closes every connection, checkpointing a SQLite WAL.
@@ -160,6 +190,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use sqlx::Row;
 
     use super::*;
@@ -190,10 +222,12 @@ mod tests {
             eprintln!("postgres: {name}");
             case(&db).await;
         }
+        rollup::tests::a_run_blocked_on_the_lock_gives_up(&db).await;
         let store = db.fresh().await;
-        let dest = std::env::temp_dir().join("valycheck-postgres-backup.db");
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("backup.db");
         let err = store.backup(&dest).await.unwrap_err();
-        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+        assert_matches!(err, Error::Unsupported(_));
         assert!(err.to_string().contains("pg_dump"), "{err}");
         assert!(!dest.exists());
         store.close().await;

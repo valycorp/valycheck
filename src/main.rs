@@ -13,7 +13,7 @@ mod scheduler;
 use std::{error::Error, path::Path, process::ExitCode};
 
 use clap::Parser;
-use tracing_subscriber::EnvFilter;
+use valycheck_notify::Mailer;
 use valycheck_store::{Database, Store};
 
 use crate::config::{AdminCommand, Command, Settings};
@@ -29,26 +29,27 @@ fn main() -> ExitCode {
         Ok(file) => file,
         Err(err) => return fail(&err),
     };
+    // The one TLS provider for every rustls user (HTTP checks, receivers);
+    // an error only means one is installed already.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     // Before `--check-config`, so it refuses what startup would refuse.
     if let Err(err) = backup::check(&settings) {
+        return fail(&err);
+    }
+    // Built again by alerting at startup; built here for the password it
+    // reads from the environment.
+    if let Some(Err(err)) = file.smtp.as_ref().map(Mailer::new) {
         return fail(&err);
     }
     if settings.check_config {
         print!("{}", settings.summary(&file));
         return ExitCode::SUCCESS;
     }
-    if let Err(err) = EnvFilter::try_new(&settings.log)
-        .map(|filter| tracing_subscriber::fmt().with_env_filter(filter).init())
-    {
-        return fail(&format!("invalid log filter {:?}: {err}", settings.log));
-    }
-    // The one TLS provider for every rustls user (HTTP checks, receivers);
-    // an error only means one is installed already.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    tracing_subscriber::fmt().with_env_filter(settings.log.env_filter()).init();
     match app::run(settings, file) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            tracing::error!("{err}");
+            tracing::error!(error = %err, "valycheck stopped");
             ExitCode::FAILURE
         }
     }
@@ -73,22 +74,35 @@ fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
 
 /// Runs `valycheck admin <action>` against the store.
 fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
-    let AdminCommand::SetPassword { username } = action else {
-        return match disable_totp(settings) {
-            Ok(true) => {
-                println!("two-factor authentication is off for the admin");
-                ExitCode::SUCCESS
-            }
-            Ok(false) => {
-                println!("two-factor authentication was already off");
-                ExitCode::SUCCESS
-            }
-            Err(err) => fail(&err),
-        };
-    };
+    match action {
+        AdminCommand::SetPassword { username } => {
+            set_password_command(settings, username.as_deref())
+        }
+        AdminCommand::DisableTotp => disable_totp_command(settings),
+    }
+}
+
+/// Runs `valycheck admin disable-totp`.
+fn disable_totp_command(settings: &Settings) -> ExitCode {
+    match disable_totp(settings) {
+        Ok(true) => {
+            println!("two-factor authentication is off for the admin");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!("two-factor authentication was already off");
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
+}
+
+/// Runs `valycheck admin set-password`, reading the password from
+/// standard input.
+fn set_password_command(settings: &Settings, username: Option<&str>) -> ExitCode {
     let result = admin::read_password()
         .map_err(Box::<dyn Error>::from)
-        .and_then(|password| set_password(settings, username.as_deref(), password));
+        .and_then(|password| set_password(settings, username, password));
     match result {
         Ok(username) => {
             println!("password set for admin `{username}`; every login session has ended");

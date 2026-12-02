@@ -1,10 +1,10 @@
 ---
 id: TASK-0159
 title: 'code-review-plan-wave7'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:06'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:34'
 labels:
   - code-review-wave
 dependencies:
@@ -54,4 +54,8 @@ Grouping: valycheck-store hardening: backup race/blocking I/O, Postgres TLS and 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0160 (crates/store/src/admin.rs, crates/store/src/alerts.rs, crates/store/src/backup.rs, crates/store/src/lib.rs, crates/store/src/rollup.rs, crates/store/src/tokens.rs, crates/store/src/totp.rs)
+
+Branch: code-review/TASK-0159
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0159
+
 <!-- SECTION:NOTES:END -->

@@ -29,7 +29,7 @@ rust = { version = "1.100.0", components = "rustfmt,clippy,llvm-tools" }
 # needs the libLLVM only `llvm-tools` installs. Without it every linked
 # artifact warns that stripping debug info failed and is left unstripped.
 # forge's rust-ci installs ops from this file, as every other gate tool.
-ops = "0.95.0"
+ops = "0.97.0"
 cargo-nextest = { version = "0.9.152", version_prefix = "cargo-nextest-" }
 cargo-deny = "0.22.0"
 cargo-machete = "0.10.1"
@@ -38,6 +38,16 @@ cargo-edit = "0.13.14"
 trivy = "0.76.2"
 # `ops coverage`.
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.2"
-# `.cargo/config.toml` sets it as the rustc-wrapper for every cargo command, so
-# no build runs without it. Not a foundation pin: added by this repo.
+# The compiler cache [env] below wraps rustc with. Not a foundation pin: added
+# by this repo.
 sccache = "0.19.0"
+
+# sccache as the rustc wrapper, set here rather than in .cargo/config.toml
+# (ops docs/foundation.md, "Compiler cache: sccache"): mise's [env] applies
+# only where mise is active, a laptop after `mise install` and CI that installs
+# this file, where the pin above puts sccache on PATH too. Release runners, the
+# Docker build and anything else without mise build without the wrapper, so
+# none of them needs an override. sccache caches at crate level; Cargo.toml
+# turns incremental off so workspace crates are cacheable too.
+[env]
+RUSTC_WRAPPER = "sccache"

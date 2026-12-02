@@ -1,10 +1,10 @@
 ---
 id: TASK-0088
 title: 'TEST-9: Matcher Display and FromStr do not round-trip; stored maintenance windows can change meaning'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:39'
 labels:
   - code-review-rust
   - test
@@ -33,13 +33,17 @@ The restored matcher no longer matches the label it was written for. Two more pa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `matcher.to_string().parse::<Matcher>() == Ok(matcher)` for every `Matcher` with a valid label name, including values containing `"`, `\`, `=`, `!=`, `=~` and non-ASCII text
-- [ ] #2 The operator is located before the value is examined, so quoted values may contain `!=`, `=~` and `!~`
-- [ ] #3 A proptest (the workspace already has `proptest`) asserts the round trip, and a unit test covers `Window::from_stored` with a quoted value containing a quote
+- [x] #1 `matcher.to_string().parse::<Matcher>() == Ok(matcher)` for every `Matcher` with a valid label name, including values containing `"`, `\`, `=`, `!=`, `=~` and non-ASCII text
+- [x] #2 The operator is located before the value is examined, so quoted values may contain `!=`, `=~` and `!~`
+- [x] #3 A proptest (the workspace already has `proptest`) asserts the round trip, and a unit test covers `Window::from_stored` with a quoted value containing a quote
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.04; parent link cleared at triage so the finding can join a wave.
+
+Wave TASK-0157: Matcher Display quotes and escapes the value with the crate-owned write_quoted; FromStr locates the operator (first = ! ~) before the value and unescapes quoted values (also reads legacy {:?} escapes). proptest round trip in route.rs; Window::from_stored unit test with a quoted quote.
+
 <!-- SECTION:NOTES:END -->

@@ -6,6 +6,8 @@
 //! skipped, saying so, except under CI (`CI` set), where that is a failure.
 
 use std::{
+    assert_matches,
+    fmt::Debug,
     future::Future,
     pin::Pin,
     process::Command,
@@ -13,11 +15,11 @@ use std::{
     time::Duration,
 };
 
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgPool, error::ErrorKind};
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use crate::{Database, Store};
+use crate::{Database, Error, Result, Store};
 
 /// One case of the store suite, run against a backend's databases.
 pub type Case = for<'a> fn(&'a TestDb) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
@@ -34,6 +36,44 @@ pub async fn fresh() -> (Store, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
     (store, dir)
+}
+
+/// A kind of constraint the schema has a write refused for.
+#[derive(Debug, Clone, Copy)]
+pub enum Violation {
+    Check,
+    Unique,
+    ForeignKey,
+}
+
+/// Asserts that `result` is the database refusing a write for breaking a
+/// constraint of the kind `violation`, and not some other failure, such as a
+/// typo in the SQL or a lost connection.
+#[track_caller]
+pub fn assert_violates<T: Debug>(result: Result<T>, violation: Violation) {
+    let kind = match violation {
+        Violation::Check => ErrorKind::CheckViolation,
+        Violation::Unique => ErrorKind::UniqueViolation,
+        Violation::ForeignKey => ErrorKind::ForeignKeyViolation,
+    };
+    assert_matches!(result, Err(Error::Db(sqlx::Error::Database(e))) if e.kind() == kind);
+}
+
+/// Runs `n` calls at once, each on a task of its own, and returns their
+/// results in call order. `call(i)` makes the `i`th. Each call gets a pooled
+/// connection of its own, so the database sees them concurrently, in no
+/// order the test chooses.
+pub async fn concurrently<T, F>(n: usize, call: impl Fn(usize) -> F) -> Vec<T>
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let tasks: Vec<_> = (0..n).map(|i| tokio::spawn(call(i))).collect();
+    let mut results = Vec::with_capacity(n);
+    for task in tasks {
+        results.push(task.await.unwrap());
+    }
+    results
 }
 
 /// Where a case makes its databases: each [`TestDb::fresh`] is a new, empty

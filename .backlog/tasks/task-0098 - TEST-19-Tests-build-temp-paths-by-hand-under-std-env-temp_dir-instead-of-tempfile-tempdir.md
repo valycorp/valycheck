@@ -1,10 +1,10 @@
 ---
 id: TASK-0098
 title: 'TEST-19: Tests build temp paths by hand under std::env::temp_dir() instead of tempfile::tempdir()'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:37'
 labels:
   - code-review-rust
   - test-quality
@@ -31,12 +31,16 @@ dedup_key: 'TEST-19:tests/cli.rs:temp_file'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All four sites use tempfile::tempdir() (kept alive for the test) and no test references std::env::temp_dir()
-- [ ] #2 No manual remove_dir_all cleanup remains
+- [x] #1 All four sites use tempfile::tempdir() (kept alive for the test) and no test references std::env::temp_dir()
+- [x] #2 No manual remove_dir_all cleanup remains
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+All four sites use tempfile::tempdir(); no manual remove_dir_all remains. The remaining std::env::temp_dir() in crates/store/src/lib.rs (Postgres suite test) is tracked by TASK-0139.
+
 <!-- SECTION:NOTES:END -->

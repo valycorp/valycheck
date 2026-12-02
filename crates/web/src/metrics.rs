@@ -2,7 +2,8 @@
 //!
 //! - `/metrics` is about valycheck itself: how long checks take by kind,
 //!   how late the scheduler starts them, store query latency, HTTP requests,
-//!   and notification send results. [`Metrics`] holds these; the scheduler,
+//!   notification send results, and scheduler events alerting fell behind
+//!   on and missed. [`Metrics`] holds these; the scheduler,
 //!   the store's callers, the HTTP layer ([`track`]) and later the notifier
 //!   feed it.
 //! - `/metrics/monitors` is about what is monitored. It is built at scrape
@@ -27,7 +28,6 @@
 //! without that scope.
 
 use std::fmt;
-use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,11 +46,14 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::ConstGauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use valycheck_core::{Beat, Check, Health, Monitor, RESERVED_LABELS, Verdict, label_name};
 use valycheck_store::{Scope, Store};
 
-use crate::AppState;
+use crate::api::{HEALTHS, health_name};
 use crate::tokens::{self, Denied};
+use crate::{AppState, list};
 
 /// A family of histograms built by a plain function.
 type Histograms<L> = Family<L, Histogram, fn() -> Histogram>;
@@ -73,6 +76,7 @@ struct Inner {
     http_requests: Family<RequestLabels, Counter>,
     http_duration: Histograms<RouteLabels>,
     notifications: Family<NotificationLabels, Counter>,
+    missed_events: Counter,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -163,6 +167,7 @@ impl Default for Metrics {
             "Notifications sent, by receiver and result (success or failure)",
             notifications.clone(),
         );
+        let missed_events = register_missed_events(&mut registry);
         let inner = Inner {
             registry,
             check_duration,
@@ -171,9 +176,21 @@ impl Default for Metrics {
             http_requests,
             http_duration,
             notifications,
+            missed_events,
         };
         Self { inner: Arc::new(inner) }
     }
+}
+
+/// Registers the count of scheduler events alerting missed.
+fn register_missed_events(registry: &mut Registry) -> Counter {
+    let missed_events = Counter::default();
+    registry.register(
+        "alerting_missed_events",
+        "Scheduler events alerting fell behind on and missed, each gap followed by a resync from the store",
+        missed_events.clone(),
+    );
+    missed_events
 }
 
 impl fmt::Debug for Metrics {
@@ -206,6 +223,12 @@ impl Metrics {
         let result = if sent { "success" } else { "failure" };
         let labels = NotificationLabels { receiver: receiver.to_owned(), result };
         self.inner.notifications.get_or_create(&labels).inc();
+    }
+
+    /// Records that alerting fell `missed` scheduler events behind and
+    /// lost them.
+    pub fn record_missed_events(&self, missed: u64) {
+        self.inner.missed_events.inc_by(missed);
     }
 
     /// Records an HTTP request to `route` (the matched route pattern, never
@@ -287,7 +310,10 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
     state.metrics.observe_store_query("metrics_monitors", started.elapsed());
     match statuses {
         Ok(statuses) => exposition(render_monitors(statuses)),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "cannot read the monitors\n").into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot read the monitors for a scrape");
+            (StatusCode::INTERNAL_SERVER_ERROR, "cannot read the monitors\n").into_response()
+        }
     }
 }
 
@@ -336,25 +362,23 @@ async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
 
 /// A `500` for a store failure while checking a token; the cause is logged.
 fn unavailable(e: &valycheck_store::Error) -> Response {
-    tracing::error!("metrics: cannot check the token: {e}");
+    tracing::error!(error = %e, "cannot check a metrics token");
     (StatusCode::INTERNAL_SERVER_ERROR, "cannot check the token\n").into_response()
 }
 
-/// Whether `given` is `expected`, in a time that does not depend on where
-/// they first differ; only a length mismatch returns early.
+/// Whether `given` is `expected`, in a time that depends neither on where
+/// they first differ nor on their lengths: their SHA-256 digests are
+/// compared in constant time.
 fn same_token(expected: &str, given: &str) -> bool {
-    let (expected, given) = (expected.as_bytes(), given.as_bytes());
-    if expected.len() != given.len() {
-        return false;
-    }
-    let diff = expected.iter().zip(given).fold(0, |acc, (a, b)| acc | (a ^ b));
-    black_box(diff) == 0
+    let (expected, given) = (Sha256::digest(expected), Sha256::digest(given));
+    expected.as_slice().ct_eq(given.as_slice()).into()
 }
 
 fn exposition(text: Result<String, fmt::Error>) -> Response {
     match text {
         Ok(text) => ([(header::CONTENT_TYPE, CONTENT_TYPE)], text).into_response(),
-        Err(fmt::Error) => {
+        Err(e) => {
+            tracing::error!(error = %e, "cannot encode the metrics");
             (StatusCode::INTERNAL_SERVER_ERROR, "cannot encode the metrics\n").into_response()
         }
     }
@@ -370,13 +394,12 @@ struct MonitorStatus {
 
 /// Every monitor with its health and latest beat.
 async fn load(store: &Store) -> valycheck_store::Result<Vec<MonitorStatus>> {
-    let mut out = Vec::new();
-    for monitor in store.monitors().await? {
+    list::per_monitor(store.monitors().await?, |monitor| async move {
         let health = store.state(&monitor.id).await?.unwrap_or(Health::Up);
         let latest = store.latest_beats(&monitor.id, 1).await?.into_iter().next();
-        out.push(MonitorStatus { monitor, health, latest });
-    }
-    Ok(out)
+        Ok(MonitorStatus { monitor, health, latest })
+    })
+    .await
 }
 
 fn render_monitors(statuses: Vec<MonitorStatus>) -> Result<String, fmt::Error> {
@@ -394,17 +417,10 @@ struct MonitorsCollector(Vec<MonitorStatus>);
 /// A series' labels, in order.
 type SeriesLabels = Vec<(String, String)>;
 
-/// The health states, as the `state` label spells them.
-const STATES: [&str; 5] = ["up", "pending", "down", "maintenance", "paused"];
-
-const fn state_name(health: Health) -> &'static str {
-    match health {
-        Health::Up => "up",
-        Health::Pending { .. } => "pending",
-        Health::Down => "down",
-        Health::Maintenance => "maintenance",
-        Health::Paused => "paused",
-    }
+/// The health states, as the `state` label spells them: one per kind of
+/// health, so a new kind gets its series.
+fn states() -> impl Iterator<Item = &'static str> {
+    HEALTHS.into_iter().map(health_name)
 }
 
 /// A monitor's labels: `monitor`, `kind`, then its own under their
@@ -448,10 +464,10 @@ impl Collector for MonitorsCollector {
             latest(|b| Some(if b.outcome.verdict == Verdict::Up { 1.0 } else { 0.0 })),
         )?;
         let health = series.iter().flat_map(|(labels, s)| {
-            STATES.iter().map(move |state| {
+            states().map(move |state| {
                 let mut labels = labels.clone();
-                labels.push(("state".to_owned(), (*state).to_owned()));
-                (labels, if *state == state_name(s.health) { 1.0 } else { 0.0 })
+                labels.push(("state".to_owned(), state.to_owned()));
+                (labels, if state == health_name(s.health) { 1.0 } else { 0.0 })
             })
         });
         gauges(

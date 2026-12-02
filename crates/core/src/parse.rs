@@ -24,3 +24,26 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// Implements, for each type, the `TryFrom<String>` and `From<T> for String`
+/// pair that `#[serde(try_from = "String", into = "String")]` needs, through
+/// the type's `FromStr` (with [`ParseError`] as its error) and `Display`.
+macro_rules! serde_via_string {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl TryFrom<String> for $ty {
+            type Error = $crate::ParseError;
+
+            fn try_from(s: String) -> Result<Self, Self::Error> {
+                s.parse()
+            }
+        }
+
+        impl From<$ty> for String {
+            fn from(value: $ty) -> Self {
+                value.to_string()
+            }
+        }
+    )+};
+}
+
+pub(crate) use serde_via_string;

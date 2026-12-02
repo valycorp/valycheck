@@ -1,10 +1,10 @@
 ---
 id: TASK-0086
 title: 'CONC-16: Pushes::lock recovers through a poisoned Mutex with PoisonError::into_inner'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:49'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:20'
 labels:
   - code-review-rust
   - concurrency
@@ -29,12 +29,16 @@ dedup_key: 'CONC-16:src/scheduler.rs:Pushes::lock'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Pushes::lock propagates poisoning (expect with a message) or the map moves to a structure without poisoning
-- [ ] #2 The push endpoint behaviour is unchanged, covered by the existing push tests
+- [x] #1 Pushes::lock propagates poisoning (expect with a message) or the map moves to a structure without poisoning
+- [x] #2 The push endpoint behaviour is unchanged, covered by the existing push tests
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0062.01; parent link cleared at triage so the finding can join a wave.
+
+Fixed in wave TASK-0152: Pushes::lock uses expect("push inboxes lock poisoned") under a reasoned allow(clippy::expect_used).
+
 <!-- SECTION:NOTES:END -->

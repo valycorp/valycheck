@@ -11,9 +11,11 @@ use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use jiff::Timestamp;
 use maud::Markup;
 use valycheck_core::{Health, Monitor, MonitorId, Rollup};
+use valycheck_notify::MatcherError;
 use valycheck_store::{ChartRange, Store};
 
 use crate::views::charts::Bucket;
@@ -24,6 +26,35 @@ use crate::{AppState, sse, views};
 const HOUR_S: i64 = 3600;
 /// Uptime bars per row: one per hour of the last day.
 const HOURS: i64 = 24;
+
+/// How many monitors' reads a page runs at once. The reads of one monitor
+/// are independent of another's, so they overlap; the bound leaves most of
+/// the store's connections (ten in SQLite's pool) to the scheduler's writes.
+const READ_FANOUT: usize = 4;
+
+/// `read` applied to each of `items`, up to [`READ_FANOUT`] at once, with
+/// the results in the order of `items`.
+///
+/// # Errors
+///
+/// The first error a read returns; the reads still running are dropped.
+pub(crate) async fn per_monitor<I, T, F, Fut>(items: I, read: F) -> valycheck_store::Result<Vec<T>>
+where
+    I: IntoIterator,
+    F: FnMut(I::Item) -> Fut,
+    Fut: Future<Output = valycheck_store::Result<T>>,
+{
+    stream::iter(items).map(read).buffered(READ_FANOUT).try_collect().await
+}
+
+/// `buckets` merged into one rollup, such as a day's uptime.
+pub(crate) fn merged(buckets: &[valycheck_store::Bucket]) -> Rollup {
+    let mut total = Rollup::default();
+    for bucket in buckets {
+        total.merge(&bucket.rollup);
+    }
+    total
+}
 
 /// The list page and its live stream.
 pub(crate) fn routes() -> Router<AppState> {
@@ -36,7 +67,8 @@ async fn list(
     State(state): State<AppState>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Result<Markup, (StatusCode, Markup)> {
-    let view = view(query).map_err(|e| views::error_page(StatusCode::BAD_REQUEST, &e))?;
+    let view =
+        view(query).map_err(|e| views::error_page(StatusCode::BAD_REQUEST, &e.to_string()))?;
     match rows(&state.store, Timestamp::now()).await {
         Ok(rows) => {
             let names: BTreeSet<&str> =
@@ -45,7 +77,7 @@ async fn list(
             Ok(monitors::list(&rows, &view, &names))
         }
         Err(e) => {
-            tracing::error!("cannot list monitors: {e}");
+            tracing::error!(error = %e, "cannot list monitors");
             Err(views::error_page(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Something went wrong on our side.",
@@ -58,8 +90,8 @@ async fn list(
 ///
 /// # Errors
 ///
-/// Says which `label` filter is not a valid matcher.
-fn view(query: Vec<(String, String)>) -> Result<ListView, String> {
+/// Why a `label` filter is not a valid matcher.
+fn view(query: Vec<(String, String)>) -> Result<ListView, MatcherError> {
     let mut view = ListView::default();
     for (key, value) in query {
         match key.as_str() {
@@ -96,12 +128,11 @@ impl Status {
 
 /// Every stored monitor's row, as stored at `now`.
 pub(crate) async fn rows(store: &Store, now: Timestamp) -> valycheck_store::Result<Vec<Row>> {
-    let mut rows = Vec::new();
-    for monitor in store.monitors().await? {
+    per_monitor(store.monitors().await?, |monitor| async move {
         let status = Status::stored(store, &monitor.id).await?;
-        rows.push(row(store, &monitor, status, now).await?);
-    }
-    Ok(rows)
+        row(store, &monitor, status, now).await
+    })
+    .await
 }
 
 /// `monitor`'s row with `status`, and its last day from the minutely rollups.
@@ -112,10 +143,7 @@ pub(crate) async fn row(
     now: Timestamp,
 ) -> valycheck_store::Result<Row> {
     let buckets = store.rollups(&monitor.id, ChartRange::Day, now).await?;
-    let mut day = Rollup::default();
-    for bucket in &buckets {
-        day.merge(&bucket.rollup);
-    }
+    let day = merged(&buckets);
     Ok(Row {
         id: monitor.id.clone(),
         name: monitor.name.clone(),
