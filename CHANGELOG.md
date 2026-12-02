@@ -2,6 +2,85 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.0](https://github.com/valycorp/valycheck/compare/12a4419427c4b56286a2878ae5f05fcf0ef1f7cc..v0.2.0) - 2026-12-02
+#### Features
+- (**checks**) opt in to following cross-host HTTP redirects - ([3ffa2fd](https://github.com/valycorp/valycheck/commit/3ffa2fdd35fc4a8216e6f339a6b9ddc75c766c29)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) give SMTP sends an overall deadline - ([aebf28a](https://github.com/valycorp/valycheck/commit/aebf28a36779552a245eb2d5eb7ddec8c3348979)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) count scheduler events alerting missed - ([7504544](https://github.com/valycorp/valycheck/commit/750454480b97a5232cec7c72928937e5677e3a16)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Bug Fixes
+- (**app**) supervise background tasks and resync alerting after lag - ([1ed2153](https://github.com/valycorp/valycheck/commit/1ed21538d9c656f90c2d3c1c44e6de6337a0daa0)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**binary**) name paths and addresses in errors and refuse in --check-config what startup refuses - ([2b9fc41](https://github.com/valycorp/valycheck/commit/2b9fc417c910f93a3c01d1ad5494c6d4b548eee0)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) skip the loopback ping test where CI refuses ICMP sockets - ([eb9a180](https://github.com/valycorp/valycheck/commit/eb9a180923981dbe2fac58fe9b8b775f2f45863d)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) follow HTTP redirects only on the check's own host - ([487857a](https://github.com/valycorp/valycheck/commit/487857acac86f6afd6040bce611b3e2ed3e645da)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) give a ping run one overall deadline - ([00402f8](https://github.com/valycorp/valycheck/commit/00402f8a9f08efec9883d45f3dc375c427a6e9e3)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) bound MySQL and MariaDB statements to the check timeout server-side - ([2480777](https://github.com/valycorp/valycheck/commit/2480777bb99ac374feb399b89d36d02061322a06)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**deps**) move off the yanked pin-project-lite 0.2.18 - ([49e9ca5](https://github.com/valycorp/valycheck/commit/49e9ca5de5afe2e6e967d18c8ad3b148fc41ebfb)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) zeroize Secret on drop - ([efe9663](https://github.com/valycorp/valycheck/commit/efe966321aac7f5957d2be79742a94cdd461c72f)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) bound the dispatcher's shutdown drain and read the system wall clock - ([4c6d65b](https://github.com/valycorp/valycheck/commit/4c6d65b25d93d6c198931119f9f6e380dc1462ee)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) rewrite legacy JSON pointers once when the store opens - ([f59d460](https://github.com/valycorp/valycheck/commit/f59d4605ce3ae11a6c3df47e8c772cb1b1ec38cc)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) log a repaired legacy JSON pointer at debug, not per load as a warning - ([140f012](https://github.com/valycorp/valycheck/commit/140f0122a2fe8c3954000ec391b7c1509807bb3c)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) load monitors with legacy JSON pointers and report name clashes as NameTaken - ([be8a531](https://github.com/valycorp/valycheck/commit/be8a5314a7c01948468eae81b8899332cefd8a2a)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) harden backups, Postgres connections and secrets - ([64e8bcb](https://github.com/valycorp/valycheck/commit/64e8bcbab0c3d316fb81961dfb9f84ca9135c4bb)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) delete monitors while the scheduler is stopped and log management failures - ([fe99a26](https://github.com/valycorp/valycheck/commit/fe99a26a5b25870194cc8c605497f541f2bdb8e3)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) reserve login attempts, bound argon2, add security headers and trusted proxies - ([047228c](https://github.com/valycorp/valycheck/commit/047228c2aca837a1a86a26e2ed42bfd99bab1875)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) compare the metrics token's digests with subtle - ([a11e5bb](https://github.com/valycorp/valycheck/commit/a11e5bb21ca0d673fb3c61fa8328958aac23a56e)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Performance Improvements
+- (**web**) read monitors concurrently, cache status pages and log structured fields - ([9a76b44](https://github.com/valycorp/valycheck/commit/9a76b44b161e9c8bf2169a0531c9d64ddc14f533)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Documentation
+- (**plan**) record unframeable status pages, lettre's SMTP password copy and the pointer rewrite - ([f0a2d5d](https://github.com/valycorp/valycheck/commit/f0a2d5deba5b5f4abfa6e0d0cf19afefac22ed20)) - [@rsvalerio](https://github.com/rsvalerio)
+- describe trusted proxies and the validated base URL - ([d9f5685](https://github.com/valycorp/valycheck/commit/d9f568539964d4d289ef0dd65968e83c4b1aa7c8)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Tests
+- (**checks**) skip the unanswered-connect test where the kernel refuses a full queue - ([d64951d](https://github.com/valycorp/valycheck/commit/d64951d64d49ac75c76252fda291b5ba534b41d7)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) add property tests for the SNMP, MQTT, SMTP and Redis parsers - ([859b41c](https://github.com/valycorp/valycheck/commit/859b41cb182d567ef358231518c5bcd941cd7b46)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) fail the ping test under CI and cover socket-free down paths - ([ba4619d](https://github.com/valycorp/valycheck/commit/ba4619d4efed36e28d7597d8a17f40f3847d495a)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**cli**) clear every VALYCHECK_ variable, use tempdirs and cover the new startup checks - ([0b31ff1](https://github.com/valycorp/valycheck/commit/0b31ff1db14d844d2f1663642262e5a72b5776cd)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) use assert_matches! in the database.rs tests - ([6e555d7](https://github.com/valycorp/valycheck/commit/6e555d72204d0aa6bf92580d16db77dd6f8dd241)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) assert exact refusal errors and cover racing TOTP and rollup calls - ([4f27d98](https://github.com/valycorp/valycheck/commit/4f27d987c802160b692bca9652180a3c7d836e04)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Build system
+- (**core**) depend on subtle for constant-time comparison - ([34cdac1](https://github.com/valycorp/valycheck/commit/34cdac102af4fdced91c69729ab8f7266a463941)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) depend on proptest for tests - ([b662df0](https://github.com/valycorp/valycheck/commit/b662df0d3949afa938f952a7c65da467aa8b42d7)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Continuous Integration
+- stop mise-action exporting sccache into the deb job - ([e6fcb64](https://github.com/valycorp/valycheck/commit/e6fcb644d35f0877d74007afd4f05ff145f2f46b)) - [@rsvalerio](https://github.com/rsvalerio)
+- adopt ops 0.97 release-config check and set sccache through mise [env] - ([be66c9c](https://github.com/valycorp/valycheck/commit/be66c9ce95758f4b3751db6ac117df8223fec08f)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Refactoring
+- (**binary**) record errors and values as named log fields - ([287e805](https://github.com/valycorp/valycheck/commit/287e8053de08808931c5a0ae404ff8362a274562)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) spell the ping count as NonZero<u8> - ([6488c18](https://github.com/valycorp/valycheck/commit/6488c1818b1c5e4895b5acc9320d06a765c4df98)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) share TLS, URL endpoint and timeout plumbing with typed errors - ([b6c2232](https://github.com/valycorp/valycheck/commit/b6c2232fece384d3d32c4aab9d610acc0386051b)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**core**) split check.rs and make check types enforce their rules - ([e819e81](https://github.com/valycorp/valycheck/commit/e819e812c45309b8bbd943cbbcfacb138b5d0e8a)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) give Matcher parsing a typed MatcherError - ([9d4e35e](https://github.com/valycorp/valycheck/commit/9d4e35ec52677ba766e740668c4f410aa00ad175)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) type errors and secrets, enforce receiver and matcher invariants - ([f44331a](https://github.com/valycorp/valycheck/commit/f44331a0d37c1c1fb1f55f13d84ae7e224cf4851)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) define the token, beat and rollup SELECT column lists once - ([42b43ac](https://github.com/valycorp/valycheck/commit/42b43acd519137f6143582d308848d979b14195c)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) define the alert and notification column lists once - ([d96e73d](https://github.com/valycorp/valycheck/commit/d96e73d0369970ba1aeaa54fcfa7f6326a999d66)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) type the public errors and keep the views private - ([e053cfa](https://github.com/valycorp/valycheck/commit/e053cfa10db12e2cc038d336c7c9843fc63e4979)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) close TASK-0182 and TASK-0184 - ([adee2aa](https://github.com/valycorp/valycheck/commit/adee2aa50ded47263554762e954c9aafee2f58a6)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 14 - ([20d2126](https://github.com/valycorp/valycheck/commit/20d2126f86da313276c3637e5b08c467dd634e79)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 15 - ([3a0ab74](https://github.com/valycorp/valycheck/commit/3a0ab74649964dc0e9a95a353f3a67610841eade)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) triage waves 14-15 and split the ops half out of TASK-0008.05 - ([1b973f4](https://github.com/valycorp/valycheck/commit/1b973f4300c821f2644e2cb6ebdb4fe5bb935d87)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 11 - ([8890ba7](https://github.com/valycorp/valycheck/commit/8890ba747bfd23398e515588a6a2a42523ff49ef)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 13 - ([f0c1bd0](https://github.com/valycorp/valycheck/commit/f0c1bd0661501b80d81a14eebadf92da49396408)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 12 - ([2424745](https://github.com/valycorp/valycheck/commit/2424745ad2f9fdf3b749bd376eeb975eeb55cbfd)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) triage follow-ups into waves 11-13 - ([5684fc7](https://github.com/valycorp/valycheck/commit/5684fc754a1ccb267e6ad804f3645d4ba33fc6a3)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close TASK-0173, CI's deb job already pings end to end - ([f337331](https://github.com/valycorp/valycheck/commit/f33733148f8e441921c1e142668c713d5f583b69)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) record the CI ping substitution and file TASK-0173 - ([8a5c8d7](https://github.com/valycorp/valycheck/commit/8a5c8d7a939c592d3ab61eb878fd566561ebeeca)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 8 - ([f338a85](https://github.com/valycorp/valycheck/commit/f338a85fca86afeab6ba7401e34b01b255024421)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 5 - ([3390e43](https://github.com/valycorp/valycheck/commit/3390e4352254a9f0090485214b9d5b3cb1c0a341)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 3 - ([4649444](https://github.com/valycorp/valycheck/commit/4649444e998716f83250510537eeffafbf0a7ce6)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 1 - ([ced2849](https://github.com/valycorp/valycheck/commit/ced2849e149898c2c9447bae7fc2c4bdf05677d1)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 7 - ([eccd3f4](https://github.com/valycorp/valycheck/commit/eccd3f4558c3523c3667d64729ae07a65b2d56f8)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 10 - ([5557fb8](https://github.com/valycorp/valycheck/commit/5557fb8cb937a60f98e0c45a70e4994649b3f606)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 2 - ([182554a](https://github.com/valycorp/valycheck/commit/182554a50486ede447542a22152ef64c82c21bd4)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 6 - ([88b2389](https://github.com/valycorp/valycheck/commit/88b23894485fa952b0e5b4de66fbd883429736b8)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 9 - ([1186167](https://github.com/valycorp/valycheck/commit/1186167c7d03858bb6e67f38f8ed1acf1e829e61)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 0 - ([a56b890](https://github.com/valycorp/valycheck/commit/a56b890da84c8f3369474d6ad52cbb3d4ab3e0a2)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 4 - ([ed27f24](https://github.com/valycorp/valycheck/commit/ed27f24c8fa60618898b292a32737950fa006dea)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) strip trailing whitespace from TASK-0105 - ([f1d2bea](https://github.com/valycorp/valycheck/commit/f1d2bea486ea3f1c5ee4321ea195a63d3fe6d4b8)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**release**) set cog's from_latest_tag and drop its foundation waiver - ([35ffe24](https://github.com/valycorp/valycheck/commit/35ffe2410573ebb44dcb560dd33fd900e1286512)) - [@rsvalerio](https://github.com/rsvalerio)
+- update backlog tasks - ([c58c2f7](https://github.com/valycorp/valycheck/commit/c58c2f7faee829b2c7043b7b8cd3c6cd92282961)) - [@rsvalerio](https://github.com/rsvalerio)
+- update backlog tasks - ([12a4419](https://github.com/valycorp/valycheck/commit/12a4419427c4b56286a2878ae5f05fcf0ef1f7cc)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.1.1](https://github.com/valycorp/valycheck/compare/64606bb1e9306370a62aaf4d50a81d4347515e64..v0.1.1) - 2026-12-01
 #### Bug Fixes
 - (**release**) define the dist profile release builds use - ([64606bb](https://github.com/valycorp/valycheck/commit/64606bb1e9306370a62aaf4d50a81d4347515e64)) - [@rsvalerio](https://github.com/rsvalerio)

@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "valycheck"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "clap",
@@ -3369,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "valycheck-checks"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "valycheck-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "proptest",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "valycheck-notify"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "insta",
@@ -3435,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "valycheck-store"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "jiff",
@@ -3452,7 +3452,7 @@ dependencies = [
 
 [[package]]
 name = "valycheck-web"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
