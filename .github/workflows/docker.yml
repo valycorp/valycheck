@@ -3,11 +3,16 @@ name: Docker
 # Builds the container image from the Dockerfile and checks that it starts and
 # serves /healthz. Nothing is pushed: publishing the image is a separate
 # decision.
+# A change that touches only the backlog builds and ships nothing, so it
+# runs no job. A push or pull request that also changes anything else runs
+# in full.
 on:
   push:
     branches: [main]
+    paths-ignore: [".backlog/**"]
   pull_request:
     branches: [main]
+    paths-ignore: [".backlog/**"]
 
 permissions:
   contents: read
