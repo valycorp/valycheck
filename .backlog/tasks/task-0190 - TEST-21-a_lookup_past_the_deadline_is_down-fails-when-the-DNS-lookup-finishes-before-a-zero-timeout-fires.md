@@ -1,14 +1,15 @@
 ---
 id: TASK-0190
 title: 'TEST-21: a_lookup_past_the_deadline_is_down fails when the DNS lookup finishes before a zero timeout fires'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 22:00'
-updated_date: '2026-12-02 22:00'
+updated_date: '2026-12-02 22:24'
 labels:
   - code-review-rust
   - test
 dependencies: []
+parent_task_id: 'TASK-0193'
 modified_files:
   - crates/checks/src/ping.rs
 priority: low

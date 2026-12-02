@@ -1,14 +1,15 @@
 ---
 id: TASK-0187
 title: 'API-2: HttpUrl accepts a query or fragment that AlertmanagerReceiver::endpoint then corrupts'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 21:45'
+updated_date: '2026-12-02 22:24'
 labels:
   - code-review-rust
   - api-design
 dependencies: []
+parent_task_id: 'TASK-0192'
 modified_files:
   - crates/notify/src/receiver.rs
   - crates/notify/src/alertmanager.rs

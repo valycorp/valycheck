@@ -1,14 +1,15 @@
 ---
 id: TASK-0186
 title: 'SEC-11: Check rules accept an empty or one-character push token from valycheck.toml'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 21:45'
+updated_date: '2026-12-02 22:24'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0192'
 modified_files:
   - crates/core/src/check.rs
 priority: low

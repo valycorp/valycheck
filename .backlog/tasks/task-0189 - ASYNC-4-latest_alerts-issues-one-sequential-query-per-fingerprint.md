@@ -1,14 +1,15 @@
 ---
 id: TASK-0189
 title: 'ASYNC-4: latest_alerts issues one sequential query per fingerprint'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 21:45'
+updated_date: '2026-12-02 22:24'
 labels:
   - code-review-rust
   - async
 dependencies: []
+parent_task_id: 'TASK-0191'
 modified_files:
   - crates/store/src/alerts.rs
 priority: low

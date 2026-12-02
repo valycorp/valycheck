@@ -1,14 +1,15 @@
 ---
 id: TASK-0185
 title: 'SEC-5: admin set-password echoes the new password to the terminal'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-02 21:45'
-updated_date: '2026-12-02 21:45'
+updated_date: '2026-12-02 22:24'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0192'
 modified_files:
   - src/admin.rs
 priority: low
