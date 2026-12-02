@@ -1,13 +1,15 @@
 ---
 id: TASK-0171
 title: 'HTTP check: per-monitor opt-in to follow cross-host redirects, and document the same-host default'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:40'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - api
 dependencies: []
+parent_task_id: 'TASK-0176'
 modified_files:
   - crates/core/src/check/http.rs
   - crates/checks/src/http.rs

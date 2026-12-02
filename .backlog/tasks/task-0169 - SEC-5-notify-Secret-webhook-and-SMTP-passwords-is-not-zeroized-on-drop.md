@@ -1,13 +1,15 @@
 ---
 id: TASK-0169
 title: 'SEC-5: notify Secret (webhook and SMTP passwords) is not zeroized on drop'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:39'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - sec
 dependencies: []
+parent_task_id: 'TASK-0175'
 modified_files:
   - crates/notify/src/secret.rs
   - crates/notify/src/email.rs

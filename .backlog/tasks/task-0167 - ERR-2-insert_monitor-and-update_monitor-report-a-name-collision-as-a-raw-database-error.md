@@ -1,13 +1,15 @@
 ---
 id: TASK-0167
 title: 'ERR-2: insert_monitor and update_monitor report a name collision as a raw database error'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:33'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - idioms
 dependencies: []
+parent_task_id: 'TASK-0174'
 modified_files:
   - crates/store/src/monitors.rs
   - crates/store/src/error.rs

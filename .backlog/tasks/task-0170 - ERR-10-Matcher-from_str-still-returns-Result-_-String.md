@@ -1,13 +1,15 @@
 ---
 id: TASK-0170
 title: 'ERR-10: Matcher::from_str still returns Result<_, String>'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:39'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - err
 dependencies: []
+parent_task_id: 'TASK-0175'
 modified_files:
   - crates/notify/src/route.rs
   - crates/notify/src/maintenance.rs

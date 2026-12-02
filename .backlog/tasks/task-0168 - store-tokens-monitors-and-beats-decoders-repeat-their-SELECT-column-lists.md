@@ -1,13 +1,15 @@
 ---
 id: TASK-0168
 title: 'store: tokens, monitors and beats decoders repeat their SELECT column lists'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:33'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - duplication
 dependencies: []
+parent_task_id: 'TASK-0174'
 modified_files:
   - crates/store/src/tokens.rs
   - crates/store/src/monitors.rs

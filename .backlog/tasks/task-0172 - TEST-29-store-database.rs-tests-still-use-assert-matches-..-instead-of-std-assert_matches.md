@@ -1,13 +1,15 @@
 ---
 id: TASK-0172
 title: 'TEST-29: store database.rs tests still use assert!(matches!(..)) instead of std assert_matches!'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:41'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - test-quality
 dependencies: []
+parent_task_id: 'TASK-0174'
 modified_files:
   - crates/store/src/database.rs
 priority: low

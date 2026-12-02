@@ -1,13 +1,15 @@
 ---
 id: TASK-0165
 title: 'store: UI monitors saved with a JSON pointer lacking a leading slash no longer load'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:26'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - api-design
 dependencies: []
+parent_task_id: 'TASK-0174'
 modified_files:
   - crates/store/src/monitors.rs
   - crates/core/src/assertion.rs

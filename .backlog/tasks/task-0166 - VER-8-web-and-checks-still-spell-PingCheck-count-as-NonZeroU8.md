@@ -1,13 +1,15 @@
 ---
 id: TASK-0166
 title: 'VER-8: web and checks still spell PingCheck count as NonZeroU8'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:26'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - idioms
 dependencies: []
+parent_task_id: 'TASK-0176'
 modified_files:
   - crates/web/src/manage/form.rs
   - crates/checks/src/ping.rs

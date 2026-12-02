@@ -1,13 +1,15 @@
 ---
 id: TASK-0163
 title: 'TEST-21: unanswered_connect_times_out panics when a connect to the full accept queue is refused instead of hanging'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-01 22:16'
+updated_date: '2026-12-02 19:53'
 labels:
   - code-review-rust
   - test
 dependencies: []
+parent_task_id: 'TASK-0176'
 modified_files:
   - crates/checks/src/tcp.rs
 priority: low
