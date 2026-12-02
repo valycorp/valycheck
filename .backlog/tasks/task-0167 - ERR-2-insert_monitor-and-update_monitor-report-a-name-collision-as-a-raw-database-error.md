@@ -1,10 +1,10 @@
 ---
 id: TASK-0167
 title: 'ERR-2: insert_monitor and update_monitor report a name collision as a raw database error'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:33'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:03'
 labels:
   - code-review-rust
   - idioms
@@ -32,6 +32,7 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 insert_monitor and update_monitor return Error::NameTaken for a unique violation on the name, documented in their # Errors sections
-- [ ] #2 manage::store_failed matches Error::NameTaken instead of re-querying the monitors
+- [x] #1 insert_monitor and update_monitor return Error::NameTaken for a unique violation on the name, documented in their # Errors sections
+- [x] #2 manage::store_failed matches Error::NameTaken instead of re-querying the monitors
+
 <!-- AC:END -->

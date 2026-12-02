@@ -1,10 +1,10 @@
 ---
 id: TASK-0165
 title: 'store: UI monitors saved with a JSON pointer lacking a leading slash no longer load'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:26'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:02'
 labels:
   - code-review-rust
   - api-design
@@ -31,6 +31,7 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A stored check whose JSON pointer no longer parses is migrated (e.g. a leading / added) or reported per monitor without breaking the others
-- [ ] #2 A test loads a check_json row holding pointer "status"
+- [x] #1 A stored check whose JSON pointer no longer parses is migrated (e.g. a leading / added) or reported per monitor without breaking the others
+- [x] #2 A test loads a check_json row holding pointer "status"
+
 <!-- AC:END -->

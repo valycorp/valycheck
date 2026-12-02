@@ -1,10 +1,10 @@
 ---
 id: TASK-0174
 title: 'code-review-plan-wave11'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 19:53'
-updated_date: '2026-12-02 19:54'
+updated_date: '2026-12-02 20:08'
 labels:
   - code-review-wave
 dependencies:
@@ -46,4 +46,8 @@ Store follow-ups from the 2026-12-01 run: migrate or isolate stored JSON pointer
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0174
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0174
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0168
 title: 'store: tokens, monitors and beats decoders repeat their SELECT column lists'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:33'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:03'
 labels:
   - code-review-rust
   - duplication
@@ -33,5 +33,6 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each of these decoders has its column list defined once beside it (as select_alerts! does) and every query feeding it uses that definition; query text on the wire is unchanged
+- [x] #1 Each of these decoders has its column list defined once beside it (as select_alerts! does) and every query feeding it uses that definition; query text on the wire is unchanged
+
 <!-- AC:END -->

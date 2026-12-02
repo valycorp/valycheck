@@ -1,10 +1,10 @@
 ---
 id: TASK-0172
 title: 'TEST-29: store database.rs tests still use assert!(matches!(..)) instead of std assert_matches!'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:41'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:04'
 labels:
   - code-review-rust
   - test-quality
@@ -30,5 +30,6 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The positive pattern assertions in database.rs tests use assert_matches! (imported with use std::assert_matches;)
+- [x] #1 The positive pattern assertions in database.rs tests use assert_matches! (imported with use std::assert_matches;)
+
 <!-- AC:END -->
