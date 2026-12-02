@@ -1,10 +1,10 @@
 ---
 id: TASK-0166
 title: 'VER-8: web and checks still spell PingCheck count as NonZeroU8'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:26'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:05'
 labels:
   - code-review-rust
   - idioms
@@ -32,5 +32,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No NonZeroU8 alias remains in the workspace; NonZero<u8> is used instead
+- [x] #1 No NonZeroU8 alias remains in the workspace; NonZero<u8> is used instead
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+NonZeroU8 respelled as NonZero<u8> in crates/web/src/manage/form.rs (import, doc link, defaults), crates/checks/src/ping.rs (import, fn signatures, tests) and crates/web/src/metrics/tests.rs; rg finds no NonZeroU8 left in the workspace.
+<!-- SECTION:NOTES:END -->

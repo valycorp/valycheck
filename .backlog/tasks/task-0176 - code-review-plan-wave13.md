@@ -1,10 +1,10 @@
 ---
 id: TASK-0176
 title: 'code-review-plan-wave13'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 19:53'
-updated_date: '2026-12-02 19:54'
+updated_date: '2026-12-02 20:06'
 labels:
   - code-review-wave
 dependencies:
@@ -44,4 +44,8 @@ Checks follow-ups: make the tcp unanswered-connect test deterministic where the 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0176
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0176
+
 <!-- SECTION:NOTES:END -->

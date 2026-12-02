@@ -1,10 +1,10 @@
 ---
 id: TASK-0163
 title: 'TEST-21: unanswered_connect_times_out panics when a connect to the full accept queue is refused instead of hanging'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 22:16'
-updated_date: '2026-12-02 19:53'
+updated_date: '2026-12-02 20:05'
 labels:
   - code-review-rust
   - test
@@ -30,5 +30,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test passes or skips deterministically when the OS refuses rather than drops connects to a full accept queue
+- [x] #1 The test passes or skips deterministically when the OS refuses rather than drops connects to a full accept queue
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The connect loop now matches on the timeout result: a completed connect is held, a refused/reset connect skips the test at run time (eprintln 'skipped: ...', as the ping loopback test does), and only a hang ends the probe. If the probe hung but the check's own connect is then refused, the test also skips after asserting the reason is a connect failure; any other reason still fails.
+<!-- SECTION:NOTES:END -->
