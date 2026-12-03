@@ -2,6 +2,23 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.2](https://github.com/valycorp/valycheck/compare/9c818e9cb789f931a093f147fcca6559740fa29f..v0.2.2) - 2026-12-03
+#### Bug Fixes
+- (**web**) link the new monitor form from the monitor list - ([85aaab4](https://github.com/valycorp/valycheck/commit/85aaab4905304295da56b434a8063bd1fa0d0531)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Documentation
+- describe the release on forge v0.8.0 - ([f9ef634](https://github.com/valycorp/valycheck/commit/f9ef6344ea6cfc2580b1af021e407c8f851289d1)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Build system
+- (**deb**) one package spec for CI and the release - ([d8c709b](https://github.com/valycorp/valycheck/commit/d8c709b7ab462f809604d6ebbab3aec99dc198c2)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**deb**) generate the service package with forge's publish-deb-dist - ([1afa64e](https://github.com/valycorp/valycheck/commit/1afa64eed65c5d85d38d742976abbb78e195e506)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Continuous Integration
+- (**bump**) drop the owner input and the RUSTC_WRAPPER hook workaround - ([9c818e9](https://github.com/valycorp/valycheck/commit/9c818e9cb789f931a093f147fcca6559740fa29f)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**release**) adopt forge's canonical release.yml and publish-ghcr - ([85ce33e](https://github.com/valycorp/valycheck/commit/85ce33ee826f6692ae45bed67be23127d187b785)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) file the first-release check on forge v0.9.0 - ([a17b1f8](https://github.com/valycorp/valycheck/commit/a17b1f81c77a2e13dfa931a7f58b4ba03e52ea8e)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**foundation**) pin ops 0.98.2 and drop the publish-deb waivers - ([c4fb0a9](https://github.com/valycorp/valycheck/commit/c4fb0a9694e27ea88147e9102e2e0ff8853df050)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.2.1](https://github.com/valycorp/valycheck/compare/e417643c20610ff4a4bddff5afd8989ce86b2aeb..v0.2.1) - 2026-12-02
 #### Bug Fixes
 - (**admin**) read the new password with echo off and wipe it after use - ([fa7bd7c](https://github.com/valycorp/valycheck/commit/fa7bd7cfc82d92ad34dd0cc50bf691145ffb4146)) - [@rsvalerio](https://github.com/rsvalerio)
