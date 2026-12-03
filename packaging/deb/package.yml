@@ -1,0 +1,35 @@
+# valycheck's .deb, read by forge's deb-from-dist (docs/consuming.md, "One
+# spec for CI and the release"): the release builds it through
+# .github/workflows/publish-deb-dist.yml and the CI deb job (ci.yml) from a
+# cargo build binary, so the package CI tests is the one the release ships.
+# Keys are deb-from-dist's input names; where the binary comes from, its
+# architecture and version stay with each caller.
+app: valycheck
+description: |
+  Self-hosted uptime monitor
+  valycheck checks HTTP(S), TCP, DNS, ping, push, databases, MQTT, WebSocket,
+  SMTP, SNMP and Docker targets on a schedule, alerts through Alertmanager-style
+  routes (email, webhook, Alertmanager), and serves a dashboard, public status
+  pages, badges and Prometheus metrics, from one binary and one SQLite file.
+
+  This package installs it as the valycheck systemd service, run by the
+  valycheck system user, with its settings in /etc/valycheck.
+maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+homepage: https://github.com/valycorp/valycheck
+section: net
+depends: ca-certificates
+systemd-units: packaging/deb/valycheck.service
+# The config may hold SMTP passwords and webhook URLs: readable by the
+# service, not by everyone. postinst reapplies the owner on every configure,
+# as an upgrade that keeps a changed conffile keeps its mode.
+conffiles: |
+  packaging/deb/valycheck.env  /etc/valycheck/ 0640
+  packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+# A static system user rather than systemd's DynamicUser, so the CLI can run
+# as the same user on the same files: `sudo -u valycheck valycheck admin ...`.
+system-user: valycheck
+# The SQLite file and scheduled backups. The unit's StateDirectory= makes it
+# too, but only at the first start; the CLI may need it before that.
+state-dir: /var/lib/valycheck
+state-dir-mode: "0750"

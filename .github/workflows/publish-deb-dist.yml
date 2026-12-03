@@ -12,8 +12,8 @@ name: Publish .deb
 # signs them. Depends gets `libc6 (>= X)` from the binary and `adduser` from
 # system-user.
 #
-# The CI `deb` job (ci.yml) builds the same package with the same service
-# inputs: change them in both places.
+# The package's fields live in packaging/deb/package.yml, which the CI `deb`
+# job (ci.yml) builds the same package from.
 on:
   workflow_call:
     inputs:
@@ -32,34 +32,8 @@ jobs:
     uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
     with:
       plan: ${{ inputs.plan }}
-      description: |
-        Self-hosted uptime monitor
-        valycheck checks HTTP(S), TCP, DNS, ping, push, databases, MQTT, WebSocket,
-        SMTP, SNMP and Docker targets on a schedule, alerts through Alertmanager-style
-        routes (email, webhook, Alertmanager), and serves a dashboard, public status
-        pages, badges and Prometheus metrics, from one binary and one SQLite file.
-
-        This package installs it as the valycheck systemd service, run by the
-        valycheck system user, with its settings in /etc/valycheck.
-      maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
-      homepage: https://github.com/valycorp/valycheck
-      section: net
-      depends: ca-certificates
+      # The package's fields, shared with the CI deb job.
+      spec: packaging/deb/package.yml
       runs-on: ubuntu-24.04
-      systemd-units: packaging/deb/valycheck.service
-      # The config may hold SMTP passwords and webhook URLs: readable by the
-      # service, not by everyone. postinst reapplies the group on every
-      # configure, as an upgrade that keeps a changed conffile keeps its mode.
-      conffiles: |
-        packaging/deb/valycheck.env  /etc/valycheck/ 0640
-        packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
-      files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
-      # A static system user rather than systemd's DynamicUser, so the CLI can
-      # run as the same user on the same files: `sudo -u valycheck valycheck admin ...`.
-      system-user: valycheck
-      # The SQLite file and scheduled backups. The unit's StateDirectory= makes
-      # it too, but only at the first start; the CLI may need it before that.
-      state-dir: /var/lib/valycheck
-      state-dir-mode: "0750"
     secrets:
       GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}

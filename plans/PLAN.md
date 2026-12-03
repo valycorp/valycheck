@@ -560,6 +560,11 @@ own random token.
     reinstall, purge).
   - GHCR: `ghcr.io/valycorp/valycheck:<version>` and `:latest`, the Dockerfile built on native amd64 and arm64
     runners and joined into one manifest.
+- 2026-12-03: forge v0.9.0 and ops 0.98.2. The `.deb`'s fields (description, unit, conffiles, user, state dir) move
+  to `packaging/deb/package.yml`, which `publish-deb-dist.yml` and the CI `deb` job both pass as deb-from-dist's
+  `spec`, so CI tests the package the release ships. The CI job packages its `cargo build --profile dist` binary
+  directly (`binary:`) instead of faking a dist tarball. ops 0.98.2 names the wrapper `publish-deb-dist`, as
+  forge's `release.yml` does, so `.ops.toml` drops the two waivers that covered the difference.
 - 2026-12-02: valycheck moves onto forge v0.8.0, which absorbed what it carried itself. The `.deb` is now forge's
   `publish-deb-dist` in service mode (`systemd-units`, `conffiles`, `system-user`, `state-dir`), which generates
   the control file and maintainer scripts `packaging/deb/build.sh` used to write; `packaging/deb` keeps only the unit
