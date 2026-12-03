@@ -26,6 +26,9 @@ use super::status::Overall;
 /// Where the list's rows stream from.
 pub const EVENTS_URL: &str = "/monitors/events";
 
+/// The form that adds a monitor (`GET /monitors/new`), linked from the list.
+const NEW_MONITOR_URL: &str = "/monitors/new";
+
 /// One monitor as the list shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -152,9 +155,14 @@ pub fn list(rows: &[Row], view: &ListView, names: &[&str]) -> Markup {
     let content = html! {
         section.monitors hx-ext="sse" sse-connect=(EVENTS_URL) {
             h1 { "Monitors" }
+            p { a href=(NEW_MONITOR_URL) { "New monitor" } }
             @if !rows.is_empty() { (controls(view, names)) }
             @if rows.is_empty() {
-                p.empty { "No monitors yet." }
+                p.empty {
+                    "No monitors yet. "
+                    a href=(NEW_MONITOR_URL) { "Add one" }
+                    " here, or as code in valycheck.toml."
+                }
             } @else if shown.is_empty() {
                 p.empty { "No monitors match these filters." }
             }
@@ -485,9 +493,16 @@ mod tests {
     }
 
     #[test]
+    fn list_links_to_the_new_monitor_form() {
+        let html = list(&[], &ListView::default(), &[]).into_string();
+        assert!(html.contains(r#"<a href="/monitors/new">New monitor</a>"#), "{html}");
+    }
+
+    #[test]
     fn empty_list_says_so() {
         let html = list(&[], &ListView::default(), &[]).into_string();
         assert!(html.contains("No monitors yet."), "{html}");
+        assert!(html.contains(r#"href="/monitors/new">Add one</a>"#), "{html}");
         assert!(!html.contains("list-view"), "nothing to filter: {html}");
         assert!(html.contains(r#"sse-connect="/monitors/events""#), "{html}");
     }
