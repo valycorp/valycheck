@@ -20,8 +20,8 @@ use valycheck_notify::{MatchOp, Matcher};
 
 use super::charts::{Bucket, uptime_bars};
 use super::monitor_form::monitor_path;
-use super::page;
 use super::status::Overall;
+use super::{encode, page};
 
 /// Where the list's rows stream from.
 pub const EVENTS_URL: &str = "/monitors/events";
@@ -127,20 +127,6 @@ impl ListView {
 /// through the parser, surrounding spaces and quotes included.
 fn filter_text(matcher: &Matcher) -> String {
     matcher.to_string()
-}
-
-/// `text` percent-encoded as one query value.
-fn encode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            // Writing to a String cannot fail.
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 /// The monitor list page: the `rows` that `view` selects, grouped as it
