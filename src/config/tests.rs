@@ -124,6 +124,19 @@ fn the_metrics_token_is_kept_out_of_debug_and_summary() {
 }
 
 #[test]
+fn a_rejected_metrics_token_is_not_repeated_in_the_error() {
+    for (value, why) in [("s3cret tail", "must not contain whitespace"), ("", "must not be empty")]
+    {
+        let arg = format!("--metrics-token={value}");
+        let err = Settings::try_parse_from(["valycheck", arg.as_str()]).unwrap_err().to_string();
+        assert!(err.contains("--metrics-token"), "{err}");
+        assert!(err.contains(why), "{err}");
+        assert!(value.is_empty() || !err.contains(value), "{err}");
+        assert!(!err.contains("s3cret"), "{err}");
+    }
+}
+
+#[test]
 fn the_database_is_sqlite_in_the_data_dir_unless_a_postgres_url_is_set() {
     let s = settings(&["--data-dir=/d"]);
     assert_eq!(s.database(), Database::Sqlite(PathBuf::from("/d/valycheck.db")));

@@ -77,7 +77,12 @@ pub struct Settings {
     pub secure_cookie: bool,
     /// A bearer token `/metrics` and `/metrics/monitors` require; open
     /// without one.
-    #[arg(long, env = "VALYCHECK_METRICS_TOKEN", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "VALYCHECK_METRICS_TOKEN",
+        hide_env_values = true,
+        value_parser = SecretParser,
+    )]
     pub metrics_token: Option<Secret>,
     /// Scheduled backups.
     #[command(flatten)]
@@ -151,6 +156,31 @@ impl FromStr for Secret {
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret([redacted])")
+    }
+}
+
+/// Parses a [`Secret`] without repeating it in the error, as clap's own
+/// message would: a rejected token is, but for a stray space, the real one.
+#[derive(Debug, Clone, Copy)]
+struct SecretParser;
+
+impl clap::builder::TypedValueParser for SecretParser {
+    type Value = Secret;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Secret, clap::Error> {
+        let name = arg.map_or_else(|| "the secret".to_owned(), ToString::to_string);
+        let why = match value.to_str().map(str::parse::<Secret>) {
+            Some(Ok(secret)) => return Ok(secret),
+            Some(Err(why)) => why,
+            None => "is not UTF-8",
+        };
+        let message = format!("invalid value for {name}: {why}\n");
+        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd))
     }
 }
 
