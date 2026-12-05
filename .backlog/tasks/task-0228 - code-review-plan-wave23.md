@@ -1,10 +1,10 @@
 ---
 id: TASK-0228
 title: 'code-review-plan-wave23'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 10:16'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:31'
 labels:
   - code-review-wave
 dependencies:
@@ -44,4 +44,8 @@ store: row context in corrupt-row errors, PGSSLMODE read through a testable seam
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none recorded. Likely implicit overlap with TASK-0224 (wave19) on crates/store/src/monitors.rs (decode path).
+
+Branch: code-review/TASK-0228
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0228
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0205
 title: 'ERR-4: Corrupt-row errors do not say which row failed to decode'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:29'
 labels:
   - code-review-rust
   - err
@@ -35,7 +35,8 @@ dedup_key: 'ERR-4:crates/store/src/error.rs:Error::Corrupt'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Error::Corrupt` identifies the table and the row key (monitor id, alert fingerprint and start, token id, window id, or monitor id and bucket) of the value that failed to decode, and its `Display` shows them
-- [ ] #2 Each decoder attaches that identity once, at the decode function, not at every `map_err` call site
-- [ ] #3 A test stores an undecodable `check_json` for one monitor and asserts the error from `Store::monitors()` names that monitor's id
+- [x] #1 `Error::Corrupt` identifies the table and the row key (monitor id, alert fingerprint and start, token id, window id, or monitor id and bucket) of the value that failed to decode, and its `Display` shows them
+- [x] #2 Each decoder attaches that identity once, at the decode function, not at every `map_err` call site
+- [x] #3 A test stores an undecodable `check_json` for one monitor and asserts the error from `Store::monitors()` names that monitor's id
+
 <!-- AC:END -->

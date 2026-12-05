@@ -1,10 +1,10 @@
 ---
 id: TASK-0206
 title: 'TEST-33: PGSSLMODE is read ad hoc, so the TLS-default decision in PostgresUrl::options is tested through a copy of its logic'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:29'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,7 @@ dedup_key: 'TEST-33:crates/store/src/database.rs:PostgresUrl::options'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The environment lookup is separated from the decision: `options()` reads `PGSSLMODE` once and delegates to a private function taking that fact as a parameter, which builds the full `PgConnectOptions`
-- [ ] #2 The tests call that function instead of recomputing `explicit`, covering a remote host with and without the environment override, and the `ssl_mode` test helper no longer duplicates production logic
+- [x] #1 The environment lookup is separated from the decision: `options()` reads `PGSSLMODE` once and delegates to a private function taking that fact as a parameter, which builds the full `PgConnectOptions`
+- [x] #2 The tests call that function instead of recomputing `explicit`, covering a remote host with and without the environment override, and the `ssl_mode` test helper no longer duplicates production logic
+
 <!-- AC:END -->
