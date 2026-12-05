@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.4.0](https://github.com/valycorp/valycheck/compare/e2ed4268d5728361eec0506505c4714400b51221..v0.4.0) - 2026-12-05
+#### Features
+- (**web**) give the interface a design of its own - ([e2ed426](https://github.com/valycorp/valycheck/commit/e2ed4268d5728361eec0506505c4714400b51221)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.3.0](https://github.com/valycorp/valycheck/compare/2e5ae218325628d802997a50e0fd1bd73f2fce94..v0.3.0) - 2026-12-05
 #### Features
 - (**web**) style the UI with Basecoat and add light and dark themes - ([364ebe2](https://github.com/valycorp/valycheck/commit/364ebe25f6b56654de98ca19e9519f3b2350b4df)) - [@rsvalerio](https://github.com/rsvalerio)
