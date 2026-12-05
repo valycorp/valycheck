@@ -1,6 +1,8 @@
 //! The monitor repository.
 
-use valycheck_core::{Check, Interval, JsonPointer, Labels, Monitor, MonitorId, Source};
+use valycheck_core::{
+    Check, Interval, JsonPointer, Labels, Monitor, MonitorId, MonitorParts, Source,
+};
 
 use crate::{
     Error, Result, Store,
@@ -32,8 +34,8 @@ impl Encoded {
             value.map_err(|e| Error::encode(what, e))
         };
         Ok(Self {
-            interval: monitor.interval.to_string(),
-            labels: json("labels", serde_json::to_string(&monitor.labels))?,
+            interval: monitor.interval().to_string(),
+            labels: json("labels", serde_json::to_string(&monitor.labels()))?,
             check: json("check", serde_json::to_string(&monitor.check))?,
         })
     }
@@ -50,7 +52,7 @@ fn decode(row: &impl Columns) -> Result<Monitor> {
             let labels: String = row.col("labels")?;
             let source: String = row.col("source")?;
             let check: String = row.col("check_json")?;
-            Ok(Monitor {
+            let parts = MonitorParts {
                 id: MonitorId::new(row.col::<String>("id")?),
                 name: row.col("name")?,
                 interval: interval
@@ -62,7 +64,10 @@ fn decode(row: &impl Columns) -> Result<Monitor> {
                 source: source_from_db(&source)?,
                 badges: row.col("badges")?,
                 check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
-            })
+            };
+            // A row written by hand, restored or saved by an older version
+            // can break the rules the web form and the config file enforce.
+            Monitor::new(parts).map_err(|rule| Error::corrupt("monitors", rule))
         },
     )
 }
@@ -127,7 +132,7 @@ fn is_name_violation(e: &sqlx::Error) -> bool {
 /// `e` as [`Error::NameTaken`] when it is a unique violation on the name of
 /// `monitor`.
 fn name_taken(monitor: &Monitor, e: sqlx::Error) -> Error {
-    if is_name_violation(&e) { Error::NameTaken(monitor.name.clone()) } else { e.into() }
+    if is_name_violation(&e) { Error::NameTaken(monitor.name().to_owned()) } else { e.into() }
 }
 
 impl Store {
@@ -177,7 +182,7 @@ impl Store {
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(monitor.id.as_str())
-                .bind(&monitor.name)
+                .bind(monitor.name())
                 .bind(&enc.interval)
                 .bind(i64::from(monitor.retries))
                 .bind(&enc.labels)
@@ -204,7 +209,7 @@ impl Store {
                    source = $5, badges = $6, check_json = $7 WHERE id = $8";
         let done = with_pool!(self, pool => {
             sqlx::query(sql)
-                .bind(&monitor.name)
+                .bind(monitor.name())
                 .bind(&enc.interval)
                 .bind(i64::from(monitor.retries))
                 .bind(&enc.labels)
@@ -230,7 +235,7 @@ impl Store {
     /// is not its name, [`Error::NameTaken`] when a UI monitor has the name,
     /// or when the query fails.
     pub async fn upsert_file_monitor(&self, monitor: &Monitor) -> Result<()> {
-        if monitor.source != Source::File || monitor.id.as_str() != monitor.name {
+        if monitor.source != Source::File || monitor.id.as_str() != monitor.name() {
             return Err(Error::NotFromFile(monitor.id.clone()));
         }
         let enc = Encoded::new(monitor)?;
@@ -245,7 +250,7 @@ impl Store {
         let done = with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(monitor.id.as_str())
-                .bind(&monitor.name)
+                .bind(monitor.name())
                 .bind(&enc.interval)
                 .bind(i64::from(monitor.retries))
                 .bind(&enc.labels)
@@ -257,8 +262,8 @@ impl Store {
         });
         match done {
             Ok(rows) if rows > 0 => Ok(()),
-            Ok(_) => Err(Error::NameTaken(monitor.name.clone())),
-            Err(e) if is_unique_violation(&e) => Err(Error::NameTaken(monitor.name.clone())),
+            Ok(_) => Err(Error::NameTaken(monitor.name().to_owned())),
+            Err(e) if is_unique_violation(&e) => Err(Error::NameTaken(monitor.name().to_owned())),
             Err(e) => Err(e.into()),
         }
     }
@@ -293,7 +298,7 @@ impl Store {
         })?;
         // Sorted here rather than by the database, whose text order depends
         // on the backend and, on Postgres, the collation.
-        monitors.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        monitors.sort_unstable_by(|a, b| a.name().cmp(b.name()));
         Ok(monitors)
     }
 
@@ -325,7 +330,7 @@ pub(crate) mod tests {
 
     /// A file-sourced TCP monitor named `name`.
     pub fn tcp(name: &str) -> Monitor {
-        Monitor {
+        Monitor::new(MonitorParts {
             id: MonitorId::new(name),
             name: name.to_owned(),
             interval: "30s".parse().unwrap(),
@@ -334,11 +339,12 @@ pub(crate) mod tests {
             source: Source::File,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "db.internal".to_owned(), port: 5432 }),
-        }
+        })
+        .unwrap()
     }
 
     fn http_ui(id: &str, name: &str) -> Monitor {
-        Monitor {
+        Monitor::new(MonitorParts {
             id: MonitorId::new(id),
             name: name.to_owned(),
             interval: "1h 30m".parse().unwrap(),
@@ -355,7 +361,8 @@ pub(crate) mod tests {
                 follow_redirects: FollowRedirects::AnyHost,
                 assertions: vec![],
             }),
-        }
+        })
+        .unwrap()
     }
 
     /// An HTTP monitor with JSON pointer assertions, and its `check_json`
@@ -375,18 +382,16 @@ pub(crate) mod tests {
                 value: serde_json::json!(0),
             },
         ];
-        let monitor = Monitor {
-            check: Check::Http(HttpCheck {
-                url: "https://example.com/health".to_owned(),
-                method: Method::Get,
-                headers: BTreeMap::new(),
-                timeout: "5s".parse().unwrap(),
-                tls: TlsPolicy::Verify,
-                follow_redirects: FollowRedirects::default(),
-                assertions,
-            }),
-            ..http_ui("ui-1", "legacy")
-        };
+        let mut monitor = http_ui("ui-1", "legacy");
+        monitor.check = Check::Http(HttpCheck {
+            url: "https://example.com/health".to_owned(),
+            method: Method::Get,
+            headers: BTreeMap::new(),
+            timeout: "5s".parse().unwrap(),
+            tls: TlsPolicy::Verify,
+            follow_redirects: FollowRedirects::default(),
+            assertions,
+        });
         let stored = serde_json::to_string(&monitor.check)
             .unwrap()
             .replace(r#""pointer":"/status""#, r#""pointer":"status""#)
@@ -417,9 +422,11 @@ pub(crate) mod tests {
             assert_eq!(store.monitor(&a.id).await.unwrap(), Some(a.clone()));
             assert_eq!(store.monitors().await.unwrap(), [a.clone(), b.clone()]);
 
-            b.name = "c".to_owned();
-            b.retries = 5;
-            b.badges = true;
+            let mut parts = b.into_parts();
+            parts.name = "c".to_owned();
+            parts.retries = 5;
+            parts.badges = true;
+            b = Monitor::new(parts).unwrap();
             assert!(store.update_monitor(&b).await.unwrap());
             assert_eq!(store.monitor(&b.id).await.unwrap(), Some(b.clone()));
             assert!(!store.update_monitor(&http_ui("missing", "m")).await.unwrap());
@@ -509,14 +516,16 @@ pub(crate) mod tests {
 
         async fn file_monitors_upsert_idempotently_by_name(db) {
             let store = db.fresh().await;
-            let mut api = tcp("api");
+            let api = tcp("api");
             store.upsert_file_monitor(&api).await.unwrap();
             store.upsert_file_monitor(&api).await.unwrap();
-            assert_eq!(store.monitors().await.unwrap(), [api.clone()]);
+            assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&api));
 
-            api.retries = 7;
-            api.badges = true;
-            api.labels.insert("team".to_owned(), "core".to_owned());
+            let mut parts = api.into_parts();
+            parts.retries = 7;
+            parts.badges = true;
+            parts.labels.insert("team".to_owned(), "core".to_owned());
+            let api = Monitor::new(parts).unwrap();
             store.upsert_file_monitor(&api).await.unwrap();
             assert_eq!(store.monitors().await.unwrap(), [api]);
         }

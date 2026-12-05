@@ -364,7 +364,7 @@ fn status_pages_parse_and_select_by_labels() {
     assert_eq!(page.slug.as_str(), "public");
     assert_eq!(page.title, "Example status");
     assert_eq!(page.description.as_deref(), Some("Our public services."));
-    assert!(page.selects(&config.monitors[0].labels));
+    assert!(page.selects(config.monitors[0].labels()));
     let summary = settings(&[]).summary(&config);
     assert!(summary.contains("status_pages = public\n"), "{summary}");
 }

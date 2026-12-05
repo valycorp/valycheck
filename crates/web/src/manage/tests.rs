@@ -210,7 +210,7 @@ fn expected_http(id: MonitorId, name: &str) -> Monitor {
         r#"check = { http = { url = "https://example.com/health", headers = { Accept = "application/json" }, timeout = "5s", assert = [{ status = "2xx" }, { json_pointer = { pointer = "/status", value = "ok" } }] } }"#,
     )
     .unwrap();
-    Monitor {
+    Monitor::new(valycheck_core::MonitorParts {
         id,
         name: name.to_owned(),
         interval: "30s".parse().unwrap(),
@@ -221,7 +221,8 @@ fn expected_http(id: MonitorId, name: &str) -> Monitor {
         source: Source::Ui,
         badges: false,
         check: def.check,
-    }
+    })
+    .unwrap()
 }
 
 #[tokio::test]
@@ -279,12 +280,12 @@ async fn a_push_monitor_gets_a_random_token_and_shows_its_url() {
     assert_eq!(app.post_fields("/monitors/new", &fields).await.status(), StatusCode::SEE_OTHER);
     let monitor = app.only_monitor().await;
     let Check::Push(push) = &monitor.check else { panic!("not push: {monitor:?}") };
-    assert_eq!(push.token.len(), 64, "256 bits as hex");
-    assert!(push.token.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(push.token().len(), 64, "256 bits as hex");
+    assert!(push.token().bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(push.grace, Some("5m".parse().unwrap()));
 
     let html = body(app.get(&format!("/monitors/{}/edit", monitor.id)).await).await;
-    assert!(html.contains(&format!("https://status.example.com/push/{}", push.token)), "{html}");
+    assert!(html.contains(&format!("https://status.example.com/push/{}", push.token())), "{html}");
 
     // Editing keeps the token; a second monitor gets another.
     let edit = [("kind", "push"), ("name", "cron"), ("interval", "2h"), ("grace", "")];
@@ -293,7 +294,7 @@ async fn a_push_monitor_gets_a_random_token_and_shows_its_url() {
     let edited = app.only_monitor().await;
     assert_eq!(
         edited.check,
-        Check::Push(valycheck_core::PushCheck { token: push.token.clone(), grace: None })
+        Check::Push(valycheck_core::PushCheck::new(push.token().to_owned()).unwrap())
     );
     let other = [("kind", "push"), ("name", "cron2"), ("interval", "1h")];
     app.post_fields("/monitors/new", &other).await;
@@ -304,7 +305,7 @@ async fn a_push_monitor_gets_a_random_token_and_shows_its_url() {
         .unwrap()
         .into_iter()
         .filter_map(|m| match m.check {
-            Check::Push(p) => Some(p.token),
+            Check::Push(p) => Some(p.token().to_owned()),
             _ => None,
         })
         .collect();
@@ -378,7 +379,7 @@ async fn editing_a_ui_monitor_updates_and_restarts_it() {
     let response = app.post_fields(&path, &http_fields("api v3", &[("interval", "0s")])).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body(response).await.contains("value=\"api v3\""));
-    assert_eq!(app.only_monitor().await.name, "api v2");
+    assert_eq!(app.only_monitor().await.name(), "api v2");
     assert_eq!(app.control.take(), []);
 }
 

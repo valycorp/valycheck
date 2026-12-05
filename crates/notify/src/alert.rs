@@ -114,12 +114,10 @@ impl fmt::Display for Fingerprint {
 /// rejects such labels anyway ([`valycheck_core::RESERVED_LABELS`]).
 #[must_use]
 pub fn alert_labels(monitor: &Monitor) -> Labels {
-    let mut labels = monitor.labels.clone();
-    for (name, value) in [
-        ("alertname", ALERTNAME_DOWN),
-        ("monitor", monitor.name.as_str()),
-        ("kind", monitor.check.kind()),
-    ] {
+    let mut labels = monitor.labels().clone();
+    for (name, value) in
+        [("alertname", ALERTNAME_DOWN), ("monitor", monitor.name()), ("kind", monitor.check.kind())]
+    {
         labels.insert(name.to_owned(), value.to_owned());
     }
     labels
@@ -146,7 +144,7 @@ impl Alert {
     #[must_use]
     pub fn firing(monitor: &Monitor, at: Timestamp) -> Self {
         let labels = alert_labels(monitor);
-        let summary = format!("{} is down", monitor.name);
+        let summary = format!("{} is down", monitor.name());
         Self {
             fingerprint: Fingerprint::of(&labels),
             labels,
@@ -332,8 +330,9 @@ check = { tcp = { host = "api", port = 443 } }
 
     #[test]
     fn every_label_alerts_set_is_reserved_for_monitors() {
-        let mut unlabelled = monitor();
-        unlabelled.labels.clear();
+        let mut parts = monitor().into_parts();
+        parts.labels.clear();
+        let unlabelled = Monitor::new(parts).unwrap();
         for name in alert_labels(&unlabelled).keys() {
             assert!(valycheck_core::RESERVED_LABELS.contains(&name.as_str()), "{name}");
         }

@@ -20,7 +20,9 @@ mod smtp;
 mod snmp;
 mod websocket;
 
-pub use database::{DatabaseCheck, RedisCheck};
+pub use database::{
+    DatabaseCheck, DatabaseKind, Mysql, MysqlCheck, Postgres, PostgresCheck, RedisCheck,
+};
 pub use docker::{ContainerName, DockerCheck, DockerHost, TcpAddress, UnixSocket};
 pub use http::{FollowRedirects, HttpCheck, Method};
 pub use mqtt::{MqttCheck, MqttSubscription};
@@ -34,6 +36,13 @@ pub use websocket::WebSocketCheck;
 ///
 /// In TOML the kind is the single key of the table:
 /// `check = { http = { url = "https://example.com" } }`.
+///
+/// Each kind's rules beyond its field types (a database, Redis, MQTT or
+/// WebSocket URL names its kind's scheme, a WebSocket check leaves the
+/// handshake's own headers alone, a push token is long enough, an MQTT topic
+/// filter is valid, an SMTP certificate expiry check has TLS) are enforced
+/// by the kind's constructor, which deserializing goes through too, so a
+/// value that breaks them cannot be built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Check {
@@ -48,9 +57,9 @@ pub enum Check {
     /// A passive check: the monitored service calls valycheck's push URL.
     Push(PushCheck),
     /// A PostgreSQL connection and query.
-    Postgres(DatabaseCheck),
+    Postgres(PostgresCheck),
     /// A MySQL connection and query.
-    Mysql(DatabaseCheck),
+    Mysql(MysqlCheck),
     /// A Redis connection and `PING`.
     Redis(RedisCheck),
     /// A Docker container's state, read from the Docker Engine API.
@@ -87,38 +96,6 @@ impl Check {
             Self::Snmp(_) => "snmp",
             Self::Mqtt(_) => "mqtt",
             Self::WebSocket(_) => "websocket",
-        }
-    }
-
-    /// The rules a check's fields must meet beyond their types: a database,
-    /// MQTT or WebSocket check's URL names its kind's scheme, a WebSocket
-    /// check's headers leave the handshake's own alone, and a push check's
-    /// token is at least [`PushCheck::MIN_TOKEN_LEN`] characters.
-    ///
-    /// The other kinds' rules are carried by their types (an MQTT topic
-    /// filter, an SMTP certificate expiry check that needs TLS), so a value
-    /// that breaks them cannot be built.
-    ///
-    /// # Errors
-    ///
-    /// The first rule the check breaks.
-    pub fn check_rules(&self) -> Result<(), RuleError> {
-        match self {
-            Self::Postgres(db) => url_scheme(&db.url, &["postgres", "postgresql"]),
-            Self::Mysql(db) => url_scheme(&db.url, &["mysql"]),
-            Self::Redis(redis) => url_scheme(&redis.url, &["redis", "rediss"]),
-            Self::Mqtt(mqtt) => url_scheme(&mqtt.url, &["mqtt", "mqtts"]),
-            Self::WebSocket(ws) => ws.check_rules(),
-            Self::Push(push) => push.check_rules(),
-            // No rules beyond their types. An HTTP URL's scheme is left to the
-            // client, which names an unsupported one when the check runs.
-            Self::Http(_)
-            | Self::Tcp(_)
-            | Self::Dns(_)
-            | Self::Ping(_)
-            | Self::Docker(_)
-            | Self::Smtp(_)
-            | Self::Snmp(_) => Ok(()),
         }
     }
 }
@@ -230,19 +207,81 @@ fn parse_check(toml: &str) -> Check {
     toml::from_str(toml).unwrap()
 }
 
+/// The error `toml`, a check table that breaks a rule, is refused with.
+#[cfg(test)]
+fn refused_check(toml: &str) -> String {
+    match toml::from_str::<Check>(toml) {
+        Ok(check) => panic!("{toml} parsed as {check:?}"),
+        // The message alone: the error's display also quotes the TOML it was
+        // given, secrets included, as it does for any parse error.
+        Err(err) => err.message().to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rule_less_kinds_pass_check_rules() {
-        for ok in [
-            r#"tcp = { host = "h", port = 1 }"#,
-            r#"http = { url = "ftp://h" }"#,
-            r#"ping = { host = "h" }"#,
-            r#"smtp = { host = "h", tls = "none" }"#,
+    fn rule_breaking_checks_cannot_be_deserialized_from_toml_or_json() {
+        for (toml, json, error) in [
+            (
+                r#"postgres = { url = "mysql://u:pw@db/app" }"#,
+                r#"{"postgres": {"url": "mysql://u:pw@db/app"}}"#,
+                "URL `mysql://u:***@db/app` must start with `postgres://` or `postgresql://`",
+            ),
+            (
+                r#"mysql = { url = "postgres://db/app" }"#,
+                r#"{"mysql": {"url": "postgres://db/app"}}"#,
+                "must start with `mysql://`",
+            ),
+            (
+                r#"redis = { url = "http://cache" }"#,
+                r#"{"redis": {"url": "http://cache"}}"#,
+                "must start with `redis://` or `rediss://`",
+            ),
+            (
+                r#"mqtt = { url = "ws://broker" }"#,
+                r#"{"mqtt": {"url": "ws://broker"}}"#,
+                "must start with `mqtt://` or `mqtts://`",
+            ),
+            (
+                r#"websocket = { url = "https://h/ws" }"#,
+                r#"{"websocket": {"url": "https://h/ws"}}"#,
+                "must start with `ws://` or `wss://`",
+            ),
+            (
+                r#"websocket = { url = "ws://h/ws", headers = { Connection = "close" } }"#,
+                r#"{"websocket": {"url": "ws://h/ws", "headers": {"Connection": "close"}}}"#,
+                "header `Connection` is set by the WebSocket handshake",
+            ),
+            (
+                r#"push = { token = "short" }"#,
+                r#"{"push": {"token": "short"}}"#,
+                "push token must be at least 16 characters",
+            ),
         ] {
-            assert_eq!(parse_check(ok).check_rules(), Ok(()), "{ok}");
+            let err = refused_check(toml);
+            assert!(err.contains(error), "{toml}: {err}");
+            let err = serde_json::from_str::<Check>(json).unwrap_err().to_string();
+            assert!(err.contains(error), "{json}: {err}");
+        }
+    }
+
+    #[test]
+    fn rule_abiding_checks_round_trip_through_json() {
+        for toml in [
+            r#"postgres = { url = "postgresql://db/app", query = "SELECT 2" }"#,
+            r#"mysql = { url = "mysql://db/app" }"#,
+            r#"redis = { url = "rediss://cache", tls = "insecure" }"#,
+            r#"mqtt = { url = "mqtts://broker", topic = "a/b" }"#,
+            r#"websocket = { url = "wss://h/ws", headers = { Host = "h" } }"#,
+            r#"push = { token = "s3cret-0123456789", grace = "5m" }"#,
+            r#"http = { url = "ftp://h" }"#,
+        ] {
+            let check = parse_check(toml);
+            let json = serde_json::to_string(&check).unwrap();
+            assert_eq!(serde_json::from_str::<Check>(&json).unwrap(), check, "{toml}");
         }
     }
 

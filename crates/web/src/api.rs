@@ -237,13 +237,13 @@ async fn monitor_body(
     Ok(MonitorBody {
         kind: monitor.check.kind(),
         source: source_name(monitor.source),
-        interval: monitor.interval.to_string(),
+        interval: monitor.interval().to_string(),
         health: health.map(health_name),
         last_beat: latest.map(beat_body),
         uptime_24h: day.uptime_percent(),
         id: monitor.id.as_str().to_owned(),
-        name: monitor.name,
-        labels: monitor.labels,
+        name: monitor.name().to_owned(),
+        labels: monitor.labels().clone(),
     })
 }
 

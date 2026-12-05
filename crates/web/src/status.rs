@@ -248,7 +248,7 @@ async fn entries(
     page: &StatusPage,
     now: Timestamp,
 ) -> valycheck_store::Result<Vec<Entry>> {
-    let selected = store.monitors().await?.into_iter().filter(|m| page.selects(&m.labels));
+    let selected = store.monitors().await?.into_iter().filter(|m| page.selects(m.labels()));
     let mut entries = list::per_monitor(selected, |monitor| async move {
         let status = Status::stored(store, &monitor.id).await?;
         list::row(store, &monitor, status, now).await.map(Entry::from)
@@ -265,7 +265,7 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use valycheck_core::{Check, HttpCheck};
+    use valycheck_core::{Check, HttpCheck, Monitor};
 
     use super::*;
     use crate::router;
@@ -331,14 +331,16 @@ mod tests {
     async fn only_selected_monitors_are_shown_without_a_login() {
         let (state, _dir) = state().await;
         let store = state.store.clone();
-        let mut api = monitor("public-api");
+        let mut api = monitor("public-api").into_parts();
         api.labels = Labels::from([("env".to_owned(), "prod".to_owned())]);
+        let mut api = Monitor::new(api).unwrap();
         api.check = Check::Http(
             toml::from_str::<HttpCheck>(r#"url = "https://secret.internal.example/health""#)
                 .unwrap(),
         );
-        let mut db = monitor("staging-database");
+        let mut db = monitor("staging-database").into_parts();
         db.labels = Labels::from([("env".to_owned(), "staging".to_owned())]);
+        let db = Monitor::new(db).unwrap();
         let unlabelled = monitor("hidden-host");
         for m in [&api, &db, &unlabelled] {
             store.insert_monitor(m).await.unwrap();

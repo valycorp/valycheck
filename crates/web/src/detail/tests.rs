@@ -22,18 +22,17 @@ async fn get(state: &AppState, uri: &str) -> (StatusCode, String) {
 }
 
 fn http(name: &str) -> Monitor {
-    Monitor {
-        check: Check::Http(HttpCheck {
-            url: "https://example.com/".to_owned(),
-            method: Method::default(),
-            headers: BTreeMap::new(),
-            timeout: HttpCheck::DEFAULT_TIMEOUT,
-            tls: TlsPolicy::default(),
-            follow_redirects: FollowRedirects::default(),
-            assertions: Vec::new(),
-        }),
-        ..monitor(name)
-    }
+    let mut monitor = monitor(name);
+    monitor.check = Check::Http(HttpCheck {
+        url: "https://example.com/".to_owned(),
+        method: Method::default(),
+        headers: BTreeMap::new(),
+        timeout: HttpCheck::DEFAULT_TIMEOUT,
+        tls: TlsPolicy::default(),
+        follow_redirects: FollowRedirects::default(),
+        assertions: Vec::new(),
+    });
+    monitor
 }
 
 fn ago(now: Timestamp, seconds: i64) -> Timestamp {

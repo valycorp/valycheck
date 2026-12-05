@@ -5,8 +5,8 @@
 //! Each field is kept as the text the admin typed, so a form that fails to
 //! parse is shown again as it was sent. Parsing goes through the core types
 //! themselves ([`Interval`], [`StatusRange`], [`NonZero<u8>`], the serde names of
-//! the enums), then [`Monitor::check_rules`], so the form accepts what the file
-//! accepts.
+//! the enums) and their constructors, then [`Monitor::new`], so the form accepts
+//! what the file accepts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,9 +17,10 @@ use std::str::FromStr;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use valycheck_core::{
-    Assertion, Check, Cmp, DatabaseCheck, DnsCheck, FollowRedirects, HttpCheck, Interval, Labels,
-    Monitor, MonitorId, PingCheck, PushCheck, RecordType, RedisCheck, RuleError, SmtpCheck,
-    SmtpSecurity, SmtpTls, Source, StatusRange, TcpCheck, TlsPolicy, WebSocketCheck,
+    Assertion, Check, Cmp, DatabaseCheck, DatabaseKind, DnsCheck, FollowRedirects, HttpCheck,
+    Interval, Labels, Monitor, MonitorId, MonitorParts, PingCheck, PostgresCheck, PushCheck,
+    RecordType, RedisCheck, RuleError, SmtpCheck, SmtpSecurity, SmtpTls, Source, StatusRange,
+    TcpCheck, TlsPolicy, WebSocketCheck,
 };
 use valycheck_core::{
     ContainerName, DockerCheck, DockerHost, JsonPointer, MqttCheck, MqttSubscription, Oid,
@@ -251,7 +252,7 @@ impl MonitorForm {
             follow_redirects: variant_name(&FollowRedirects::default()),
             count: NonZero::<u8>::MIN.to_string(),
             record: "A".to_owned(),
-            query: DatabaseCheck::DEFAULT_QUERY.to_owned(),
+            query: PostgresCheck::DEFAULT_QUERY.to_owned(),
             smtp_tls: variant_name(&SmtpTls::default()),
             community: SnmpCheck::DEFAULT_COMMUNITY.to_owned(),
             snmp_op: variant_name(&Cmp::default()),
@@ -337,10 +338,10 @@ impl MonitorForm {
     pub(crate) fn from_monitor(monitor: &Monitor) -> Self {
         let kind = Kind::of(&monitor.check);
         let mut form = Self {
-            name: monitor.name.clone(),
-            interval: monitor.interval.to_string(),
+            name: monitor.name().to_owned(),
+            interval: monitor.interval().to_string(),
             retries: monitor.retries.to_string(),
-            labels: lines(monitor.labels.iter().map(|(k, v)| format!("{k}={v}"))),
+            labels: lines(monitor.labels().iter().map(|(k, v)| format!("{k}={v}"))),
             badges: monitor.badges,
             ..Self::new(kind)
         };
@@ -380,13 +381,10 @@ impl MonitorForm {
             Check::Push(push) => {
                 self.grace = push.grace.map_or_default(|g| g.to_string());
             }
-            Check::Postgres(db) | Check::Mysql(db) => {
-                self.url.clone_from(&db.url);
-                self.query.clone_from(&db.query);
-                self.timeout = db.timeout.to_string();
-            }
+            Check::Postgres(db) => self.show_database(db),
+            Check::Mysql(db) => self.show_database(db),
             Check::Redis(redis) => {
-                self.url.clone_from(&redis.url);
+                redis.url().clone_into(&mut self.url);
                 self.timeout = redis.timeout.to_string();
                 self.tls = variant_name(&redis.tls);
             }
@@ -401,9 +399,15 @@ impl MonitorForm {
         }
     }
 
+    fn show_database<K: DatabaseKind>(&mut self, db: &DatabaseCheck<K>) {
+        db.url().clone_into(&mut self.url);
+        self.query.clone_from(&db.query);
+        self.timeout = db.timeout.to_string();
+    }
+
     fn show_websocket(&mut self, ws: &WebSocketCheck) {
-        self.url.clone_from(&ws.url);
-        self.headers = header_lines(&ws.headers);
+        ws.url().clone_into(&mut self.url);
+        self.headers = header_lines(ws.headers());
         self.send = ws.send.clone().unwrap_or_default();
         self.expect = ws.expect.clone().unwrap_or_default();
         self.timeout = ws.timeout.to_string();
@@ -411,7 +415,7 @@ impl MonitorForm {
     }
 
     fn show_mqtt(&mut self, mqtt: &MqttCheck) {
-        self.url.clone_from(&mqtt.url);
+        mqtt.url().clone_into(&mut self.url);
         let subscription = mqtt.subscription.as_ref();
         self.topic = subscription.map_or_default(|sub| sub.topic().to_owned());
         self.contains =
@@ -468,17 +472,10 @@ impl MonitorForm {
                     text => number("Count", text, "a number from 1 to 255")?,
                 },
             }),
-            Kind::Push => Check::Push(PushCheck {
-                token: push_token,
-                grace: optional(&self.grace).map(|g| duration("Grace", g)).transpose()?,
-            }),
+            Kind::Push => Check::Push(self.push(push_token)?),
             Kind::Postgres => Check::Postgres(self.database()?),
             Kind::Mysql => Check::Mysql(self.database()?),
-            Kind::Redis => Check::Redis(RedisCheck {
-                url: required("URL", &self.url)?.to_owned(),
-                timeout: self.database_timeout()?,
-                tls: variant("TLS", &self.tls)?,
-            }),
+            Kind::Redis => Check::Redis(self.redis()?),
             Kind::Docker => Check::Docker(self.docker()?),
             Kind::Mqtt => Check::Mqtt(self.mqtt()?),
             Kind::WebSocket => Check::WebSocket(self.websocket()?),
@@ -486,10 +483,9 @@ impl MonitorForm {
             Kind::Smtp => Check::Smtp(self.smtp()?),
         };
         let badges = self.badges;
-        let monitor =
-            Monitor { id, name, interval, retries, labels, source: Source::Ui, badges, check };
-        monitor.check_rules().map_err(|rule| rule_error(&rule))?;
-        Ok(monitor)
+        let parts =
+            MonitorParts { id, name, interval, retries, labels, source: Source::Ui, badges, check };
+        Monitor::new(parts).map_err(|rule| rule_error(&rule))
     }
 
     fn http(&self) -> Parsed<HttpCheck> {
@@ -557,40 +553,55 @@ impl MonitorForm {
         let subscription =
             MqttSubscription::from_parts(verbatim(&self.topic), verbatim(&self.contains))
                 .map_err(|rule| rule_error(&rule))?;
-        Ok(MqttCheck {
-            url,
-            subscription,
-            timeout: optional(&self.timeout)
-                .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
-            tls: variant("TLS", &self.tls)?,
-        })
+        let mut mqtt = MqttCheck::new(url).map_err(|rule| rule_error(&rule))?;
+        mqtt.subscription = subscription;
+        mqtt.timeout = optional(&self.timeout)
+            .map_or(Ok(MqttCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?;
+        mqtt.tls = variant("TLS", &self.tls)?;
+        Ok(mqtt)
     }
 
     fn websocket(&self) -> Parsed<WebSocketCheck> {
         // Blank is absent; anything else is kept as typed, spaces included.
         let text = |value: &str| optional(value).map(|_| value.to_owned());
-        Ok(WebSocketCheck {
-            url: required("URL", &self.url)?.to_owned(),
-            headers: pairs("Headers", &self.headers, ':')?,
-            send: text(&self.send),
-            expect: text(&self.expect),
-            timeout: optional(&self.timeout)
-                .map_or(Ok(WebSocketCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
-            tls: variant("TLS", &self.tls)?,
-        })
+        let url = required("URL", &self.url)?.to_owned();
+        let headers = pairs("Headers", &self.headers, ':')?;
+        let mut ws = WebSocketCheck::new(url, headers).map_err(|rule| rule_error(&rule))?;
+        ws.send = text(&self.send);
+        ws.expect = text(&self.expect);
+        ws.timeout = optional(&self.timeout)
+            .map_or(Ok(WebSocketCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?;
+        ws.tls = variant("TLS", &self.tls)?;
+        Ok(ws)
     }
 
-    fn database(&self) -> Parsed<DatabaseCheck> {
-        Ok(DatabaseCheck {
-            url: required("URL", &self.url)?.to_owned(),
-            query: optional(&self.query).unwrap_or(DatabaseCheck::DEFAULT_QUERY).to_owned(),
-            timeout: self.database_timeout()?,
-        })
+    fn push(&self, token: String) -> Parsed<PushCheck> {
+        let mut push = PushCheck::new(token).map_err(|rule| rule_error(&rule))?;
+        push.grace = optional(&self.grace).map(|g| duration("Grace", g)).transpose()?;
+        Ok(push)
+    }
+
+    fn database<K: DatabaseKind>(&self) -> Parsed<DatabaseCheck<K>> {
+        let url = required("URL", &self.url)?.to_owned();
+        let mut db = DatabaseCheck::new(url).map_err(|rule| rule_error(&rule))?;
+        if let Some(query) = optional(&self.query) {
+            query.clone_into(&mut db.query);
+        }
+        db.timeout = self.database_timeout()?;
+        Ok(db)
+    }
+
+    fn redis(&self) -> Parsed<RedisCheck> {
+        let url = required("URL", &self.url)?.to_owned();
+        let mut redis = RedisCheck::new(url).map_err(|rule| rule_error(&rule))?;
+        redis.timeout = self.database_timeout()?;
+        redis.tls = variant("TLS", &self.tls)?;
+        Ok(redis)
     }
 
     fn database_timeout(&self) -> Parsed<Interval> {
         optional(&self.timeout)
-            .map_or(Ok(DatabaseCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))
+            .map_or(Ok(PostgresCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))
     }
 
     fn snmp(&self) -> Parsed<SnmpCheck> {
@@ -789,7 +800,7 @@ mod tests {
     }
 
     fn monitor(check: Check) -> Monitor {
-        Monitor {
+        Monitor::new(MonitorParts {
             id: id(),
             name: "api".to_owned(),
             interval: "30s".parse().unwrap(),
@@ -798,7 +809,8 @@ mod tests {
             source: Source::Ui,
             badges: true,
             check,
-        }
+        })
+        .unwrap()
     }
 
     fn check(toml: &str) -> Check {
@@ -890,7 +902,7 @@ assert = [
         form.url = "https://example.com".to_owned();
         let parsed = parse(&form).unwrap();
         assert_eq!(parsed.check, check(r#"http = { url = "https://example.com" }"#));
-        assert_eq!(parsed.interval, "1m".parse().unwrap());
+        assert_eq!(parsed.interval(), "1m".parse().unwrap());
         assert_eq!(parsed.retries, 0);
 
         let mut ping = MonitorForm::new(Kind::Ping);

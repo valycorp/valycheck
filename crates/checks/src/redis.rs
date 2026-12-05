@@ -98,7 +98,7 @@ impl std::error::Error for Error {}
 
 /// Connects to the check's Redis server and sends `PING`.
 pub(crate) async fn run(check: &RedisCheck) -> Outcome {
-    let target = match target(&check.url) {
+    let target = match target(check.url()) {
         Ok(target) => target,
         Err(reason) => return down(format!("invalid Redis URL: {reason}")),
     };
@@ -210,7 +210,7 @@ fn encode(args: &[&str]) -> Vec<u8> {
 mod tests {
     use proptest::{collection::vec, prelude::*};
     use tokio::{io, net::TcpListener, runtime, task::JoinHandle};
-    use valycheck_core::{DatabaseCheck, Verdict};
+    use valycheck_core::Verdict;
 
     use super::*;
     use crate::{
@@ -222,11 +222,9 @@ mod tests {
     const PASSWORD: &str = "s3cret-pw";
 
     fn check(url: &str) -> RedisCheck {
-        RedisCheck {
-            url: url.to_owned(),
-            timeout: "300ms".parse().unwrap(),
-            tls: TlsPolicy::Verify,
-        }
+        let mut check = RedisCheck::new(url.to_owned()).unwrap();
+        check.timeout = "300ms".parse().unwrap();
+        check
     }
 
     /// A server that answers one connection's commands with `replies`, in
@@ -407,10 +405,11 @@ mod tests {
     #[tokio::test]
     async fn rediss_follows_the_tls_policy_and_records_the_expiry() {
         let expiry: Timestamp = NOT_AFTER.parse().unwrap();
-        let tls_check = |addr: &str, tls| RedisCheck {
-            url: format!("rediss://:{PASSWORD}@{addr}"),
-            timeout: "5s".parse().unwrap(),
-            tls,
+        let tls_check = |addr: &str, tls| {
+            let mut check = RedisCheck::new(format!("rediss://:{PASSWORD}@{addr}")).unwrap();
+            check.timeout = "5s".parse().unwrap();
+            check.tls = tls;
+            check
         };
 
         let (addr, sent) = tls_server(&["+OK\r\n", "+PONG\r\n"]).await;
@@ -438,10 +437,8 @@ mod tests {
     async fn redis_container() {
         let args = ["redis-server", "--requirepass", PASSWORD];
         let Some(redis) = Container::start("redis:7-alpine", 6379, &[], &args) else { return };
-        let with = |password: &str| RedisCheck {
-            url: format!("redis://:{password}@{}/1", redis.addr),
-            timeout: DatabaseCheck::DEFAULT_TIMEOUT,
-            tls: TlsPolicy::Verify,
+        let with = |password: &str| {
+            RedisCheck::new(format!("redis://:{password}@{}/1", redis.addr)).unwrap()
         };
         let ok = with(PASSWORD);
         let up = until_up(|| run(&ok)).await;

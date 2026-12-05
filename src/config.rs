@@ -239,7 +239,7 @@ impl Settings {
     /// The effective settings and file monitors, one `key = value` per line.
     pub fn summary(&self, file: &FileConfig) -> String {
         let none = || "(none)".to_owned();
-        let names: Vec<&str> = file.monitors.iter().map(|m| m.name.as_str()).collect();
+        let names: Vec<&str> = file.monitors.iter().map(Monitor::name).collect();
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
         let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
         let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
@@ -416,7 +416,7 @@ impl FileConfig {
         let mut seen = BTreeSet::new();
         for monitor in &self.monitors {
             if !seen.insert(&monitor.id) {
-                return Err(format!("monitor name `{}` is used more than once", monitor.name));
+                return Err(format!("monitor name `{}` is used more than once", monitor.name()));
             }
         }
         let mut slugs = BTreeSet::new();

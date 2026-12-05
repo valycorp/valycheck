@@ -324,7 +324,7 @@ pub(crate) mod tests {
 
     async fn with_monitor(db: &TestDb) -> Store {
         let store = db.fresh().await;
-        let monitor = Monitor {
+        let monitor = Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new("api"),
             name: "api".into(),
             interval: "30s".parse().unwrap(),
@@ -333,7 +333,8 @@ pub(crate) mod tests {
             source: valycheck_core::Source::File,
             badges: false,
             check: valycheck_core::Check::Tcp(TcpCheck { host: "api".into(), port: 443 }),
-        };
+        })
+        .unwrap();
         store.insert_monitor(&monitor).await.unwrap();
         store
     }

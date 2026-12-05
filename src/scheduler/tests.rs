@@ -117,7 +117,7 @@ fn down() -> Outcome {
 }
 
 fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
-    Monitor {
+    Monitor::new(valycheck_core::MonitorParts {
         id: MonitorId::new(name),
         name: name.to_owned(),
         interval: Interval::new(Duration::from_secs(secs)).unwrap(),
@@ -126,7 +126,8 @@ fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
         source: Source::File,
         badges: false,
         check: Check::Tcp(TcpCheck { host: host.to_owned(), port: 80 }),
-    }
+    })
+    .unwrap()
 }
 
 fn host(call: &Call) -> &str {
@@ -301,12 +302,22 @@ async fn health_is_restored_from_the_store_on_start() {
     );
 }
 
+/// `monitor` with the label `name = value` added.
+fn with_label(monitor: Monitor, name: &str, value: &str) -> Monitor {
+    let mut parts = monitor.into_parts();
+    parts.labels.insert(name.to_owned(), value.to_owned());
+    Monitor::new(parts).unwrap()
+}
+
+/// A push token long enough for [`PushCheck::new`].
+const TOKEN: &str = "tok-0123456789abc";
+
 fn push(name: &str, token: &str, secs: u64, grace: Option<u64>, retries: u8) -> Monitor {
-    let grace = grace.map(|s| Interval::new(Duration::from_secs(s)).unwrap());
-    Monitor {
-        check: Check::Push(PushCheck { token: token.to_owned(), grace }),
-        ..tcp(name, "unused", secs, retries)
-    }
+    let mut check = PushCheck::new(token.to_owned()).unwrap();
+    check.grace = grace.map(|s| Interval::new(Duration::from_secs(s)).unwrap());
+    let mut monitor = tcp(name, "unused", secs, retries);
+    monitor.check = Check::Push(check);
+    monitor
 }
 
 impl Harness {
@@ -342,13 +353,13 @@ fn reason(beat: &Beat) -> &str {
 
 #[tokio::test(start_paused = true)]
 async fn pushes_within_the_grace_keep_a_push_monitor_up() {
-    let mut h = Harness::start(&[push("p", "tok", 30, Some(10), 0)], vec![], false);
+    let mut h = Harness::start(&[push("p", TOKEN, 30, Some(10), 0)], vec![], false);
     h.started("p").await;
     let pushes = h.handle.pushes();
     for _ in 0..4 {
         // Later than the interval, within the grace.
         tokio::time::sleep(Duration::from_secs(35)).await;
-        pushes.push("tok", up()).unwrap();
+        pushes.push(TOKEN, up()).unwrap();
         assert_eq!(h.beat_of("p").await.health, Health::Up);
     }
     assert!(h.calls.try_recv().is_err(), "the runner ran for a push monitor");
@@ -358,7 +369,7 @@ async fn pushes_within_the_grace_keep_a_push_monitor_up() {
 
 #[tokio::test(start_paused = true)]
 async fn missing_pushes_go_pending_then_down_and_a_push_brings_it_back() {
-    let mut h = Harness::start(&[push("p", "tok", 30, None, 1)], vec![], false);
+    let mut h = Harness::start(&[push("p", TOKEN, 30, None, 1)], vec![], false);
     h.started("p").await;
     let started = Instant::now();
     let mut missed = Vec::new();
@@ -371,10 +382,10 @@ async fn missing_pushes_go_pending_then_down_and_a_push_brings_it_back() {
     assert!(missed.iter().all(|b| reason(b) == "no push within 30s"), "{missed:?}");
 
     let pushes = h.handle.pushes();
-    pushes.push("tok", up()).unwrap();
+    pushes.push(TOKEN, up()).unwrap();
     assert_eq!(h.beat_of("p").await.health, Health::Up);
     // A push reporting down counts as a failure, through the retries.
-    pushes.push("tok", down()).unwrap();
+    pushes.push(TOKEN, down()).unwrap();
     let beat = h.beat_of("p").await;
     assert_eq!((beat.health, reason(&beat)), (Health::Pending { attempt: 1 }, "refused"));
     h.stop().await;
@@ -382,16 +393,16 @@ async fn missing_pushes_go_pending_then_down_and_a_push_brings_it_back() {
 
 #[tokio::test(start_paused = true)]
 async fn only_running_push_monitors_take_pushes() {
-    let mut h = Harness::start(&[push("p", "tok", 30, None, 0)], vec![], false);
+    let mut h = Harness::start(&[push("p", TOKEN, 30, None, 0)], vec![], false);
     h.started("p").await;
     let pushes = h.handle.pushes();
     assert_eq!(pushes.push("other", up()), Err(UnknownToken));
     assert_eq!(pushes.push("to", up()), Err(UnknownToken));
-    assert_eq!(pushes.push("tok", up()), Ok(()));
+    assert_eq!(pushes.push(TOKEN, up()), Ok(()));
 
     h.handle.send(Command::Remove(MonitorId::new("p"))).await.unwrap();
     within(async {
-        while pushes.push("tok", up()).is_ok() {
+        while pushes.push(TOKEN, up()).is_ok() {
             tokio::task::yield_now().await;
         }
     })
@@ -402,7 +413,7 @@ async fn only_running_push_monitors_take_pushes() {
 #[tokio::test(start_paused = true)]
 async fn push_monitors_never_run_and_removed_monitors_stop() {
     let mut h =
-        Harness::start(&[push("p", "t", 30, None, 0), tcp("a", "a.test", 30, 0)], vec![], false);
+        Harness::start(&[push("p", TOKEN, 30, None, 0), tcp("a", "a.test", 30, 0)], vec![], false);
     let calls = h.calls(3).await;
     assert!(calls.iter().all(|c| host(c) == "a.test"));
 
@@ -499,7 +510,7 @@ fn queued<S, R>(scheduler: &mut Scheduler<S, R>) -> Vec<Command> {
 }
 
 async fn stored_names(store: &Store) -> Vec<String> {
-    store.monitors().await.unwrap().into_iter().map(|m| m.name).collect()
+    store.monitors().await.unwrap().into_iter().map(|m| m.name().to_owned()).collect()
 }
 
 #[tokio::test]
@@ -514,7 +525,7 @@ async fn reload_syncs_the_store_and_sends_commands() {
     reload(&mut current, &path, &store, &handle).await;
     let added: Vec<_> = queued(&mut scheduler);
     assert!(
-        matches!(added.as_slice(), [Command::Add(a), Command::Add(b)] if a.name == "a" && b.name == "b")
+        matches!(added.as_slice(), [Command::Add(a), Command::Add(b)] if a.name() == "a" && b.name() == "b")
     );
     assert_eq!(stored_names(&store).await, ["a", "b"]);
 
@@ -523,14 +534,14 @@ async fn reload_syncs_the_store_and_sends_commands() {
     let next = queued(&mut scheduler);
     assert!(
         matches!(next.as_slice(), [Command::Add(c), Command::Restart(a), Command::Remove(b)]
-            if c.name == "c" && a.as_str() == "a" && b.as_str() == "b"),
+            if c.name() == "c" && a.as_str() == "a" && b.as_str() == "b"),
         "{next:?}"
     );
     // b left the file: paused and kept, not deleted.
     assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
     assert_eq!(store.state(&MonitorId::new("b")).await.unwrap(), Some(Health::Paused));
     let a = store.monitor(&MonitorId::new("a")).await.unwrap().unwrap();
-    assert_eq!(a.interval.as_duration(), Duration::from_secs(10));
+    assert_eq!(a.interval().as_duration(), Duration::from_secs(10));
 
     std::fs::write(&path, "[[monitor]]\nname = \"a\"\n").unwrap();
     reload(&mut current, &path, &store, &handle).await;
@@ -622,8 +633,7 @@ fn db_window() -> Windows {
 
 #[tokio::test(start_paused = true)]
 async fn a_monitor_in_a_maintenance_window_never_transitions_and_resumes_after() {
-    let mut db = tcp("db", "db.test", 30, 0);
-    db.labels.insert("team".to_owned(), "db".to_owned());
+    let db = with_label(tcp("db", "db.test", 30, 0), "team", "db");
     let repo = Memory::with(&[db, tcp("api", "api.test", 30, 0)]);
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     // Down throughout: the first four checks of each monitor.
@@ -712,8 +722,7 @@ async fn the_injected_clock_moves_a_monitor_into_and_out_of_a_window() {
     let matchers = vec!["team = db".parse().unwrap()];
     // From a minute in until two: two of the 30s beats, whatever the jitter.
     let window = valycheck_notify::Window::once("upgrade", matchers, at(60), at(120)).unwrap();
-    let mut db = tcp("db", "db.test", 30, 0);
-    db.labels.insert("team".to_owned(), "db".to_owned());
+    let db = with_label(tcp("db", "db.test", 30, 0), "team", "db");
     let (calls, _calls) = mpsc::unbounded_channel();
     let script =
         Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };

@@ -337,7 +337,7 @@ pub(crate) mod test_support {
 
     /// A UI monitor named `name` that checks a local TCP port.
     pub fn monitor(name: &str) -> Monitor {
-        Monitor {
+        Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new(name),
             name: name.to_owned(),
             interval: "30s".parse().unwrap(),
@@ -346,7 +346,8 @@ pub(crate) mod test_support {
             source: Source::Ui,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 1 }),
-        }
+        })
+        .unwrap()
     }
 
     /// State over a fresh database in a temporary directory, removed when the

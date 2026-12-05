@@ -122,7 +122,7 @@ impl std::error::Error for Error {}
 /// Connects to the check's broker and, when it names a topic, waits for a
 /// message on it.
 pub(crate) async fn run(check: &MqttCheck) -> Outcome {
-    let target = match target(&check.url) {
+    let target = match target(check.url()) {
         Ok(target) => target,
         Err(reason) => return down(format!("invalid MQTT URL: {reason}")),
     };
@@ -393,16 +393,12 @@ mod tests {
     const PASSWORD: &str = "s3cret-pw";
 
     fn check(url: &str, topic: Option<&str>, contains: Option<&str>) -> MqttCheck {
-        MqttCheck {
-            url: url.to_owned(),
-            subscription: MqttSubscription::from_parts(
-                topic.map(str::to_owned),
-                contains.map(str::to_owned),
-            )
-            .unwrap(),
-            timeout: "300ms".parse().unwrap(),
-            tls: TlsPolicy::Verify,
-        }
+        let mut check = MqttCheck::new(url.to_owned()).unwrap();
+        check.subscription =
+            MqttSubscription::from_parts(topic.map(str::to_owned), contains.map(str::to_owned))
+                .unwrap();
+        check.timeout = "300ms".parse().unwrap();
+        check
     }
 
     const CONNACK_OK: &[u8] = &[0x20, 0x02, 0x00, 0x00];
@@ -470,10 +466,8 @@ mod tests {
     async fn mqtts_records_the_certificate_and_follows_the_tls_policy() {
         let reply = [SUBACK_OK, &publish("home/door", "online")].concat();
         let (addr, received) = tls_broker(vec![CONNACK_OK.to_vec(), reply]).await;
-        let insecure = MqttCheck {
-            tls: TlsPolicy::Insecure,
-            ..check(&format!("mqtts://{addr}"), Some("home/door"), Some("online"))
-        };
+        let mut insecure = check(&format!("mqtts://{addr}"), Some("home/door"), Some("online"));
+        insecure.tls = TlsPolicy::Insecure;
         let outcome = run(&insecure).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert!(outcome.latency.is_some());
@@ -492,8 +486,8 @@ mod tests {
     #[tokio::test]
     async fn mqtts_keeps_the_certificate_expiry_when_the_broker_refuses() {
         let (addr, _) = tls_broker(vec![vec![0x20, 0x02, 0x00, 0x05]]).await;
-        let refused =
-            MqttCheck { tls: TlsPolicy::Insecure, ..check(&format!("mqtts://{addr}"), None, None) };
+        let mut refused = check(&format!("mqtts://{addr}"), None, None);
+        refused.tls = TlsPolicy::Insecure;
         let outcome = run(&refused).await;
         assert_eq!(reason(&outcome), "the broker refused the connection: not authorized");
         assert_eq!(outcome.latency, None);
@@ -691,9 +685,10 @@ mod tests {
             return;
         };
         let url = format!("mqtt://app:{PASSWORD}@{}", broker.addr);
-        let with = |topic: Option<&str>, contains: Option<&str>| MqttCheck {
-            timeout: "2s".parse().unwrap(),
-            ..check(&url, topic, contains)
+        let with = |topic: Option<&str>, contains: Option<&str>| {
+            let mut check = check(&url, topic, contains);
+            check.timeout = "2s".parse().unwrap();
+            check
         };
         let connect = with(None, None);
         let up = until_up(|| run(&connect)).await;

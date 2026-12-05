@@ -203,7 +203,7 @@ impl Pushes {
     /// Opens `monitor`'s inbox, replacing any it had.
     fn open(&self, monitor: &Monitor, check: PushCheck) -> PushInbox {
         let (sender, receiver) = mpsc::channel(PUSH_CAPACITY);
-        let window = check.window(monitor.interval);
+        let window = check.window(monitor.interval());
         self.lock().insert(monitor.id.clone(), Inbox { check, sender });
         PushInbox { receiver, window }
     }
@@ -629,7 +629,7 @@ impl<S, R> Shared<S, R> {
 
 /// The monitor's ticks: every interval, the first after a random part of one.
 fn ticks(monitor: &Monitor) -> Ticks {
-    let period = monitor.interval.as_duration();
+    let period = monitor.interval().as_duration();
     let delay = jitter(period, RandomState::new().hash_one(&monitor.id));
     let now = Instant::now();
     let start = now.checked_add(delay).unwrap_or(now);

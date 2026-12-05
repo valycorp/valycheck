@@ -85,7 +85,7 @@ impl std::error::Error for Error {}
 /// Connects to the check's URL, upgrades and, when asked, exchanges one
 /// message.
 pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
-    let endpoint = match Endpoint::parse(&check.url, SCHEMES) {
+    let endpoint = match Endpoint::parse(check.url(), SCHEMES) {
         Ok(endpoint) => endpoint,
         Err(reason) => return down(format!("invalid WebSocket URL: {reason}")),
     };
@@ -112,9 +112,9 @@ where
 {
     let mut request =
         url.as_str().into_client_request().map_err(|e| Error::Request(Box::new(e)))?;
-    // Replaces a header the request already has (`Host`); `check_rules`
-    // keeps the handshake's own out.
-    request.headers_mut().extend(header_map(&check.headers).map_err(Error::Header)?);
+    // Replaces a header the request already has (`Host`);
+    // `WebSocketCheck::new` keeps the handshake's own out.
+    request.headers_mut().extend(header_map(check.headers()).map_err(Error::Header)?);
     let config =
         WebSocketConfig::default().max_message_size(Some(MAX_BODY)).max_frame_size(Some(MAX_BODY));
     let (mut ws, _response) =
@@ -179,7 +179,6 @@ fn shown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
         net::SocketAddr,
         sync::atomic::{AtomicBool, Ordering},
         time::Duration,
@@ -269,14 +268,21 @@ mod tests {
     }
 
     fn check(url: String, send: Option<&str>, expect: Option<&str>) -> WebSocketCheck {
-        WebSocketCheck {
-            url,
-            headers: BTreeMap::new(),
-            send: send.map(str::to_owned),
-            expect: expect.map(str::to_owned),
-            timeout: "2s".parse().unwrap(),
-            tls: TlsPolicy::Verify,
-        }
+        with_headers(url, send, expect, &[])
+    }
+
+    fn with_headers(
+        url: String,
+        send: Option<&str>,
+        expect: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> WebSocketCheck {
+        let headers = headers.iter().map(|&(n, v)| (n.to_owned(), v.to_owned())).collect();
+        let mut check = WebSocketCheck::new(url, headers).unwrap();
+        check.send = send.map(str::to_owned);
+        check.expect = expect.map(str::to_owned);
+        check.timeout = "2s".parse().unwrap();
+        check
     }
 
     #[tokio::test]
@@ -323,10 +329,9 @@ mod tests {
             "the server answered 401 Unauthorized instead of switching protocols"
         );
 
-        let mut with = check(url, None, Some(""));
-        with.headers.insert("Authorization".into(), "Bearer t0ken".into());
-        with.headers.insert("X-Probe".into(), "hello".into());
-        with.headers.insert("Host".into(), "virtual.example".into());
+        let headers =
+            [("Authorization", "Bearer t0ken"), ("X-Probe", "hello"), ("Host", "virtual.example")];
+        let mut with = with_headers(url, None, Some(""), &headers);
         with.expect = Some(r#"probe=Some("hello") host=Some("virtual.example")"#.into());
         let outcome = run(&with).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
@@ -335,12 +340,12 @@ mod tests {
     #[tokio::test]
     async fn an_invalid_header_is_down_without_its_value() {
         let addr = serve().await;
-        let mut bad_name = check(format!("ws://{addr}/silent"), None, None);
-        bad_name.headers.insert("bad header".into(), "x".into());
+        let bad_name =
+            with_headers(format!("ws://{addr}/silent"), None, None, &[("bad header", "x")]);
         assert!(reason(&run(&bad_name).await).starts_with("invalid header name \"bad header\""));
 
-        let mut bad_value = check(format!("ws://{addr}/silent"), None, None);
-        bad_value.headers.insert("Authorization".into(), "s3cret\nmore".into());
+        let headers = [("Authorization", "s3cret\nmore")];
+        let bad_value = with_headers(format!("ws://{addr}/silent"), None, None, &headers);
         let outcome = run(&bad_value).await;
         let reason = reason(&outcome);
         assert!(reason.starts_with("invalid value for header \"Authorization\""), "{reason}");
@@ -415,11 +420,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_invalid_url_is_down() {
-        let outcome = run(&check("https://h/ws".to_owned(), None, None)).await;
-        assert_eq!(
-            reason(&outcome),
-            "invalid WebSocket URL: the scheme must be ws or wss, not https"
-        );
+        // A wrong scheme cannot be built; a URL that only starts right can.
+        let outcome = run(&check("ws://h:99999/ws".to_owned(), None, None)).await;
+        assert_eq!(reason(&outcome), "invalid WebSocket URL: invalid port number");
     }
 
     #[test]

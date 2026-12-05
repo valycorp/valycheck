@@ -105,7 +105,7 @@ mod tests {
     /// A stored UI monitor, paused, so its task runs no check and needs no
     /// network.
     async fn paused_monitor(store: &Store) -> Monitor {
-        let monitor = Monitor {
+        let monitor = Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new("ui-1"),
             name: "db".to_owned(),
             interval: "1h".parse().unwrap(),
@@ -114,7 +114,8 @@ mod tests {
             source: Source::Ui,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
-        };
+        })
+        .unwrap();
         store.insert_monitor(&monitor).await.unwrap();
         store.set_state(&monitor.id, Health::Paused).await.unwrap();
         monitor
