@@ -23,16 +23,18 @@ mod step;
 pub use assert::{AssertionFailure, DownReason, HttpResponse, cert_expires_after, first_failure};
 pub use assertion::{Assertion, Cmp, JsonPointer, StatusRange};
 pub use check::{
-    Check, ContainerName, DatabaseCheck, DnsCheck, DockerCheck, DockerHost, FollowRedirects,
-    HttpCheck, Method, MqttCheck, MqttSubscription, Oid, PingCheck, PushCheck, RecordType,
-    RedisCheck, SECRET_QUERY_KEYS, SmtpCheck, SmtpSecurity, SmtpTls, SnmpCheck, SnmpExpect,
-    TcpAddress, TcpCheck, TlsPolicy, UnixSocket, WebSocketCheck, redact_url,
+    Check, ContainerName, DatabaseCheck, DatabaseKind, DnsCheck, DockerCheck, DockerHost,
+    FollowRedirects, HttpCheck, Method, MqttCheck, MqttSubscription, Mysql, MysqlCheck, Oid,
+    PingCheck, Postgres, PostgresCheck, PushCheck, RecordType, RedisCheck, SECRET_QUERY_KEYS,
+    SmtpCheck, SmtpSecurity, SmtpTls, SnmpCheck, SnmpExpect, TcpAddress, TcpCheck, TlsPolicy,
+    UnixSocket, WebSocketCheck, redact_url,
 };
 pub use event::Event;
 pub use health::{Beat, Health, Outcome, Verdict};
 pub use interval::Interval;
 pub use monitor::{
-    Labels, MIN_INTERVAL, Monitor, MonitorId, RESERVED_LABELS, Source, check_labels, label_name,
+    Labels, MIN_INTERVAL, Monitor, MonitorId, MonitorParts, RESERVED_LABELS, Source, check_labels,
+    label_name,
 };
 pub use parse::ParseError;
 pub use rollup::{LatencyHistogram, Rollup};

@@ -15,8 +15,20 @@ pub(crate) mod tokens;
 
 use axum::http::StatusCode;
 use maud::{Markup, html};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 pub(crate) use layout::{Flash, FlashKind, page};
+
+/// What [`encode`] escapes: every byte but RFC 3986's unreserved ones
+/// (ASCII letters, digits and `-._~`).
+const NOT_UNRESERVED: &AsciiSet =
+    &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+/// `text` percent-encoded as one URL path segment or query value: its
+/// UTF-8 bytes, every one but the unreserved ones as `%XX`.
+pub(crate) fn encode(text: &str) -> String {
+    utf8_percent_encode(text, NOT_UNRESERVED).to_string()
+}
 
 /// An error page: the status, a sentence for the reader, in the base layout.
 ///

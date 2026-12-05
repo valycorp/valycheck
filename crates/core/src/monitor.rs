@@ -102,27 +102,52 @@ pub enum Source {
 
 /// One thing to watch: what to check, how often, and how to label it.
 ///
+/// Its name, interval and labels are set only through [`Monitor::new`], so
+/// every monitor meets its rules: the name is not blank, the interval is at
+/// least [`MIN_INTERVAL`] and the labels pass [`check_labels`]. Its check
+/// carries its own rules (see [`Check`]).
+///
 /// Deserializing builds a [`Source::File`] monitor whose id is its name, so
 /// neither `id` nor `source` may appear in the file. Unknown fields are
-/// rejected, the name must not be blank and the monitor must pass
-/// [`Monitor::check_rules`], so a deserialized monitor always does.
+/// rejected. A broken rule of the monitor's own (name, interval, labels) is
+/// reported with its name; a broken check rule is reported by the check, at
+/// its place in the file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "MonitorDef")]
 pub struct Monitor {
     /// The stable identifier.
     pub id: MonitorId,
-    /// The name shown in the UI and in alerts.
-    pub name: String,
-    /// How often the check runs.
-    pub interval: Interval,
+    name: String,
+    interval: Interval,
     /// Failures tolerated (as [`crate::Health::Pending`]) before the monitor is down.
     pub retries: u8,
-    /// Labels for routing and metrics.
-    pub labels: Labels,
+    labels: Labels,
     /// Where the monitor was defined.
     pub source: Source,
     /// Whether its badges (`/badge/<id>/...`) are served to anyone. Off by
     /// default, so a monitor's name is never public unless chosen.
+    pub badges: bool,
+    /// What to check.
+    pub check: Check,
+}
+
+/// A [`Monitor`]'s fields, not yet checked against its rules: what
+/// [`Monitor::new`] takes and [`Monitor::into_parts`] gives back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorParts {
+    /// The stable identifier.
+    pub id: MonitorId,
+    /// The name shown in the UI and in alerts; not blank.
+    pub name: String,
+    /// How often the check runs; at least [`MIN_INTERVAL`].
+    pub interval: Interval,
+    /// Failures tolerated (as [`crate::Health::Pending`]) before the monitor is down.
+    pub retries: u8,
+    /// Labels for routing and metrics; they must pass [`check_labels`].
+    pub labels: Labels,
+    /// Where the monitor was defined.
+    pub source: Source,
+    /// Whether its badges are served to anyone.
     pub badges: bool,
     /// What to check.
     pub check: Check,
@@ -135,23 +160,52 @@ pub const MIN_INTERVAL: Duration = MIN.as_duration();
 const MIN: Interval = Interval::from_secs(1);
 
 impl Monitor {
-    /// Checks the rules a monitor's types cannot carry on their own: the
-    /// interval is at least [`MIN_INTERVAL`], the check passes
-    /// [`Check::check_rules`] and the labels pass
-    /// [`check_labels`] (no reserved name, no `__` prefix, no two labels
-    /// with the same Prometheus name). Deserializing applies them, and so do
-    /// the web forms, which build a monitor field by field.
+    /// The monitor `parts` describe, once they meet its rules: the name is
+    /// not blank, the interval is at least [`MIN_INTERVAL`] and the labels
+    /// pass [`check_labels`] (no reserved name, no `__` prefix, no two
+    /// labels with the same Prometheus name). Every way of building a
+    /// monitor goes through here: the config file, the web form and the
+    /// store's rows.
     ///
     /// # Errors
     ///
     /// The rule broken, such as `interval 500ms is below the minimum of 1s`.
-    pub fn check_rules(&self) -> Result<(), RuleError> {
-        if self.interval.as_duration() < MIN_INTERVAL {
-            let message = format!("interval {} is below the minimum of {MIN}", self.interval);
+    pub fn new(parts: MonitorParts) -> Result<Self, RuleError> {
+        let MonitorParts { id, name, interval, retries, labels, source, badges, check } = parts;
+        if name.trim().is_empty() {
+            return Err(RuleError::new("monitor name must not be blank"));
+        }
+        if interval.as_duration() < MIN_INTERVAL {
+            let message = format!("interval {interval} is below the minimum of {MIN}");
             return Err(RuleError::new(message));
         }
-        self.check.check_rules()?;
-        check_labels(&self.labels)
+        check_labels(&labels)?;
+        Ok(Self { id, name, interval, retries, labels, source, badges, check })
+    }
+
+    /// The monitor's fields, to change and build a monitor from again.
+    #[must_use]
+    pub fn into_parts(self) -> MonitorParts {
+        let Self { id, name, interval, retries, labels, source, badges, check } = self;
+        MonitorParts { id, name, interval, retries, labels, source, badges, check }
+    }
+
+    /// The name shown in the UI and in alerts; never blank.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// How often the check runs; at least [`MIN_INTERVAL`].
+    #[must_use]
+    pub const fn interval(&self) -> Interval {
+        self.interval
+    }
+
+    /// Labels for routing and metrics; they pass [`check_labels`].
+    #[must_use]
+    pub const fn labels(&self) -> &Labels {
+        &self.labels
     }
 }
 
@@ -174,23 +228,19 @@ impl TryFrom<MonitorDef> for Monitor {
     type Error = RuleError;
 
     fn try_from(def: MonitorDef) -> Result<Self, Self::Error> {
-        if def.name.trim().is_empty() {
-            return Err(RuleError::new("monitor name must not be blank"));
-        }
-        let monitor = Self {
-            id: MonitorId::new(def.name.clone()),
-            name: def.name,
-            interval: def.interval,
-            retries: def.retries,
-            labels: def.labels,
+        let MonitorDef { name, interval, retries, labels, badges, check } = def;
+        let shown = name.clone();
+        Self::new(MonitorParts {
+            id: MonitorId::new(name.clone()),
+            name,
+            interval,
+            retries,
+            labels,
             source: Source::File,
-            badges: def.badges,
-            check: def.check,
-        };
-        monitor
-            .check_rules()
-            .map_err(|rule| RuleError::new(format!("monitor `{}`: {rule}", monitor.name)))?;
-        Ok(monitor)
+            badges,
+            check,
+        })
+        .map_err(|rule| RuleError::new(format!("monitor `{shown}`: {rule}")))
     }
 }
 
@@ -451,23 +501,62 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
     }
 
     #[test]
-    fn check_rules_reject_short_intervals_and_reserved_labels() {
-        let mut monitor = parse_one(PLAN_EXAMPLE);
-        assert_eq!(monitor.check_rules(), Ok(()));
-        monitor.interval = "1s".parse().unwrap();
-        assert_eq!(monitor.check_rules(), Ok(()));
-        monitor.interval = "500ms".parse().unwrap();
+    fn new_rejects_short_intervals_reserved_labels_and_blank_names() {
+        let parts = parse_one(PLAN_EXAMPLE).into_parts();
+        let build = |change: &dyn Fn(&mut MonitorParts)| {
+            let mut parts = parts.clone();
+            change(&mut parts);
+            Monitor::new(parts).map(|m| m.interval()).map_err(|rule| rule.to_string())
+        };
+        assert_eq!(build(&|_| {}), Ok(Interval::from_secs(30)));
+        assert_eq!(build(&|p| p.interval = MIN), Ok(MIN));
         assert_eq!(
-            monitor.check_rules().map_err(|rule| rule.to_string()),
+            build(&|p| p.interval = "500ms".parse().unwrap()),
             Err("interval 500ms is below the minimum of 1s".to_owned())
         );
-        monitor.interval = "30s".parse().unwrap();
+        for blank in ["", "  "] {
+            assert_eq!(
+                build(&|p| p.name = blank.to_owned()),
+                Err("monitor name must not be blank".to_owned())
+            );
+        }
         for label in RESERVED_LABELS {
-            let mut labelled = monitor.clone();
-            labelled.labels.insert(label.to_owned(), "x".to_owned());
-            let err = labelled.check_rules().unwrap_err().to_string();
+            let err = build(&|p| {
+                p.labels.insert(label.to_owned(), "x".to_owned());
+            })
+            .unwrap_err();
             assert!(err.contains(&format!("label `{label}` is reserved")), "{err}");
         }
+    }
+
+    #[test]
+    fn every_construction_path_applies_the_monitor_rules() {
+        let file = |interval: &str, name: &str, labels: &str| {
+            format!(
+                "[[monitor]]\nname = \"{name}\"\ninterval = \"{interval}\"\nlabels = {{ {labels} }}\ncheck = {{ tcp = {{ host = \"h\", port = 1 }} }}"
+            )
+        };
+        let parts = |interval: &str, name: &str, label: Option<&str>| MonitorParts {
+            id: MonitorId::new("id"),
+            name: name.to_owned(),
+            interval: interval.parse().unwrap(),
+            retries: 0,
+            labels: label.map(|l| (l.to_owned(), "x".to_owned())).into_iter().collect(),
+            source: Source::Ui,
+            badges: false,
+            check: Check::Tcp(crate::TcpCheck { host: "h".to_owned(), port: 1 }),
+        };
+        for (interval, name, label, error) in [
+            ("500ms", "api", None, "interval 500ms is below the minimum of 1s"),
+            ("30s", "api", Some("kind"), "label `kind` is reserved"),
+            ("30s", " ", None, "monitor name must not be blank"),
+        ] {
+            let built = Monitor::new(parts(interval, name, label)).unwrap_err().to_string();
+            assert!(built.contains(error), "{built}");
+            let labels = label.map_or_default(|l| format!("{l} = \"x\""));
+            assert_rejected(&file(interval, name, &labels), &[error]);
+        }
+        assert!(Monitor::new(parts("1s", "api", Some("team"))).is_ok());
     }
 
     #[test]
@@ -487,7 +576,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
         );
         assert_rejected(
             "[[monitor]]\nname = \"db\"\ninterval = \"30s\"\ncheck = { postgres = { url = \"mysql://db\" } }",
-            &["monitor `db`: URL `mysql://db` must start with `postgres://`"],
+            &["URL `mysql://db` must start with `postgres://`"],
         );
         assert_eq!(parse_one(&monitor(&MIN.to_string(), "")).interval, MIN);
     }

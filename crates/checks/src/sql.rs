@@ -15,7 +15,7 @@ use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, Executor, mysql::MySqlConnectOptions,
     postgres::PgConnectOptions,
 };
-use valycheck_core::{DatabaseCheck, Outcome};
+use valycheck_core::{DatabaseCheck, DatabaseKind, MysqlCheck, Outcome, PostgresCheck};
 
 use crate::{down, finish};
 
@@ -57,8 +57,8 @@ impl std::error::Error for Error {}
 /// The check always sets its own timeout as the session's
 /// `statement_timeout` before the query, which overrides any
 /// `statement_timeout` the URL sets.
-pub(crate) async fn postgres(check: &DatabaseCheck) -> Outcome {
-    match PgConnectOptions::from_str(&check.url) {
+pub(crate) async fn postgres(check: &PostgresCheck) -> Outcome {
+    match PgConnectOptions::from_str(check.url()) {
         Ok(options) => {
             let statement = statement_timeout_sql(check.timeout.as_duration());
             probe(check, options, Setup { statements: vec![statement], required: true }).await
@@ -79,8 +79,8 @@ fn statement_timeout_sql(timeout: Duration) -> String {
 /// MySQL's `max_execution_time` (which covers `SELECT` statements only) or,
 /// when the server rejects that, MariaDB's `max_statement_time`. A server
 /// that accepts neither still runs the query, with no server-side limit.
-pub(crate) async fn mysql(check: &DatabaseCheck) -> Outcome {
-    match MySqlConnectOptions::from_str(&check.url) {
+pub(crate) async fn mysql(check: &MysqlCheck) -> Outcome {
+    match MySqlConnectOptions::from_str(check.url()) {
         Ok(options) => {
             let statements = mysql_timeout_sql(check.timeout.as_duration());
             probe(check, options, Setup { statements, required: false }).await
@@ -103,8 +103,9 @@ fn mysql_timeout_sql(timeout: Duration) -> Vec<String> {
 /// Connects with `options`, runs `setup` and then the check's query as
 /// simple (unprepared) statements and closes the connection. Up when all of
 /// it ends within the timeout; any error is the down reason.
-async fn probe<O>(check: &DatabaseCheck, options: O, setup: Setup) -> Outcome
+async fn probe<K, O>(check: &DatabaseCheck<K>, options: O, setup: Setup) -> Outcome
 where
+    K: DatabaseKind,
     O: ConnectOptions,
     O::Connection: Sized,
     for<'c> &'c mut O::Connection: Executor<'c, Database = <O::Connection as Connection>::Database>,
@@ -142,12 +143,15 @@ mod tests {
 
     const PASSWORD: &str = "s3cret-pw";
 
-    fn check(url: &str, query: &str, timeout: Interval) -> DatabaseCheck {
-        DatabaseCheck { url: url.to_owned(), query: query.to_owned(), timeout }
+    fn check<K: DatabaseKind>(url: &str, query: &str, timeout: Interval) -> DatabaseCheck<K> {
+        let mut check = DatabaseCheck::new(url.to_owned()).unwrap();
+        check.query = query.to_owned();
+        check.timeout = timeout;
+        check
     }
 
-    fn quick(url: &str) -> DatabaseCheck {
-        check(url, DatabaseCheck::DEFAULT_QUERY, "300ms".parse().unwrap())
+    fn quick<K: DatabaseKind>(url: &str) -> DatabaseCheck<K> {
+        check(url, PostgresCheck::DEFAULT_QUERY, "300ms".parse().unwrap())
     }
 
     #[tokio::test]
@@ -201,7 +205,7 @@ mod tests {
     }
 
     fn timeout() -> Interval {
-        DatabaseCheck::DEFAULT_TIMEOUT
+        PostgresCheck::DEFAULT_TIMEOUT
     }
 
     #[tokio::test]
@@ -210,7 +214,7 @@ mod tests {
         let env = [&*format!("POSTGRES_PASSWORD={PASSWORD}")];
         let Some(db) = Container::start("postgres:17-alpine", 5432, &env, &[]) else { return };
         let url = format!("postgres://postgres:{PASSWORD}@{}/postgres", db.addr);
-        let ok = check(&url, DatabaseCheck::DEFAULT_QUERY, timeout());
+        let ok = check(&url, PostgresCheck::DEFAULT_QUERY, timeout());
         let up = until_up(|| postgres(&ok)).await;
         assert!(up.latency.is_some());
 
@@ -227,7 +231,7 @@ mod tests {
         assert_eq!(set.verdict, Verdict::Up, "{set:?}");
 
         let wrong = format!("postgres://postgres:wrong-{PASSWORD}@{}/postgres", db.addr);
-        let denied = postgres(&check(&wrong, DatabaseCheck::DEFAULT_QUERY, timeout())).await;
+        let denied = postgres(&check(&wrong, PostgresCheck::DEFAULT_QUERY, timeout())).await;
         assert!(reason(&denied).contains("password authentication failed"), "{denied:?}");
         assert!(!reason(&denied).contains(PASSWORD), "{denied:?}");
     }
@@ -238,7 +242,7 @@ mod tests {
         let env = [&*format!("MYSQL_ROOT_PASSWORD={PASSWORD}"), "MYSQL_DATABASE=app"];
         let Some(db) = Container::start("mysql:8.4", 3306, &env, &[]) else { return };
         let url = format!("mysql://root:{PASSWORD}@{}/app", db.addr);
-        let ok = check(&url, DatabaseCheck::DEFAULT_QUERY, timeout());
+        let ok = check(&url, PostgresCheck::DEFAULT_QUERY, timeout());
         let up = until_up(|| mysql(&ok)).await;
         assert_eq!(up.verdict, Verdict::Up);
 
@@ -254,7 +258,7 @@ mod tests {
         assert_eq!(set.verdict, Verdict::Up, "{set:?}");
 
         let wrong = format!("mysql://root:wrong-{PASSWORD}@{}/app", db.addr);
-        let denied = mysql(&check(&wrong, DatabaseCheck::DEFAULT_QUERY, timeout())).await;
+        let denied = mysql(&check(&wrong, PostgresCheck::DEFAULT_QUERY, timeout())).await;
         assert!(reason(&denied).contains("Access denied"), "{denied:?}");
         assert!(!reason(&denied).contains(PASSWORD), "{denied:?}");
     }
@@ -268,7 +272,7 @@ mod tests {
         let env = [&*format!("MARIADB_ROOT_PASSWORD={PASSWORD}"), "MARIADB_DATABASE=app"];
         let Some(db) = Container::start("mariadb:11", 3306, &env, &[]) else { return };
         let url = format!("mysql://root:{PASSWORD}@{}/app", db.addr);
-        let ok = check(&url, DatabaseCheck::DEFAULT_QUERY, timeout());
+        let ok = check(&url, PostgresCheck::DEFAULT_QUERY, timeout());
         let up = until_up(|| mysql(&ok)).await;
         assert_eq!(up.verdict, Verdict::Up);
 

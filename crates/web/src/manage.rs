@@ -137,8 +137,8 @@ async fn check_name_free(
     monitor: &Monitor,
 ) -> Result<Option<FormError>, Failure> {
     let monitors = state.store.monitors().await.map_err(internal)?;
-    let taken = monitors.iter().any(|m| m.name == monitor.name && m.id != monitor.id);
-    Ok(taken.then(|| name_taken(&monitor.name)))
+    let taken = monitors.iter().any(|m| m.name() == monitor.name() && m.id != monitor.id);
+    Ok(taken.then(|| name_taken(monitor.name())))
 }
 
 /// The form error for a name another monitor has.
@@ -162,7 +162,7 @@ fn control(state: &AppState) -> Option<&dyn MonitorControl> {
 
 fn push_url(state: &AppState, monitor: &Monitor) -> Option<PushUrl> {
     let Check::Push(push) = &monitor.check else { return None };
-    let path = format!("/push/{}", push.token);
+    let path = format!("/push/{}", push.token());
     Some(match &state.base_url {
         Some(base) => PushUrl { url: format!("{}{path}", base.as_str()), absolute: true },
         None => PushUrl { url: path, absolute: false },
@@ -266,7 +266,7 @@ async fn update(
         Err(e) => return Ok(show_again(&MonitorForm::from_monitor(&stored), &e)),
     };
     let token = match &stored.check {
-        Check::Push(push) => push.token.clone(),
+        Check::Push(push) => push.token().to_owned(),
         _ if form.kind == Kind::Push => random_hex(TOKEN_BYTES)?,
         _ => String::new(),
     };

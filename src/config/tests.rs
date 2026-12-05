@@ -124,6 +124,19 @@ fn the_metrics_token_is_kept_out_of_debug_and_summary() {
 }
 
 #[test]
+fn a_rejected_metrics_token_is_not_repeated_in_the_error() {
+    for (value, why) in [("s3cret tail", "must not contain whitespace"), ("", "must not be empty")]
+    {
+        let arg = format!("--metrics-token={value}");
+        let err = Settings::try_parse_from(["valycheck", arg.as_str()]).unwrap_err().to_string();
+        assert!(err.contains("--metrics-token"), "{err}");
+        assert!(err.contains(why), "{err}");
+        assert!(value.is_empty() || !err.contains(value), "{err}");
+        assert!(!err.contains("s3cret"), "{err}");
+    }
+}
+
+#[test]
 fn the_database_is_sqlite_in_the_data_dir_unless_a_postgres_url_is_set() {
     let s = settings(&["--data-dir=/d"]);
     assert_eq!(s.database(), Database::Sqlite(PathBuf::from("/d/valycheck.db")));
@@ -351,7 +364,7 @@ fn status_pages_parse_and_select_by_labels() {
     assert_eq!(page.slug.as_str(), "public");
     assert_eq!(page.title, "Example status");
     assert_eq!(page.description.as_deref(), Some("Our public services."));
-    assert!(page.selects(&config.monitors[0].labels));
+    assert!(page.selects(config.monitors[0].labels()));
     let summary = settings(&[]).summary(&config);
     assert!(summary.contains("status_pages = public\n"), "{summary}");
 }
@@ -397,4 +410,19 @@ fn maintenance_windows_parse_and_names_are_unique() {
     assert!(err.contains("maintenance window name `nightly` is used more than once"), "{err}");
     let err = FileConfig::parse("[[maintenance]]\nname = \"x\"\n").unwrap_err();
     assert!(err.contains("exactly one of"), "{err}");
+}
+
+#[test]
+fn a_rejected_value_is_not_quoted_in_the_error() {
+    let db = "[[monitor]]\nname = \"db\"\ninterval = \"30s\"\n\
+              check = { postgres = { url = \"mysql://u:hunter2@db/app\" } }\n";
+    let hook =
+        "[[receiver]]\nname = \"r\"\nwebhook = { url = \"https://bot:s3cret@/T0K3N?key=k3y\" }\n";
+    for (toml, secrets) in [(db, &["hunter2"][..]), (hook, &["s3cret", "T0K3N", "k3y"][..])] {
+        let err = FileConfig::parse(toml).unwrap_err();
+        assert!(err.contains("line "), "{err}");
+        for secret in secrets {
+            assert!(!err.contains(secret), "{err}");
+        }
+    }
 }

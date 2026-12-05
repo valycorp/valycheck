@@ -13,7 +13,8 @@ use crate::TemplateError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SendError {
-    /// A template of the receiver failed to render.
+    /// A template of the receiver failed to render. The message is the
+    /// template error's own, and it is not returned again as the source.
     Render(TemplateError),
     /// The notification names a receiver this notifier does not send for.
     UnknownReceiver(String),
@@ -60,17 +61,40 @@ impl fmt::Display for SendError {
     }
 }
 
-impl Error for SendError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Render(e) => Some(e),
-            _ => None,
-        }
-    }
-}
+/// No variant has a source: [`SendError::Render`] writes the template error
+/// as its own message, which is the text the notification log keeps, so
+/// returning it as the source too would print it twice in a walked chain.
+impl Error for SendError {}
 
 impl From<TemplateError> for SendError {
     fn from(e: TemplateError) -> Self {
         Self::Render(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Template;
+
+    /// `e` followed by each of its sources, as a chain-walking printer
+    /// shows it.
+    fn chain(e: &dyn Error) -> String {
+        let mut text = e.to_string();
+        let mut source = e.source();
+        while let Some(cause) = source {
+            text.push_str(": ");
+            text.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        text
+    }
+
+    #[test]
+    fn a_render_error_appears_once_in_the_chain() {
+        let template = Template::try_from("{{ unclosed".to_owned()).unwrap_err();
+        let cause = template.to_string();
+        let printed = chain(&SendError::from(template));
+        assert_eq!(printed.matches(cause.as_str()).count(), 1, "{printed}");
     }
 }

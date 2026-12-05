@@ -77,7 +77,12 @@ pub struct Settings {
     pub secure_cookie: bool,
     /// A bearer token `/metrics` and `/metrics/monitors` require; open
     /// without one.
-    #[arg(long, env = "VALYCHECK_METRICS_TOKEN", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "VALYCHECK_METRICS_TOKEN",
+        hide_env_values = true,
+        value_parser = SecretParser,
+    )]
     pub metrics_token: Option<Secret>,
     /// Scheduled backups.
     #[command(flatten)]
@@ -154,6 +159,31 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Parses a [`Secret`] without repeating it in the error, as clap's own
+/// message would: a rejected token is, but for a stray space, the real one.
+#[derive(Debug, Clone, Copy)]
+struct SecretParser;
+
+impl clap::builder::TypedValueParser for SecretParser {
+    type Value = Secret;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Secret, clap::Error> {
+        let name = arg.map_or_else(|| "the secret".to_owned(), ToString::to_string);
+        let why = match value.to_str().map(str::parse::<Secret>) {
+            Some(Ok(secret)) => return Ok(secret),
+            Some(Err(why)) => why,
+            None => "is not UTF-8",
+        };
+        let message = format!("invalid value for {name}: {why}\n");
+        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, message).with_cmd(cmd))
+    }
+}
+
 /// Parses `--database-url` without repeating it in the error, as clap's
 /// own message would: the URL may hold a password.
 #[derive(Debug, Clone, Copy)]
@@ -209,7 +239,7 @@ impl Settings {
     /// The effective settings and file monitors, one `key = value` per line.
     pub fn summary(&self, file: &FileConfig) -> String {
         let none = || "(none)".to_owned();
-        let names: Vec<&str> = file.monitors.iter().map(|m| m.name.as_str()).collect();
+        let names: Vec<&str> = file.monitors.iter().map(Monitor::name).collect();
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
         let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
         let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
@@ -368,7 +398,7 @@ impl FileConfig {
 
     /// Parses and validates the text of a `valycheck.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
+        let def: FileDef = toml::from_str(text).map_err(|e| toml_error(text, &e))?;
         let alerting = Alerting::new(def.receiver, def.route).map_err(|e| e.to_string())?;
         let config = Self {
             monitors: def.monitor,
@@ -386,7 +416,7 @@ impl FileConfig {
         let mut seen = BTreeSet::new();
         for monitor in &self.monitors {
             if !seen.insert(&monitor.id) {
-                return Err(format!("monitor name `{}` is used more than once", monitor.name));
+                return Err(format!("monitor name `{}` is used more than once", monitor.name()));
             }
         }
         let mut slugs = BTreeSet::new();
@@ -501,6 +531,29 @@ pub async fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, Confi
     let changes = diff(&current.monitors, &next.monitors);
     *current = next;
     Ok(changes)
+}
+
+/// `e` as its line, column, the key it points at and its message. toml's own
+/// rendering quotes the whole source line, which can hold a URL's password or
+/// token; this keeps the pointer and leaves the values out.
+fn toml_error(text: &str, e: &toml::de::Error) -> String {
+    let Some(start) = e.span().map(|span| span.start) else {
+        return e.message().to_owned();
+    };
+    let before = text.get(..start).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i.saturating_add(1));
+    let line = before.matches('\n').count().saturating_add(1);
+    let column = before.get(line_start..).map_or(0, |s| s.chars().count()).saturating_add(1);
+    // The key whose value the error points at: what precedes `=` just before it.
+    let key = before
+        .get(line_start..)
+        .and_then(|l| l.trim_end().strip_suffix('='))
+        .and_then(|l| l.trim_end().rsplit([' ', '\t', '{', ',']).next())
+        .filter(|key| !key.is_empty());
+    match key {
+        Some(key) => format!("line {line}, column {column}, at `{key}`: {}", e.message()),
+        None => format!("line {line}, column {column}: {}", e.message()),
+    }
 }
 
 #[cfg(test)]

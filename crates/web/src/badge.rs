@@ -115,7 +115,7 @@ async fn status(State(state): State<AppState>, Path(id): Path<String>) -> Result
         Some(Health::Maintenance) => ("maintenance", Color::Blue),
         Some(Health::Paused) => ("paused", Color::Grey),
     };
-    Ok(Svg(badge(&monitor.name, value, color)))
+    Ok(Svg(badge(monitor.name(), value, color)))
 }
 
 /// `GET /badge/{id}/uptime/{range}.svg`.
@@ -169,7 +169,8 @@ mod tests {
     /// `private` (badges off).
     async fn app() -> (Router, tempfile::TempDir) {
         let (state, dir) = state().await;
-        let public = Monitor { badges: true, ..monitor("public") };
+        let mut public = monitor("public");
+        public.badges = true;
         state.store.insert_monitor(&public).await.unwrap();
         state.store.set_state(&public.id, Health::Up).await.unwrap();
         state.store.insert_monitor(&monitor("private")).await.unwrap();

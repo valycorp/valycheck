@@ -39,6 +39,28 @@ impl Columns for PgRow {
     }
 }
 
+/// `decode(row)` for a `row` of `table`: a value in it that no longer
+/// decodes is reported with the row's key, which `key` builds only then.
+pub fn decode_row<R: Columns, T>(
+    row: &R,
+    table: &'static str,
+    key: impl FnOnce(&R) -> Result<String>,
+    decode: impl FnOnce(&R) -> Result<T>,
+) -> Result<T> {
+    decode(row).map_err(|e| e.in_row(table, || key(row)))
+}
+
+/// `column = '<its text>'`, quoted as SQL, to name a row by a text key.
+pub fn text_key(row: &impl Columns, column: &str) -> Result<String> {
+    let value: String = row.col(column)?;
+    Ok(format!("{column} = '{}'", value.replace('\'', "''")))
+}
+
+/// `column = <its integer>`, to name a row by an integer key.
+pub fn int_key(row: &impl Columns, column: &str) -> Result<String> {
+    Ok(format!("{column} = {}", row.col::<i64>(column)?))
+}
+
 /// A health as its `health` and `attempt` columns.
 pub fn health_to_db(health: Health) -> (&'static str, i64) {
     match health {

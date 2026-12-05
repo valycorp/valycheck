@@ -1,10 +1,12 @@
 //! The monitor repository.
 
-use valycheck_core::{Check, Interval, JsonPointer, Labels, Monitor, MonitorId, Source};
+use valycheck_core::{
+    Check, Interval, JsonPointer, Labels, Monitor, MonitorId, MonitorParts, Source,
+};
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, source_from_db, source_to_db},
+    codec::{Columns, decode_row, source_from_db, source_to_db, text_key},
 };
 
 /// `SELECT <the columns decode reads> FROM monitors`, followed by ` $rest`
@@ -32,29 +34,42 @@ impl Encoded {
             value.map_err(|e| Error::encode(what, e))
         };
         Ok(Self {
-            interval: monitor.interval.to_string(),
-            labels: json("labels", serde_json::to_string(&monitor.labels))?,
+            interval: monitor.interval().to_string(),
+            labels: json("labels", serde_json::to_string(&monitor.labels()))?,
             check: json("check", serde_json::to_string(&monitor.check))?,
         })
     }
 }
 
 fn decode(row: &impl Columns) -> Result<Monitor> {
-    let interval: String = row.col("interval")?;
-    let retries: i64 = row.col("retries")?;
-    let labels: String = row.col("labels")?;
-    let source: String = row.col("source")?;
-    let check: String = row.col("check_json")?;
-    Ok(Monitor {
-        id: MonitorId::new(row.col::<String>("id")?),
-        name: row.col("name")?,
-        interval: interval.parse::<Interval>().map_err(|e| Error::corrupt("interval", e))?,
-        retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
-        labels: serde_json::from_str::<Labels>(&labels).map_err(|e| Error::corrupt("labels", e))?,
-        source: source_from_db(&source)?,
-        badges: row.col("badges")?,
-        check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
-    })
+    decode_row(
+        row,
+        "monitors",
+        |row| text_key(row, "id"),
+        |row| {
+            let interval: String = row.col("interval")?;
+            let retries: i64 = row.col("retries")?;
+            let labels: String = row.col("labels")?;
+            let source: String = row.col("source")?;
+            let check: String = row.col("check_json")?;
+            let parts = MonitorParts {
+                id: MonitorId::new(row.col::<String>("id")?),
+                name: row.col("name")?,
+                interval: interval
+                    .parse::<Interval>()
+                    .map_err(|e| Error::corrupt("interval", e))?,
+                retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
+                labels: serde_json::from_str::<Labels>(&labels)
+                    .map_err(|e| Error::corrupt("labels", e))?,
+                source: source_from_db(&source)?,
+                badges: row.col("badges")?,
+                check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
+            };
+            // A row written by hand, restored or saved by an older version
+            // can break the rules the web form and the config file enforce.
+            Monitor::new(parts).map_err(|rule| Error::corrupt("monitors", rule))
+        },
+    )
 }
 
 /// The stored `check_json` `json`, repaired and encoded again, when it no
@@ -117,7 +132,7 @@ fn is_name_violation(e: &sqlx::Error) -> bool {
 /// `e` as [`Error::NameTaken`] when it is a unique violation on the name of
 /// `monitor`.
 fn name_taken(monitor: &Monitor, e: sqlx::Error) -> Error {
-    if is_name_violation(&e) { Error::NameTaken(monitor.name.clone()) } else { e.into() }
+    if is_name_violation(&e) { Error::NameTaken(monitor.name().to_owned()) } else { e.into() }
 }
 
 impl Store {
@@ -167,7 +182,7 @@ impl Store {
         with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(monitor.id.as_str())
-                .bind(&monitor.name)
+                .bind(monitor.name())
                 .bind(&enc.interval)
                 .bind(i64::from(monitor.retries))
                 .bind(&enc.labels)
@@ -194,7 +209,7 @@ impl Store {
                    source = $5, badges = $6, check_json = $7 WHERE id = $8";
         let done = with_pool!(self, pool => {
             sqlx::query(sql)
-                .bind(&monitor.name)
+                .bind(monitor.name())
                 .bind(&enc.interval)
                 .bind(i64::from(monitor.retries))
                 .bind(&enc.labels)
@@ -220,7 +235,7 @@ impl Store {
     /// is not its name, [`Error::NameTaken`] when a UI monitor has the name,
     /// or when the query fails.
     pub async fn upsert_file_monitor(&self, monitor: &Monitor) -> Result<()> {
-        if monitor.source != Source::File || monitor.id.as_str() != monitor.name {
+        if monitor.source != Source::File || monitor.id.as_str() != monitor.name() {
             return Err(Error::NotFromFile(monitor.id.clone()));
         }
         let enc = Encoded::new(monitor)?;
@@ -235,7 +250,7 @@ impl Store {
         let done = with_pool!(self, pool => {
             sqlx::query(sql)
                 .bind(monitor.id.as_str())
-                .bind(&monitor.name)
+                .bind(monitor.name())
                 .bind(&enc.interval)
                 .bind(i64::from(monitor.retries))
                 .bind(&enc.labels)
@@ -247,8 +262,8 @@ impl Store {
         });
         match done {
             Ok(rows) if rows > 0 => Ok(()),
-            Ok(_) => Err(Error::NameTaken(monitor.name.clone())),
-            Err(e) if is_unique_violation(&e) => Err(Error::NameTaken(monitor.name.clone())),
+            Ok(_) => Err(Error::NameTaken(monitor.name().to_owned())),
+            Err(e) if is_unique_violation(&e) => Err(Error::NameTaken(monitor.name().to_owned())),
             Err(e) => Err(e.into()),
         }
     }
@@ -271,20 +286,43 @@ impl Store {
         })
     }
 
-    /// Every monitor, by name.
+    /// Every monitor that decodes, by name. A stored row that does not
+    /// (written by hand, restored, or saved by an older version under looser
+    /// rules) is logged with its row key and left out, so one bad row does
+    /// not take every other monitor down with it. [`Self::monitor`] still
+    /// reports it, and a file monitor's row is rewritten from the config at
+    /// the next sync.
     ///
     /// # Errors
     ///
-    /// When the query fails or a stored monitor no longer decodes.
+    /// When the query fails.
     pub async fn monitors(&self) -> Result<Vec<Monitor>> {
+        let (monitors, skipped) = self.decoded_monitors().await?;
+        for e in skipped {
+            tracing::error!(error = %e, "skipping a stored monitor that does not decode");
+        }
+        Ok(monitors)
+    }
+
+    /// Every monitor that decodes, by name, and the [`Error::Corrupt`] of
+    /// each row that does not.
+    async fn decoded_monitors(&self) -> Result<(Vec<Monitor>, Vec<Error>)> {
         let sql = select_monitors!();
-        let mut monitors = with_pool!(self, pool => {
-            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect::<Result<Vec<_>>>()
-        })?;
+        let decoded: Vec<Result<Monitor>> = with_pool!(self, pool => {
+            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+        });
+        let (mut monitors, mut skipped) = (Vec::new(), Vec::new());
+        for monitor in decoded {
+            match monitor {
+                Ok(monitor) => monitors.push(monitor),
+                Err(e @ Error::Corrupt { .. }) => skipped.push(e),
+                Err(e) => return Err(e),
+            }
+        }
         // Sorted here rather than by the database, whose text order depends
         // on the backend and, on Postgres, the collation.
-        monitors.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        Ok(monitors)
+        monitors.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        Ok((monitors, skipped))
     }
 
     /// Deletes the monitor with `id` together with its beats, state and
@@ -315,7 +353,7 @@ pub(crate) mod tests {
 
     /// A file-sourced TCP monitor named `name`.
     pub fn tcp(name: &str) -> Monitor {
-        Monitor {
+        Monitor::new(MonitorParts {
             id: MonitorId::new(name),
             name: name.to_owned(),
             interval: "30s".parse().unwrap(),
@@ -324,11 +362,12 @@ pub(crate) mod tests {
             source: Source::File,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "db.internal".to_owned(), port: 5432 }),
-        }
+        })
+        .unwrap()
     }
 
     fn http_ui(id: &str, name: &str) -> Monitor {
-        Monitor {
+        Monitor::new(MonitorParts {
             id: MonitorId::new(id),
             name: name.to_owned(),
             interval: "1h 30m".parse().unwrap(),
@@ -345,7 +384,8 @@ pub(crate) mod tests {
                 follow_redirects: FollowRedirects::AnyHost,
                 assertions: vec![],
             }),
-        }
+        })
+        .unwrap()
     }
 
     /// An HTTP monitor with JSON pointer assertions, and its `check_json`
@@ -365,18 +405,16 @@ pub(crate) mod tests {
                 value: serde_json::json!(0),
             },
         ];
-        let monitor = Monitor {
-            check: Check::Http(HttpCheck {
-                url: "https://example.com/health".to_owned(),
-                method: Method::Get,
-                headers: BTreeMap::new(),
-                timeout: "5s".parse().unwrap(),
-                tls: TlsPolicy::Verify,
-                follow_redirects: FollowRedirects::default(),
-                assertions,
-            }),
-            ..http_ui("ui-1", "legacy")
-        };
+        let mut monitor = http_ui("ui-1", "legacy");
+        monitor.check = Check::Http(HttpCheck {
+            url: "https://example.com/health".to_owned(),
+            method: Method::Get,
+            headers: BTreeMap::new(),
+            timeout: "5s".parse().unwrap(),
+            tls: TlsPolicy::Verify,
+            follow_redirects: FollowRedirects::default(),
+            assertions,
+        });
         let stored = serde_json::to_string(&monitor.check)
             .unwrap()
             .replace(r#""pointer":"/status""#, r#""pointer":"status""#)
@@ -407,9 +445,11 @@ pub(crate) mod tests {
             assert_eq!(store.monitor(&a.id).await.unwrap(), Some(a.clone()));
             assert_eq!(store.monitors().await.unwrap(), [a.clone(), b.clone()]);
 
-            b.name = "c".to_owned();
-            b.retries = 5;
-            b.badges = true;
+            let mut parts = b.into_parts();
+            parts.name = "c".to_owned();
+            parts.retries = 5;
+            parts.badges = true;
+            b = Monitor::new(parts).unwrap();
             assert!(store.update_monitor(&b).await.unwrap());
             assert_eq!(store.monitor(&b.id).await.unwrap(), Some(b.clone()));
             assert!(!store.update_monitor(&http_ui("missing", "m")).await.unwrap());
@@ -464,6 +504,47 @@ pub(crate) mod tests {
             assert_matches!(err, Error::Corrupt { column: "check_json", .. });
         }
 
+        async fn a_corrupt_monitor_is_left_out_of_the_list_and_named(db) {
+            let store = db.fresh().await;
+            let fine = tcp("fine");
+            store.insert_monitor(&fine).await.unwrap();
+            let broken = tcp("it's-broken");
+            store.insert_monitor(&broken).await.unwrap();
+            set_check_json(&store, &broken.id, r#"{"carrier-pigeon":{}}"#).await;
+
+            assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
+            let (monitors, skipped) = store.decoded_monitors().await.unwrap();
+            assert_eq!(monitors, [fine]);
+            let [err] = skipped.as_slice() else { panic!("not one skipped row: {skipped:?}") };
+            let Error::Corrupt { row: Some(row), column, .. } = err else {
+                panic!("not a corrupt row: {err}");
+            };
+            assert_eq!(
+                (row.table, row.key.as_str(), *column),
+                ("monitors", "id = 'it''s-broken'", "check_json")
+            );
+            assert!(err.to_string().contains("of the row where id = 'it''s-broken'"), "{err}");
+        }
+
+        async fn a_rule_breaking_row_does_not_hide_the_others(db) {
+            let store = db.fresh().await;
+            let fine = tcp("fine");
+            store.insert_monitor(&fine).await.unwrap();
+            let fast = tcp("fast");
+            store.insert_monitor(&fast).await.unwrap();
+            // Below the 1s minimum, as an older version or a hand edit could store.
+            with_pool!(store, pool => {
+                sqlx::query("UPDATE monitors SET interval = '500ms' WHERE id = $1")
+                    .bind(fast.id.as_str())
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+
+            assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
+            assert_matches!(store.monitor(&fast.id).await, Err(Error::Corrupt { .. }));
+        }
+
         async fn names_are_unique(db) {
             let store = db.fresh().await;
             store.insert_monitor(&tcp("a")).await.unwrap();
@@ -481,14 +562,16 @@ pub(crate) mod tests {
 
         async fn file_monitors_upsert_idempotently_by_name(db) {
             let store = db.fresh().await;
-            let mut api = tcp("api");
+            let api = tcp("api");
             store.upsert_file_monitor(&api).await.unwrap();
             store.upsert_file_monitor(&api).await.unwrap();
-            assert_eq!(store.monitors().await.unwrap(), [api.clone()]);
+            assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&api));
 
-            api.retries = 7;
-            api.badges = true;
-            api.labels.insert("team".to_owned(), "core".to_owned());
+            let mut parts = api.into_parts();
+            parts.retries = 7;
+            parts.badges = true;
+            parts.labels.insert("team".to_owned(), "core".to_owned());
+            let api = Monitor::new(parts).unwrap();
             store.upsert_file_monitor(&api).await.unwrap();
             assert_eq!(store.monitors().await.unwrap(), [api]);
         }

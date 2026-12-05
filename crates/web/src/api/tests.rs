@@ -61,11 +61,10 @@ fn secret_monitor() -> Monitor {
         json!({ "http": { "url": "https://user:hunter2@api.example.com/health" } }),
     )
     .unwrap();
-    Monitor {
-        labels: Labels::from([("team".to_owned(), "core".to_owned())]),
-        check,
-        ..monitor("api")
-    }
+    let mut parts = monitor("api").into_parts();
+    parts.labels = Labels::from([("team".to_owned(), "core".to_owned())]);
+    parts.check = check;
+    Monitor::new(parts).unwrap()
 }
 
 #[tokio::test]

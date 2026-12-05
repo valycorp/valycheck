@@ -128,13 +128,10 @@ async fn set_password(
 /// Turns the admin's TOTP off; false when it was off already.
 #[tokio::main(flavor = "current_thread")]
 async fn disable_totp(settings: &Settings) -> Result<bool, Box<dyn Error>> {
-    let database = settings.database();
-    if let Database::Sqlite(path) = &database
-        && !path.exists()
-    {
-        return Err(format!("no database at {}", path.display()).into());
-    }
-    let store = Store::connect(&database).await?;
+    let store = match settings.database() {
+        Database::Sqlite(path) => app::open_existing_sqlite(&path).await?,
+        database @ Database::Postgres(_) => Store::connect(&database).await?,
+    };
     let result = store.disable_totp().await;
     store.close().await;
     Ok(result?)

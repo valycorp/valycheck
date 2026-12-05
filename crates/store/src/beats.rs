@@ -5,8 +5,8 @@ use valycheck_core::{Beat, Health, MonitorId, Outcome, Verdict};
 use crate::{
     Result, Store,
     codec::{
-        Columns, duration_from_db, duration_to_db, health_from_db, health_to_db, time_from_db,
-        time_to_db,
+        Columns, decode_row, duration_from_db, duration_to_db, health_from_db, health_to_db,
+        int_key, text_key, time_from_db, time_to_db,
     },
 };
 
@@ -21,7 +21,7 @@ const UPSERT_STATE: &str = "INSERT INTO monitor_state (monitor_id, health, attem
 macro_rules! select_beats {
     ($rest:literal) => {
         concat!(
-            "SELECT monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
+            "SELECT id, monitor_id, at, message, latency_us, cert_expires_at, health, attempt \
              FROM beats ",
             $rest
         )
@@ -30,20 +30,29 @@ macro_rules! select_beats {
 pub(crate) use select_beats;
 
 pub(crate) fn decode(row: &impl Columns) -> Result<Beat> {
-    let message: Option<String> = row.col("message")?;
-    let latency: Option<i64> = row.col("latency_us")?;
-    let cert: Option<i64> = row.col("cert_expires_at")?;
-    let health: String = row.col("health")?;
-    Ok(Beat {
-        monitor: MonitorId::new(row.col::<String>("monitor_id")?),
-        at: time_from_db("at", row.col("at")?)?,
-        outcome: Outcome {
-            verdict: message.map_or(Verdict::Up, |reason| Verdict::Down { reason }),
-            latency: latency.map(|us| duration_from_db("latency_us", us)).transpose()?,
-            cert_expires_at: cert.map(|us| time_from_db("cert_expires_at", us)).transpose()?,
+    decode_row(
+        row,
+        "beats",
+        |row| int_key(row, "id"),
+        |row| {
+            let message: Option<String> = row.col("message")?;
+            let latency: Option<i64> = row.col("latency_us")?;
+            let cert: Option<i64> = row.col("cert_expires_at")?;
+            let health: String = row.col("health")?;
+            Ok(Beat {
+                monitor: MonitorId::new(row.col::<String>("monitor_id")?),
+                at: time_from_db("at", row.col("at")?)?,
+                outcome: Outcome {
+                    verdict: message.map_or(Verdict::Up, |reason| Verdict::Down { reason }),
+                    latency: latency.map(|us| duration_from_db("latency_us", us)).transpose()?,
+                    cert_expires_at: cert
+                        .map(|us| time_from_db("cert_expires_at", us))
+                        .transpose()?,
+                },
+                health: health_from_db(&health, row.col("attempt")?)?,
+            })
         },
-        health: health_from_db(&health, row.col("attempt")?)?,
-    })
+    )
 }
 
 impl Store {
@@ -129,11 +138,15 @@ impl Store {
     ///
     /// When the query fails or the stored health no longer decodes.
     pub async fn state(&self, id: &MonitorId) -> Result<Option<Health>> {
-        let sql = "SELECT health, attempt FROM monitor_state WHERE monitor_id = $1";
+        let sql = "SELECT monitor_id, health, attempt FROM monitor_state WHERE monitor_id = $1";
         with_pool!(self, pool => {
             let row = sqlx::query(sql).bind(id.as_str()).fetch_optional(pool).await?;
-            row.map(|row| health_from_db(&row.col::<String>("health")?, row.col("attempt")?))
-                .transpose()
+            row.map(|row| {
+                decode_row(&row, "monitor_state", |row| text_key(row, "monitor_id"), |row| {
+                    health_from_db(&row.col::<String>("health")?, row.col("attempt")?)
+                })
+            })
+            .transpose()
         })
     }
 }

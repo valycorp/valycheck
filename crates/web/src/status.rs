@@ -8,8 +8,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -31,7 +32,9 @@ const MAX_SLUG_CHARS: usize = 64;
 
 /// How long a status page's entries are served from memory before the store
 /// is read again. The page is public, so this bounds the queries anonymous
-/// clients can cause to one read per page per period.
+/// clients can cause to one read per page per period: requests that find a
+/// page's entries stale while another request is reading them wait for that
+/// read and are served its result (see [`EntriesCache`]).
 const ENTRIES_TTL: Duration = Duration::from_secs(10);
 
 /// The status page routes.
@@ -173,25 +176,54 @@ impl fmt::Display for Slug {
 }
 
 /// Each status page's entries as last read from the store, and when.
+///
+/// Keyed by slug, and only configured pages' slugs reach it, so it holds at
+/// most one entry per `[[status_page]]`. An entry is served for
+/// [`ENTRIES_TTL`], then read again; nothing else invalidates it. Each page
+/// has its own async lock, held across the read, so concurrent misses on one
+/// page cause one store read and the others are served its result.
 #[derive(Debug, Default)]
-pub(crate) struct EntriesCache(Mutex<HashMap<Slug, Cached>>);
+pub(crate) struct EntriesCache(Mutex<HashMap<Slug, Slot>>);
+
+/// A page's entries and when they were read, behind the lock a read holds.
+type Slot = Arc<tokio::sync::Mutex<Option<Cached>>>;
 
 /// A page's entries and when they were read.
 type Cached = (Instant, Arc<[Entry]>);
 
 impl EntriesCache {
-    /// `slug`'s entries if they were read less than [`ENTRIES_TTL`] before
-    /// `now`.
-    fn fresh(&self, slug: &Slug, now: Instant) -> Option<Arc<[Entry]>> {
-        let cached = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(slug).cloned();
-        let (read_at, entries) = cached?;
-        (now.saturating_duration_since(read_at) < ENTRIES_TTL).then_some(entries)
+    /// `slug`'s slot, made empty on first use.
+    fn slot(&self, slug: &Slug) -> Slot {
+        #[expect(clippy::expect_used, reason = "a poisoned cache must not serve a public page")]
+        let mut slots = self.0.lock().expect("status page cache mutex poisoned");
+        Arc::clone(slots.entry(slug.clone()).or_default())
     }
 
-    /// Keeps `entries`, read at `read_at`, as `slug`'s.
-    fn keep(&self, slug: &Slug, read_at: Instant, entries: Arc<[Entry]>) {
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.insert(slug.clone(), (read_at, entries));
+    /// `slug`'s entries: those kept if they were read less than
+    /// [`ENTRIES_TTL`] before `now()`, else the result of `read`, kept as
+    /// read at `now()` once it completes. `now()` is asked after the lock is
+    /// held, so a caller that waited out another's read is served its result. Concurrent calls for one slug run `read` once; the others
+    /// wait for it. A failed read keeps nothing, so the next caller reads.
+    async fn get_or_read<E, F>(
+        &self,
+        slug: &Slug,
+        now: impl Fn() -> Instant,
+        read: impl FnOnce() -> F,
+    ) -> Result<Arc<[Entry]>, E>
+    where
+        F: Future<Output = Result<Vec<Entry>, E>>,
+    {
+        let slot = self.slot(slug);
+        let mut cached = slot.lock().await;
+        if let Some((read_at, entries)) = cached.as_ref()
+            && now().saturating_duration_since(*read_at) < ENTRIES_TTL
+        {
+            return Ok(Arc::clone(entries));
+        }
+        let entries: Arc<[Entry]> = read().await?.into();
+        *cached = Some((now(), Arc::clone(&entries)));
+        drop(cached);
+        Ok(entries)
     }
 }
 
@@ -201,16 +233,9 @@ async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) ->
     let Some(page) = state.status_pages.iter().find(|page| page.slug.as_str() == slug) else {
         return views::status::not_found().into_response();
     };
-    let read_at = Instant::now();
-    if let Some(entries) = state.status_cache.fresh(&page.slug, read_at) {
-        return views::status::page(page, &entries).into_response();
-    }
-    match entries(&state.store, page, Timestamp::now()).await {
-        Ok(entries) => {
-            let entries: Arc<[Entry]> = entries.into();
-            state.status_cache.keep(&page.slug, read_at, Arc::clone(&entries));
-            views::status::page(page, &entries).into_response()
-        }
+    let read = || entries(&state.store, page, Timestamp::now());
+    match state.status_cache.get_or_read(&page.slug, Instant::now, read).await {
+        Ok(entries) => views::status::page(page, &entries).into_response(),
         Err(e) => {
             tracing::error!(slug = %page.slug, error = %e, "cannot render a status page");
             views::status::unavailable().into_response()
@@ -224,7 +249,7 @@ async fn entries(
     page: &StatusPage,
     now: Timestamp,
 ) -> valycheck_store::Result<Vec<Entry>> {
-    let selected = store.monitors().await?.into_iter().filter(|m| page.selects(&m.labels));
+    let selected = store.monitors().await?.into_iter().filter(|m| page.selects(m.labels()));
     let mut entries = list::per_monitor(selected, |monitor| async move {
         let status = Status::stored(store, &monitor.id).await?;
         list::row(store, &monitor, status, now).await.map(Entry::from)
@@ -236,10 +261,12 @@ async fn entries(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use valycheck_core::{Check, HttpCheck};
+    use valycheck_core::{Check, HttpCheck, Monitor};
 
     use super::*;
     use crate::router;
@@ -305,14 +332,16 @@ mod tests {
     async fn only_selected_monitors_are_shown_without_a_login() {
         let (state, _dir) = state().await;
         let store = state.store.clone();
-        let mut api = monitor("public-api");
+        let mut api = monitor("public-api").into_parts();
         api.labels = Labels::from([("env".to_owned(), "prod".to_owned())]);
+        let mut api = Monitor::new(api).unwrap();
         api.check = Check::Http(
             toml::from_str::<HttpCheck>(r#"url = "https://secret.internal.example/health""#)
                 .unwrap(),
         );
-        let mut db = monitor("staging-database");
+        let mut db = monitor("staging-database").into_parts();
         db.labels = Labels::from([("env".to_owned(), "staging".to_owned())]);
+        let db = Monitor::new(db).unwrap();
         let unlabelled = monitor("hidden-host");
         for m in [&api, &db, &unlabelled] {
             store.insert_monitor(m).await.unwrap();
@@ -354,16 +383,68 @@ matchers = ["env = prod"]"#,
         assert!(html.contains("first") && !html.contains("second"), "{html}");
     }
 
-    #[test]
-    fn cached_entries_expire_after_the_ttl() {
+    /// Reads `cache`'s `slug` at `now`, counting store reads in `reads`.
+    async fn read_counting(
+        cache: &EntriesCache,
+        slug: &Slug,
+        now: Instant,
+        reads: &AtomicUsize,
+    ) -> Arc<[Entry]> {
+        let read = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            // Suspend mid-read, so concurrent callers find it in flight.
+            tokio::task::yield_now().await;
+            Ok::<_, std::convert::Infallible>(Vec::new())
+        };
+        let Ok(entries) = cache.get_or_read(slug, || now, read).await;
+        entries
+    }
+
+    #[tokio::test]
+    async fn cached_entries_expire_after_the_ttl() {
         let cache = EntriesCache::default();
+        let reads = AtomicUsize::new(0);
         let slug: Slug = "a".parse().unwrap();
         let read_at = Instant::now();
-        cache.keep(&slug, read_at, Arc::new([]));
-        assert!(cache.fresh(&slug, read_at).is_some());
+        read_counting(&cache, &slug, read_at, &reads).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        read_counting(&cache, &slug, read_at, &reads).await;
         let almost = ENTRIES_TTL.checked_sub(Duration::from_millis(1)).unwrap();
-        assert!(cache.fresh(&slug, read_at.checked_add(almost).unwrap()).is_some());
-        assert!(cache.fresh(&slug, read_at.checked_add(ENTRIES_TTL).unwrap()).is_none());
-        assert!(cache.fresh(&"b".parse().unwrap(), read_at).is_none());
+        read_counting(&cache, &slug, read_at.checked_add(almost).unwrap(), &reads).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "fresh within the TTL");
+        read_counting(&cache, &slug, read_at.checked_add(ENTRIES_TTL).unwrap(), &reads).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "read again at the TTL");
+        read_counting(&cache, &"b".parse().unwrap(), read_at, &reads).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 3, "pages are cached apart");
+    }
+
+    #[tokio::test]
+    async fn concurrent_misses_on_an_expired_page_read_the_store_once() {
+        let cache = EntriesCache::default();
+        let reads = AtomicUsize::new(0);
+        let slug: Slug = "a".parse().unwrap();
+        let read_at = Instant::now();
+        let first = read_counting(&cache, &slug, read_at, &reads).await;
+        let expired = read_at.checked_add(ENTRIES_TTL).unwrap();
+        let served = futures_util::future::join_all(
+            (0..8).map(|_| read_counting(&cache, &slug, expired, &reads)),
+        )
+        .await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "one read for the eight misses");
+        assert!(served.iter().all(|entries| Arc::ptr_eq(entries, &served[0])));
+        assert!(!Arc::ptr_eq(&served[0], &first), "the expired entries were replaced");
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_nothing() {
+        let cache = EntriesCache::default();
+        let slug: Slug = "a".parse().unwrap();
+        let now = Instant::now();
+        let failed =
+            cache.get_or_read(&slug, || now, || async { Err::<Vec<Entry>, _>("down") }).await;
+        assert_eq!(failed.err(), Some("down"));
+        let reads = AtomicUsize::new(0);
+        read_counting(&cache, &slug, now, &reads).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "the next caller reads");
     }
 }

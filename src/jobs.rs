@@ -67,7 +67,7 @@ mod tests {
     async fn a_run_rolls_old_beats_up_and_prunes_them() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
-        let monitor = Monitor {
+        let monitor = Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new("db"),
             name: "db".to_owned(),
             interval: "1m".parse().unwrap(),
@@ -76,7 +76,8 @@ mod tests {
             source: Source::File,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
-        };
+        })
+        .unwrap();
         store.insert_monitor(&monitor).await.unwrap();
         let at: Timestamp = "2026-01-01T00:00:30Z".parse().unwrap();
         let outcome = Outcome { verdict: Verdict::Up, latency: None, cert_expires_at: None };
