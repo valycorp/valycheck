@@ -8,6 +8,7 @@ under `/assets/`. Only `.css` and `.js` files are served; this README is not.
 | `app.css` | The one stylesheet | Written for valycheck |
 | `htmx.min.js` | htmx 2.0.11, plus one trailing newline | Vendored, see below |
 | `htmx-ext-sse.min.js` | The htmx SSE extension 2.2.4, plus one trailing newline | Vendored, see below |
+| `basecoat.cdn.min.css` | Basecoat CSS 1.3.0 (the default style, vega), unchanged | Vendored, see below |
 
 ## htmx
 
@@ -43,6 +44,26 @@ Checked the same way as htmx: jsDelivr
 matched the registry's `dist.integrity`, all hash to the upstream sha256 above.
 The one change is again a final newline: `head -c -1 htmx-ext-sse.min.js | sha256sum`
 gives the upstream sha256 back.
+
+## Basecoat CSS
+
+- Version: 1.3.0 (the npm `latest` tag on 2026-12-05)
+- Source: <https://unpkg.com/basecoat-css@1.3.0/dist/basecoat.cdn.min.css>
+- Upstream sha256: `f149b0b6a4357b1b7fd8be4cafe1116d7bb92795195e6cd529d79f6a86cb8d9d`
+- Embedded sha256: the same
+- Licence: MIT, Copyright (c) 2025 Ronan Berder
+
+Checked the same way as htmx: jsDelivr
+(<https://cdn.jsdelivr.net/npm/basecoat-css@1.3.0/dist/basecoat.cdn.min.css>) and
+`package/dist/basecoat.cdn.min.css` inside the npm tarball
+<https://registry.npmjs.org/basecoat-css/-/basecoat-css-1.3.0.tgz>, whose sha512
+matched the registry's `dist.integrity`. The file is unchanged: it already ends
+with a newline.
+
+It is the prebuilt stylesheet: the component classes and the theme variables,
+light in `:root` and dark under `.dark`, as Tailwind compiled them. Nothing in
+it is edited; what valycheck adds or overrides goes in the stylesheets written
+for it.
 
 ## Checksums
 
