@@ -1,10 +1,10 @@
 ---
 id: TASK-0266
 title: 'CONC-5: DNS check reads the system resolver configuration synchronously on every run'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:45'
 labels:
   - code-review-rust
   - concurrency
@@ -31,6 +31,13 @@ dedup_key: 'CONC-5:crates/checks/src/dns.rs:resolver'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No synchronous system-configuration read runs on the executor thread in `dns::run` for the system resolver path: the configuration is read once per process, or the resolver is built under `tokio::task::spawn_blocking`
-- [ ] #2 `the_resolver_never_reads_the_hosts_file` still passes unchanged (no cache, no hosts file), and a test still covers a lookup against a chosen resolver
+- [x] #1 No synchronous system-configuration read runs on the executor thread in `dns::run` for the system resolver path: the configuration is read once per process, or the resolver is built under `tokio::task::spawn_blocking`
+- [x] #2 `the_resolver_never_reads_the_hosts_file` still passes unchanged (no cache, no hosts file), and a test still covers a lookup against a chosen resolver
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0301: the system resolver configuration and options are read once per process into a LazyLock (dns.rs SYSTEM), and system_builder() builds each run's resolver from that copy with the same options builder_tokio() applied. Chosen over spawn_blocking so resolver() stays synchronous and the_resolver_never_reads_the_hosts_file is byte-unchanged. Trade-off accepted as the task describes: a resolv.conf changed while valycheck runs, or unreadable at its first DNS check, is only picked up at restart (a failed read is kept too). ops verify and ops test pass in the wave worktree.
+<!-- SECTION:NOTES:END -->

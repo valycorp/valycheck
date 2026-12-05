@@ -1,10 +1,10 @@
 ---
 id: TASK-0273
 title: 'ARCH-8: lib.rs holds five private helpers, among them certificate code only two modules use'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:45'
 labels:
   - code-review-rust
   - architecture
@@ -35,7 +35,14 @@ dedup_key: 'ARCH-8:crates/checks/src/lib.rs:lib'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `not_after` lives in `crates/checks/src/tls.rs` (or another TLS-concern module) and `http.rs` imports it from there; `lib.rs` no longer defines it
-- [ ] #2 `lib.rs` holds at most two private helpers, or carries a short comment saying why the outcome helpers stay in the root
-- [ ] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+- [x] #1 `not_after` lives in `crates/checks/src/tls.rs` (or another TLS-concern module) and `http.rs` imports it from there; `lib.rs` no longer defines it
+- [x] #2 `lib.rs` holds at most two private helpers, or carries a short comment saying why the outcome helpers stay in the root
+- [x] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0301: not_after moved verbatim from lib.rs to tls.rs as pub(crate), http.rs imports it as crate::tls::not_after, and lib.rs no longer imports jiff or x509-cert. For the four outcome helpers the task's second option was taken: lib.rs carries a short comment saying why they stay in the root (shared vocabulary, four short functions), which keeps the many use crate::{down, up, within} sites outside this wave's file scope untouched. The expiry tests are untouched and pass.
+<!-- SECTION:NOTES:END -->

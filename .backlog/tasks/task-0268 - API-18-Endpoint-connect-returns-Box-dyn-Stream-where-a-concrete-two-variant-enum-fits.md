@@ -1,10 +1,10 @@
 ---
 id: TASK-0268
 title: 'API-18: Endpoint::connect returns Box<dyn Stream> where a concrete two-variant enum fits'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:45'
 labels:
   - code-review-rust
   - api-design
@@ -29,6 +29,13 @@ dedup_key: 'API-18:crates/checks/src/endpoint.rs:Endpoint::connect'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Endpoint::connect` returns a concrete type (an enum over the plain TCP stream and the TLS stream) rather than `Box<dyn Stream>`, and the `Stream` trait is removed or no longer used as a `dyn` target
-- [ ] #2 The TLS expiry is still reported for the secure scheme, and the existing redis, mqtt and websocket TLS tests pass unchanged
+- [x] #1 `Endpoint::connect` returns a concrete type (an enum over the plain TCP stream and the TLS stream) rather than `Box<dyn Stream>`, and the `Stream` trait is removed or no longer used as a `dyn` target
+- [x] #2 The TLS expiry is still reported for the secure scheme, and the existing redis, mqtt and websocket TLS tests pass unchanged
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0301: endpoint.rs replaces the Stream trait and its blanket impl with a two-variant enum Stream { Plain(TcpStream), Tls(Box<TlsStream<TcpStream>>) } implementing AsyncRead and AsyncWrite, with expiry() as a method; connect() returns (Stream, Option<Timestamp>). The TLS variant is boxed because clippy::large_enum_variant is an error in this repo and an unboxed TLS stream also grew every check's future by tens of kilobytes (clippy::large_futures). So plain connections lose their allocation and no connection has a vtable; TLS connections keep one Box. The tuple return is kept so redis.rs and websocket.rs are untouched. The redis, mqtt and websocket TLS tests pass unchanged.
+<!-- SECTION:NOTES:END -->

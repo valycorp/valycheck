@@ -1,10 +1,10 @@
 ---
 id: TASK-0272
 title: 'READ-13: snmp module doc narrates why BER is hand-rolled instead of using a crate'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:45'
 labels:
   - code-review-rust
   - readability
@@ -31,7 +31,14 @@ dedup_key: 'READ-13:crates/checks/src/snmp.rs:snmp'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The `snmp` module doc states what the module does and does not depend on (SNMP v2c `GET`, RFC 3416 value types, no SNMP crate) without the comparison with an SNMP crate's tree
-- [ ] #2 `oids_round_trip_through_ber` and `any_oid_round_trips` pass unchanged
-- [ ] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+- [x] #1 The `snmp` module doc states what the module does and does not depend on (SNMP v2c `GET`, RFC 3416 value types, no SNMP crate) without the comparison with an SNMP crate's tree
+- [x] #2 `oids_round_trip_through_ber` and `any_oid_round_trips` pass unchanged
+- [x] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0301: the snmp module doc now states the end state (BER encoded and decoded here, the GET request and the RFC 3416 value types, no SNMP crate) without the comparison with an SNMP crate's tree. Docs only; the OID round-trip and expiry tests are untouched and pass.
+<!-- SECTION:NOTES:END -->

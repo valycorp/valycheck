@@ -1,10 +1,10 @@
 ---
 id: TASK-0301
 title: 'code-review-plan-wave31'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-05 20:46'
 labels:
   - code-review-wave
 dependencies:
@@ -47,4 +47,10 @@ The DNS check reads the system resolver configuration synchronously on every run
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0302 (crates/checks/src/dns.rs, crates/checks/src/http.rs, crates/checks/src/lib.rs, crates/checks/src/mqtt.rs, crates/checks/src/tls.rs)
+
+Branch: code-review/TASK-0301
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0301
+
+Landed on code-review/run-20261205 by the fan-out runner: all six members Done, pre-merge and integration ops verify clean, fast-forward from d2fd198 to 3cd2dde.
+
 <!-- SECTION:NOTES:END -->

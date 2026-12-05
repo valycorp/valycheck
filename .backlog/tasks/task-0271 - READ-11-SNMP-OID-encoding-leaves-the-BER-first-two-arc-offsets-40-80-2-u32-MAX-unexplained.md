@@ -1,10 +1,10 @@
 ---
 id: TASK-0271
 title: 'READ-11: SNMP OID encoding leaves the BER first-two-arc offsets (40, 80, 2 * u32::MAX) unexplained'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:45'
 labels:
   - code-review-rust
   - readability
@@ -29,7 +29,14 @@ dedup_key: 'READ-11:crates/checks/src/snmp.rs:decode_oid'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `encode_oid` and `decode_oid` document the rule the literals 40 and 80 encode (the first two arcs share one subidentifier: `40 * a + b` under 0 and 1, `80 + b` under 2) and why a decoded first subidentifier is allowed up to `2 * u32::MAX`
-- [ ] #2 `oids_round_trip_through_ber` and `any_oid_round_trips` pass unchanged
-- [ ] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+- [x] #1 `encode_oid` and `decode_oid` document the rule the literals 40 and 80 encode (the first two arcs share one subidentifier: `40 * a + b` under 0 and 1, `80 + b` under 2) and why a decoded first subidentifier is allowed up to `2 * u32::MAX`
+- [x] #2 `oids_round_trip_through_ber` and `any_oid_round_trips` pass unchanged
+- [x] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0301: the doc comments of encode_oid and decode_oid state the X.690 8.19.4 rule (40 * a + b under root arcs 0 and 1, 80 + b under 2, which the same multiplication gives) and why a decoded subidentifier may reach 2 * u32::MAX. The numbers stay inline, as the task allows, next to the text that explains them. No code change; oids_round_trip_through_ber, any_oid_round_trips and the expiry tests are untouched and pass.
+<!-- SECTION:NOTES:END -->
