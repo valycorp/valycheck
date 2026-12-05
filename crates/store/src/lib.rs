@@ -155,9 +155,28 @@ impl Store {
     /// When the file cannot be opened, or a migration or the rewrite of legacy
     /// JSON pointers fails.
     pub async fn open(path: &Path) -> Result<Self> {
+        Self::open_sqlite(path, true).await
+    }
+
+    /// Opens the SQLite database at `path`, which must exist already, and
+    /// brings its schema up to date. Unlike [`Store::open`] it never creates
+    /// the file, so a database that is missing when it is opened is an error
+    /// rather than a new empty one.
+    ///
+    /// # Errors
+    ///
+    /// When the file is missing or cannot be opened, or a migration or the
+    /// rewrite of legacy JSON pointers fails.
+    pub async fn open_existing(path: &Path) -> Result<Self> {
+        Self::open_sqlite(path, false).await
+    }
+
+    /// Opens the SQLite database at `path`, creating it when missing only
+    /// when `create`, and brings its schema up to date.
+    async fn open_sqlite(path: &Path, create: bool) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
+            .create_if_missing(create)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)

@@ -96,13 +96,7 @@ pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>
     let Database::Sqlite(db) = database else {
         return Err(NOT_POSTGRES.into());
     };
-    let exists = db
-        .try_exists()
-        .map_err(|e| format!("cannot look for the database {}: {e}", db.display()))?;
-    if !exists {
-        return Err(format!("no database at {}", db.display()).into());
-    }
-    let store = Store::open(db).await?;
+    let store = crate::app::open_existing_sqlite(db).await?;
     let result = store.backup(dest).await;
     store.close().await;
     Ok(result?)
