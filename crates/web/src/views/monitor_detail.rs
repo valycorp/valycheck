@@ -201,7 +201,7 @@ pub(crate) fn beats(id: &MonitorId, page: &BeatsPage) -> Markup {
                     tr {
                         th scope="col" { "Time" }
                         th scope="col" { "Status" }
-                        th scope="col" { "Latency" }
+                        th scope="col" class="num" { "Latency" }
                         th scope="col" { "Message" }
                     }
                 }

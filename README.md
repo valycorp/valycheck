@@ -4,7 +4,7 @@ valycheck is a self-hosted uptime monitor: one Rust binary and one SQLite file
 (or, optionally, a Postgres database).
 The web UI is server-rendered HTML (maud) with htmx for forms and partial updates
 and Server-Sent Events for live status, styled with [Basecoat](https://basecoatui.com)
-in a light and a dark theme. The only JavaScript is the vendored htmx file and a
+in a light and a dark theme, and set in [B612](https://github.com/polarsys/b612). The only JavaScript is the vendored htmx file and a
 small theme script.
 
 ## Status

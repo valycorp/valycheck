@@ -1,5 +1,5 @@
 //! Static files embedded in the binary: the stylesheets, the theme script,
-//! the vendored Basecoat CSS, htmx and its SSE extension.
+//! the B612 typeface, the vendored Basecoat CSS, htmx and its SSE extension.
 //!
 //! Pages link to [`url`], which carries a content hash in its query (`?v=…`).
 //! A request whose `v` matches the embedded file is cached for a year as
@@ -40,11 +40,12 @@ const REVALIDATE: &str = "no-cache";
 struct Assets;
 
 /// The kinds of file served from `/assets`. Anything else is not found, so files
-/// kept beside the assets (the README) are never served.
+/// kept beside the assets (the README, the font's licence) are never served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Css,
     Js,
+    Font,
 }
 
 impl Kind {
@@ -52,6 +53,7 @@ impl Kind {
         match path.rsplit_once('.')?.1 {
             "css" => Some(Self::Css),
             "js" => Some(Self::Js),
+            "woff2" => Some(Self::Font),
             _ => None,
         }
     }
@@ -60,6 +62,7 @@ impl Kind {
         match self {
             Self::Css => "text/css; charset=utf-8",
             Self::Js => "text/javascript; charset=utf-8",
+            Self::Font => "font/woff2",
         }
     }
 }
@@ -115,21 +118,27 @@ mod tests {
     use axum::response::Response;
     use tower::ServiceExt;
 
-    use super::{Assets, BASECOAT_CSS, HEXLOWER, HTMX, HTMX_SSE, STYLESHEET, THEME_JS, url};
+    use super::{
+        Assets, BASECOAT_CSS, HEXLOWER, HTMX, HTMX_SSE, STYLESHEET, THEME_JS, url, version,
+    };
     use crate::router;
     use crate::test_support::state;
 
-    /// The embedded sha256 recorded in `assets/README.md` for the vendored htmx
-    /// 2.0.11: the upstream file plus the final newline the EOF gate requires.
-    const HTMX_SHA256: &str = "7f14135fe8ee3ed5f1a85fea21ba4dfba8236d697c4f95ab575d1c9091bb06ca";
-    /// The embedded sha256 recorded in `assets/README.md` for the vendored htmx
-    /// SSE extension 2.2.4, again with a final newline.
-    const HTMX_SSE_SHA256: &str =
-        "cd2a733fbe906a4d4f905cc1d8040d0a06504a6ee005bbcfafea8aac157e48fe";
-    /// The embedded sha256 recorded in `assets/README.md` for the vendored
-    /// Basecoat CSS 1.3.0, which needed no change.
-    const BASECOAT_CSS_SHA256: &str =
-        "f149b0b6a4357b1b7fd8be4cafe1116d7bb92795195e6cd529d79f6a86cb8d9d";
+    /// The vendored B612 typeface, regular and bold (see `assets/README.md`).
+    /// Only the stylesheet names them; nothing in Rust does.
+    const FONT_REGULAR: &str = "fonts/b612-400-latin.woff2";
+    const FONT_BOLD: &str = "fonts/b612-700-latin.woff2";
+
+    /// Each vendored file with the embedded sha256 recorded in
+    /// `assets/README.md`. htmx and its SSE extension carry a final newline the
+    /// EOF gate requires; the rest are unchanged.
+    const VENDORED: [(&str, &str); 5] = [
+        (HTMX, "7f14135fe8ee3ed5f1a85fea21ba4dfba8236d697c4f95ab575d1c9091bb06ca"),
+        (HTMX_SSE, "cd2a733fbe906a4d4f905cc1d8040d0a06504a6ee005bbcfafea8aac157e48fe"),
+        (BASECOAT_CSS, "f149b0b6a4357b1b7fd8be4cafe1116d7bb92795195e6cd529d79f6a86cb8d9d"),
+        (FONT_REGULAR, "a96e47feaec40f5b53b6c8e941e87ba7732d7935d47f2a554223585f36c6785d"),
+        (FONT_BOLD, "95f39db174588831100e7e32a0329d4f91952a6c28f2fd91f207951e3a8c6788"),
+    ];
 
     async fn get(uri: &str, if_none_match: Option<&str>) -> Response {
         let mut request = Request::get(uri);
@@ -146,21 +155,23 @@ mod tests {
     }
 
     #[test]
-    fn vendored_htmx_matches_the_pinned_checksum() {
-        let file = Assets::get(HTMX).unwrap();
-        assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), HTMX_SHA256);
+    fn vendored_files_match_their_pinned_checksums() {
+        for (name, sha256) in VENDORED {
+            let file = Assets::get(name).unwrap();
+            assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), sha256, "{name}");
+        }
     }
 
+    /// The stylesheet cannot link a font with [`url`], so it names the version
+    /// itself; a font upgraded without that edit would be cached as stale.
     #[test]
-    fn vendored_htmx_sse_matches_the_pinned_checksum() {
-        let file = Assets::get(HTMX_SSE).unwrap();
-        assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), HTMX_SSE_SHA256);
-    }
-
-    #[test]
-    fn vendored_basecoat_matches_the_pinned_checksum() {
-        let file = Assets::get(BASECOAT_CSS).unwrap();
-        assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), BASECOAT_CSS_SHA256);
+    fn the_stylesheet_loads_the_fonts_by_their_current_version() {
+        let stylesheet =
+            String::from_utf8(Assets::get(STYLESHEET).unwrap().data.into_owned()).unwrap();
+        for name in [FONT_REGULAR, FONT_BOLD] {
+            let reference = format!("url(\"{name}?v={}\")", version(&Assets::get(name).unwrap()));
+            assert!(stylesheet.contains(&reference), "{name} is not loaded as {reference}");
+        }
     }
 
     #[tokio::test]
@@ -171,6 +182,8 @@ mod tests {
             (THEME_JS, "text/javascript; charset=utf-8"),
             (HTMX, "text/javascript; charset=utf-8"),
             (HTMX_SSE, "text/javascript; charset=utf-8"),
+            (FONT_REGULAR, "font/woff2"),
+            (FONT_BOLD, "font/woff2"),
         ] {
             let response = get(&format!("/assets/{name}"), None).await;
             assert_eq!(response.status(), StatusCode::OK, "{name}");
@@ -220,7 +233,12 @@ mod tests {
 
     #[tokio::test]
     async fn other_files_are_not_found() {
-        for uri in ["/assets/README.md", "/assets/missing.css", "/assets/../Cargo.toml"] {
+        for uri in [
+            "/assets/README.md",
+            "/assets/fonts/b612-LICENSE.txt",
+            "/assets/missing.css",
+            "/assets/../Cargo.toml",
+        ] {
             assert_eq!(get(uri, None).await.status(), StatusCode::NOT_FOUND, "{uri}");
         }
     }

@@ -595,6 +595,14 @@ own random token.
   the choice where Basecoat's own switcher keeps it (`themeMode`) and darkens the same way (the `dark` class on
   `<html>`), so the public status pages darken too and the runtime can be vendored later without a change. The policy
   gains `img-src 'self' data:`: Basecoat's stylesheet carries its select chevrons as `data:` images.
+- 2026-12-05: the interface has a design of its own, on top of Basecoat (the same day it moved onto it). It is an instrument:
+  B612 is the face, self-hosted in two files (drawn for aircraft panels, its digits all one width), set at 15px; colour means
+  state and everything else is ink, a navy on cool paper by day and pale on a navy night after; only "down" is a solid block,
+  the other states are tinted lamps with a dot, so a healthy page stays quiet. `app.css` re-values Basecoat's own colour
+  variables, so every component follows without a rule per component. The 24-hour strip is one band (5px bars, a 1px gap,
+  28px tall) and a sparkline is 40px. The font is vendored like the others (three copies checked, hash pinned), and the
+  stylesheet names each font file's content hash itself, since a stylesheet cannot call `assets::url`; a test keeps the two
+  in step. Barlow and IBM Plex Sans were tried on real pages first, and set aside.
 - 2026-12-02: lettre's copy of the SMTP password is accepted (TASK-0177). `Secret` zeroizes on drop, but `Mailer`
   hands lettre a plain `String` in `Credentials`, which the transport keeps for the Mailer's life and frees unwiped.
   Building the transport per send would not help: lettre formats the password into new, unzeroized strings for every

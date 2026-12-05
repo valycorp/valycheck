@@ -1,30 +1,31 @@
 ---
 source: crates/web/src/views/charts.rs
+assertion_line: 377
 expression: render(&mixed())
 ---
-<svg xmlns="http://www.w3.org/2000/svg" class="uptime-bars" role="img" aria-label="Uptime 73.75%" width="38" height="24" viewBox="0 0 38 24">
+<svg xmlns="http://www.w3.org/2000/svg" class="uptime-bars" role="img" aria-label="Uptime 73.75%" width="29" height="28" viewBox="0 0 29 28">
 <title>Uptime 73.75%</title>
-<rect class="bar bar-up" fill="#1f8a4c" x="0" y="0" width="6" height="24" rx="1">
+<rect class="bar bar-up" fill="#1f8a4c" x="0" y="0" width="5" height="28" rx="1">
 <title>2026-11-29 10:00 UTC: 100% up (60 of 60 checks)</title>
 </rect>
-<rect class="bar bar-degraded" fill="#b7791f" x="8" y="0" width="6" height="24" rx="1">
+<rect class="bar bar-degraded" fill="#b7791f" x="6" y="0" width="5" height="28" rx="1">
 <title>2026-11-29 11:00 UTC: 95.00% up (57 of 60 checks)</title>
 </rect>
-<rect class="bar bar-down" fill="#c62f2f" x="16" y="0" width="6" height="24" rx="1">
+<rect class="bar bar-down" fill="#c62f2f" x="12" y="0" width="5" height="28" rx="1">
 <title>2026-11-29 12:00 UTC: 0% up (0 of 60 checks)</title>
 </rect>
-<rect class="bar bar-maintenance" fill="#2f6fdb" x="24" y="0" width="6" height="24" rx="1">
+<rect class="bar bar-maintenance" fill="#2f6fdb" x="18" y="0" width="5" height="28" rx="1">
 <title>2026-11-29 13:00 UTC: maintenance or paused</title>
 </rect>
-<rect class="bar bar-up" fill="#1f8a4c" x="32" y="0" width="6" height="24" rx="1">
+<rect class="bar bar-up" fill="#1f8a4c" x="24" y="0" width="5" height="28" rx="1">
 <title>2026-11-29 14:00 UTC: 100% up (60 of 60 checks)</title>
 </rect>
 </svg>
 
-<svg xmlns="http://www.w3.org/2000/svg" class="sparkline" role="img" aria-label="Response time: mean 147 ms, slowest 250 ms" width="40" height="32" viewBox="0 0 40 32">
+<svg xmlns="http://www.w3.org/2000/svg" class="sparkline" role="img" aria-label="Response time: mean 147 ms, slowest 250 ms" width="40" height="40" viewBox="0 0 40 40">
 <title>Response time: mean 147 ms, slowest 250 ms</title>
-<path class="spark-line" fill="none" stroke="#2f6fdb" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d="M4 18.8 L12 2">
+<path class="spark-line" fill="none" stroke="#2f6fdb" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d="M4 23.6 L12 2">
 </path>
-<circle class="spark-dot" fill="#2f6fdb" cx="36" cy="19.9" r="1.5">
+<circle class="spark-dot" fill="#2f6fdb" cx="36" cy="25" r="1.5">
 </circle>
 </svg>

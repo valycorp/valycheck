@@ -2,23 +2,105 @@
    (basecoat.cdn.min.css). No build step.
    Basecoat styles its components (btn, card, badge, table, field, alert) and
    resets the bare elements, inside cascade layers; the rules here are outside
-   them, so they always win over Basecoat's. */
+   them, so they always win over Basecoat's.
+
+   The theme: an instrument. B612 was drawn for aircraft panels and its digits
+   are all one width. Colour means state (up, down, pending, maintenance);
+   everything that is not a state is ink: a navy on cool paper by day, pale on
+   a navy night after. Only "down" is a solid block, so a healthy page is
+   quiet. Each block below re-values Basecoat's own variables, so every
+   component follows. */
+
+@font-face {
+    font-family: "B612";
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url("fonts/b612-400-latin.woff2?v=a96e47feaec40f5b") format("woff2");
+}
+
+@font-face {
+    font-family: "B612";
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url("fonts/b612-700-latin.woff2?v=95f39db174588831") format("woff2");
+}
 
 :root {
     color-scheme: light;
-    /* Health colours: the charts, the status badges and the status banner. */
-    --up: #1f8a4c;
-    --down: #c62f2f;
-    --pending: #b7791f;
-    --maintenance: #2f6fdb;
+    --font-sans: "B612", system-ui, sans-serif;
+    --radius: 6px;
+
+    /* Basecoat's colours: paper, ink, and the line between them. */
+    --background: #f4f6fa;
+    --foreground: #121c30;
+    --card: #ffffff;
+    --card-foreground: #121c30;
+    --popover: #ffffff;
+    --popover-foreground: #121c30;
+    --primary: #121c30;
+    --primary-foreground: #ffffff;
+    --secondary: #e7ebf2;
+    --secondary-foreground: #121c30;
+    --muted: #eceff5;
+    --muted-foreground: #56637b;
+    --accent: #e2e7f0;
+    --accent-foreground: #121c30;
+    --destructive: #b3261e;
+    --border: #d5dbe6;
+    --input: #b9c3d3;
+    --ring: #2b52c9;
+
+    /* The states. The first of each pair colours the marks (bars, lamps);
+       the second is the ink that reads well on its tint. */
+    --up: #0f7a4f;
+    --up-ink: #08623c;
+    --down: #b3261e;
+    --down-ink: #ffffff;
+    --pending: #8a5600;
+    --pending-ink: #6f4500;
+    --maintenance: #2b52c9;
+    --maintenance-ink: #1f42ae;
+    --none-ink: #44506a;
 }
 
 .dark {
     color-scheme: dark;
-    --up: #3fbf75;
-    --down: #f06464;
-    --pending: #e0a840;
-    --maintenance: #6ea2ff;
+    --background: #0f1727;
+    --foreground: #e8edf6;
+    --card: #17202f;
+    --card-foreground: #e8edf6;
+    --popover: #17202f;
+    --popover-foreground: #e8edf6;
+    --primary: #e8edf6;
+    --primary-foreground: #121c30;
+    --secondary: #253044;
+    --secondary-foreground: #e8edf6;
+    --muted: #1d283a;
+    --muted-foreground: #98a6bd;
+    --accent: #2a3850;
+    --accent-foreground: #e8edf6;
+    --destructive: #f26a5b;
+    --border: #2a3547;
+    --input: #35425a;
+    --ring: #8fb0ff;
+
+    /* Lighter marks on the night; "down" turns solid, so its ink goes dark. */
+    --up: #3fc489;
+    --up-ink: #3fc489;
+    --down: #f26a5b;
+    --down-ink: #0f1727;
+    --pending: #eab049;
+    --pending-ink: #eab049;
+    --maintenance: #8fb0ff;
+    --maintenance-ink: #8fb0ff;
+    --none-ink: #a7b4c9;
+}
+
+/* B612 runs a little wide: 15px reads like 16 in a narrower face. */
+html {
+    font-size: 93.75%;
 }
 
 main {
@@ -28,14 +110,15 @@ main {
 }
 
 main h1 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    font-size: 1.75rem;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.015em;
 }
 
 main :is(section, article) > h2 {
     font-size: 1rem;
-    font-weight: 600;
+    font-weight: 700;
 }
 
 /* A page's sections, and their blocks, one under the other. */
@@ -49,8 +132,9 @@ main :is(section, article) > .btn {
     align-self: flex-start;
 }
 
-/* Text links; buttons, badges and tabs are links too, and say so their way. */
-main a:not(.btn, .badge, nav *) {
+/* Text links; buttons, badges and tabs are links too, and say so their way,
+   and a row's name is its link. */
+main a:not(.btn, .badge, nav *, .name > *) {
     text-decoration: underline;
     text-underline-offset: 3px;
 }
@@ -64,21 +148,33 @@ code {
     color: var(--muted-foreground);
 }
 
-/* Status badges: solid, in the colour of the health. Dark mode uses lighter
-   colours, so their text is dark. */
-.badge-up { background-color: var(--up); }
-.badge-down { background-color: var(--down); }
-.badge-pending { background-color: var(--pending); }
-.badge-maintenance { background-color: var(--maintenance); }
-.badge-paused,
-.badge-none { background-color: var(--muted-foreground); }
-
+/* Status badges are lamps: a dot and a word in the colour of the health.
+   Only "down" is solid. */
 .badge:is(.badge-up, .badge-down, .badge-pending, .badge-maintenance, .badge-paused, .badge-none) {
-    color: #ffffff;
+    gap: 0.4rem;
+    padding-inline: 0.5rem 0.7rem;
+    color: var(--ink);
+    background-color: color-mix(in oklab, var(--lamp) 13%, transparent);
 }
 
-.dark .badge:is(.badge-up, .badge-down, .badge-pending, .badge-maintenance, .badge-paused, .badge-none) {
-    color: #000000;
+.badge:is(.badge-up, .badge-down, .badge-pending, .badge-maintenance, .badge-paused, .badge-none)::before {
+    content: "";
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.badge-up { --lamp: var(--up); --ink: var(--up-ink); }
+.badge-down { --lamp: var(--down); --ink: var(--down-ink); }
+.badge-pending { --lamp: var(--pending); --ink: var(--pending-ink); }
+.badge-maintenance { --lamp: var(--maintenance); --ink: var(--maintenance-ink); }
+.badge-paused,
+.badge-none { --lamp: var(--muted-foreground); --ink: var(--none-ink); }
+
+.badge:is(.badge-down) {
+    background-color: var(--down);
 }
 
 /* Charts carry their light colours as attributes; a page's stylesheet wins. */
@@ -89,7 +185,37 @@ code {
 .bar-none { fill: var(--border); }
 .spark-line,
 .spark-dot {
-    stroke: var(--chart-2);
+    stroke: var(--maintenance);
+}
+
+/* Tables: names carry the weight, numbers line up under right-aligned
+   headings, and a row has room for its strip of the day. */
+.table :is(td, th) {
+    padding-inline: 0.75rem;
+}
+
+.table th {
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.table tbody tr {
+    height: 3.1rem;
+}
+
+.table .num {
+    text-align: right;
+}
+
+.table .name a {
+    color: var(--foreground);
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.table .name a:hover {
+    text-decoration: underline;
 }
 
 /* Cards hold their own padding: what is inside needs none. */
@@ -184,10 +310,11 @@ fieldset > .btn {
     gap: 0.5rem;
 }
 
-/* The site header. */
+/* The site header: a white band over the tinted page. */
 
 .site-header {
     border-bottom: 1px solid var(--border);
+    background: var(--card);
 }
 
 .site-header nav {
@@ -207,17 +334,22 @@ fieldset > .btn {
 }
 
 .site-header a {
-    color: inherit;
+    color: var(--muted-foreground);
     font-size: 0.875rem;
+    font-weight: 500;
     text-decoration: none;
 }
 
-.site-header a:hover {
-    color: var(--muted-foreground);
+.site-header a:hover,
+.site-header .brand {
+    color: var(--foreground);
 }
 
 .brand {
+    margin-right: 0.5rem;
+    font-size: 1.125rem;
     font-weight: 700;
+    letter-spacing: -0.015em;
 }
 
 .theme-toggle {
@@ -397,11 +529,11 @@ pre {
     padding: 0.75rem 1rem;
     border-radius: var(--radius);
     color: #ffffff;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .dark .overall {
-    color: #000000;
+    color: var(--background);
 }
 
 .overall-up { background: var(--up); }
