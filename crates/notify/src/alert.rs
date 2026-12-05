@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use jiff::Timestamp;
-use valycheck_core::{Check, Health, Labels, Monitor, Transition};
+use valycheck_core::{Health, Labels, Monitor, Transition};
 
 /// The `alertname` of a monitor that is down.
 pub const ALERTNAME_DOWN: &str = "MonitorDown";
@@ -118,29 +118,11 @@ pub fn alert_labels(monitor: &Monitor) -> Labels {
     for (name, value) in [
         ("alertname", ALERTNAME_DOWN),
         ("monitor", monitor.name.as_str()),
-        ("kind", check_kind(&monitor.check)),
+        ("kind", monitor.check.kind()),
     ] {
         labels.insert(name.to_owned(), value.to_owned());
     }
     labels
-}
-
-const fn check_kind(check: &Check) -> &'static str {
-    match check {
-        Check::Http(_) => "http",
-        Check::Tcp(_) => "tcp",
-        Check::Dns(_) => "dns",
-        Check::Ping(_) => "ping",
-        Check::Push(_) => "push",
-        Check::Postgres(_) => "postgres",
-        Check::Mysql(_) => "mysql",
-        Check::Redis(_) => "redis",
-        Check::Docker(_) => "docker",
-        Check::Smtp(_) => "smtp",
-        Check::Snmp(_) => "snmp",
-        Check::Mqtt(_) => "mqtt",
-        Check::WebSocket(_) => "websocket",
-    }
 }
 
 /// One alert: a monitor down from `started_at`, until `ended_at` once
