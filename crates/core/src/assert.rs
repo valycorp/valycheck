@@ -168,14 +168,15 @@ fn shown(value: &Value) -> String {
 
 fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), DownReason> {
     let symbol = symbol(op);
-    let quoted = shown(actual);
     match holds(op, actual, expected) {
         Some(true) => Ok(()),
-        Some(false) => {
-            Err(DownReason::new(format!("{subject} is {quoted}, expected {symbol} {expected}")))
-        }
+        Some(false) => Err(DownReason::new(format!(
+            "{subject} is {}, expected {symbol} {expected}",
+            shown(actual)
+        ))),
         None => Err(DownReason::new(format!(
-            "{subject} is {quoted}, which cannot be compared with {symbol} {expected}"
+            "{subject} is {}, which cannot be compared with {symbol} {expected}",
+            shown(actual)
         ))),
     }
 }
