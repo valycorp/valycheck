@@ -131,7 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn push_is_passive() {
-        let check = Check::Push(PushCheck { token: "t".into(), grace: None });
+        let check = Check::Push(PushCheck::new("t0ken-0123456789".into()).unwrap());
         assert!(reason(&run(&check).await).contains("passive"));
     }
 }

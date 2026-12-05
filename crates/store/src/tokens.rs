@@ -7,7 +7,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::codec::{Columns, time_from_db, time_to_db};
+use crate::codec::{Columns, decode_row, int_key, time_from_db, time_to_db};
 use crate::{Error, Result, Store};
 use jiff::Timestamp;
 
@@ -132,20 +132,29 @@ macro_rules! select_tokens {
 }
 
 fn decode(row: &impl Columns) -> Result<ApiToken> {
-    let names = scope_names(&row.col::<String>("scopes")?)?;
-    let scopes = names
-        .iter()
-        .map(|name| name.parse::<Scope>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| Error::corrupt("scopes", e))?;
-    let last_used_at: Option<i64> = row.col("last_used_at")?;
-    Ok(ApiToken {
-        id: row.col("id")?,
-        name: row.col("name")?,
-        scopes,
-        created_at: time_from_db("created_at", row.col("created_at")?)?,
-        last_used_at: last_used_at.map(|us| time_from_db("last_used_at", us)).transpose()?,
-    })
+    decode_row(
+        row,
+        "api_tokens",
+        |row| int_key(row, "id"),
+        |row| {
+            let names = scope_names(&row.col::<String>("scopes")?)?;
+            let scopes = names
+                .iter()
+                .map(|name| name.parse::<Scope>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| Error::corrupt("scopes", e))?;
+            let last_used_at: Option<i64> = row.col("last_used_at")?;
+            Ok(ApiToken {
+                id: row.col("id")?,
+                name: row.col("name")?,
+                scopes,
+                created_at: time_from_db("created_at", row.col("created_at")?)?,
+                last_used_at: last_used_at
+                    .map(|us| time_from_db("last_used_at", us))
+                    .transpose()?,
+            })
+        },
+    )
 }
 
 impl Store {
@@ -221,14 +230,17 @@ impl Store {
     pub async fn any_token_allows(&self, scope: Scope) -> Result<bool> {
         // Read in Rust: the two backends take a JSON array apart differently,
         // and the table holds a handful of rows.
-        let sql = "SELECT scopes FROM api_tokens";
-        let stored: Vec<String> =
-            with_pool!(self, pool => sqlx::query_scalar(sql).fetch_all(pool).await?);
-        for scopes in &stored {
-            if scope_names(scopes)?.iter().any(|name| name == scope.as_str()) {
-                return Ok(true);
+        let sql = "SELECT id, scopes FROM api_tokens";
+        with_pool!(self, pool => {
+            for row in &sqlx::query(sql).fetch_all(pool).await? {
+                let names = decode_row(row, "api_tokens", |row| int_key(row, "id"), |row| {
+                    scope_names(&row.col::<String>("scopes")?)
+                })?;
+                if names.iter().any(|name| name == scope.as_str()) {
+                    return Ok(true);
+                }
             }
-        }
+        });
         Ok(false)
     }
 

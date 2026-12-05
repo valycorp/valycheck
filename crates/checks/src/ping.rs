@@ -172,7 +172,7 @@ async fn resolve(host: &str, timeout: Duration) -> Result<IpAddr, ResolveError> 
 }
 
 /// [`resolve`] with the name lookup passed in, so a test can stand in a
-/// lookup whose timing it controls. `lookup` is not polled when `host` is an
+/// lookup whose answer and timing it controls. `lookup` is not polled when `host` is an
 /// IP address.
 async fn resolve_with<A>(
     host: &str,
@@ -295,20 +295,26 @@ mod tests {
         assert_eq!(reason, "ICMP type 1 code 0 from 2001:db8::1");
     }
 
-    /// A name that never resolves (RFC 6761): the check is down before it
-    /// opens a socket.
+    /// A name that never resolves (RFC 6761). The tests hand
+    /// [`resolve_with`] the lookup's answer, so none asks the system's
+    /// resolver.
     const UNRESOLVABLE: &str = "valycheck-test.invalid";
 
     #[tokio::test]
-    async fn an_unresolvable_host_is_down() {
-        let check = PingCheck { host: UNRESOLVABLE.into(), count: NonZero::<u8>::MIN };
-        let outcome = run(&check, Duration::from_secs(10)).await;
-        let reason = reason(&outcome);
-        assert!(
-            reason.starts_with(&format!("cannot resolve {UNRESOLVABLE}: "))
-                || reason == format!("{UNRESOLVABLE} resolves to no address"),
-            "{reason}"
-        );
+    async fn a_failed_lookup_is_down() {
+        let failed = io::Error::other("no such host");
+        let lookup = std::future::ready(Err::<std::vec::IntoIter<SocketAddr>, _>(failed));
+        let err = resolve_with(UNRESOLVABLE, Duration::from_secs(10), lookup).await.unwrap_err();
+        let outcome = down(err.to_string());
+        assert_eq!(reason(&outcome), format!("cannot resolve {UNRESOLVABLE}: no such host"));
+    }
+
+    #[tokio::test]
+    async fn a_lookup_with_no_address_is_down() {
+        let lookup = std::future::ready(Ok(Vec::<SocketAddr>::new().into_iter()));
+        let err = resolve_with(UNRESOLVABLE, Duration::from_secs(10), lookup).await.unwrap_err();
+        let outcome = down(err.to_string());
+        assert_eq!(reason(&outcome), format!("{UNRESOLVABLE} resolves to no address"));
     }
 
     /// The lookup never completes, so only the deadline can end it: a real

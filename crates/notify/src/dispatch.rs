@@ -66,29 +66,66 @@ pub trait Notifier: Send + Sync + 'static {
 }
 
 /// What the dispatcher stores: alerts and the notification log.
+///
+/// The dispatcher never retries a failed store call and never stops on one:
+/// it logs the error and carries on with what it holds in memory, as each
+/// method's `# Errors` section says.
 pub trait AlertStore: Send + Sync + 'static {
     /// Stores `alert` of `monitor`, a new one or the end of a stored one.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the write fails. The dispatcher logs it and
+    /// keeps the alert's new state in memory only, grouped and notified as
+    /// usual; it is not retried, so a restart loses that state.
     fn save_alert(
         &self,
         monitor: &MonitorId,
         alert: &Alert,
     ) -> impl Future<Output = valycheck_store::Result<()>> + Send;
     /// Every alert still firing.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the read fails. The dispatcher reads this once
+    /// at start; on an error it logs it and starts with no open alerts: the
+    /// alerts the store holds as firing are not grouped or notified by this
+    /// run of the dispatcher.
     fn open_alerts(
         &self,
     ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Alert)>>> + Send;
     /// The latest alert of each of `fingerprints` that has one.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the read fails. The dispatcher reads this once
+    /// at start, for alerts resolved since a receiver was last told they
+    /// fired; on an error it logs it and those receivers are not told of the
+    /// resolution.
     fn latest_alerts(
         &self,
         fingerprints: &[Fingerprint],
     ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Alert)>>> + Send;
     /// Appends `send` to the notification log.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the write fails. The dispatcher logs it and
+    /// still keeps a successful send in memory, so the group is not notified
+    /// again before its next interval, but a restart does not see the send.
+    /// It is not retried.
     fn record_send(
         &self,
         send: &SendLog,
     ) -> impl Future<Output = valycheck_store::Result<()>> + Send;
     /// The latest successful send of each receiver and group that still
     /// reported something firing.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the read fails. The dispatcher reads this once
+    /// at start; on an error it logs it and starts with an empty log, so
+    /// every group with firing alerts is notified again.
     fn last_sends(&self) -> impl Future<Output = valycheck_store::Result<Vec<SendLog>>> + Send;
 }
 
@@ -254,7 +291,9 @@ impl DispatchHandle {
     }
 
     /// Resolves `monitor`'s open alert, if any, at `at`, and returns once
-    /// the resolved alert is stored. For a monitor that enters maintenance,
+    /// the dispatcher has handled it: the resolved alert is stored, or the
+    /// store write failed and was logged, the alert then resolved in memory
+    /// only (see [`AlertStore::save_alert`]). For a monitor that enters maintenance,
     /// is paused or is removed: none of those emits a transition, and leaving
     /// them starts again from up, so without this its alert would fire
     /// forever. A monitor about to be deleted is resolved first, so the
@@ -262,7 +301,8 @@ impl DispatchHandle {
     ///
     /// # Errors
     ///
-    /// [`Stopped`] when the dispatcher has stopped.
+    /// [`Stopped`] when the dispatcher has stopped. A failed store write is
+    /// not an error here: the dispatcher logs it and this returns `Ok`.
     pub async fn resolve(&self, monitor: &MonitorId, at: Timestamp) -> Result<(), Stopped> {
         let (done, stored) = oneshot::channel();
         self.inputs.send(Input::Resolve(monitor.clone(), at, done)).await.map_err(|_| Stopped)?;

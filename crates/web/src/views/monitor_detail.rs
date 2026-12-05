@@ -83,11 +83,11 @@ pub(crate) fn page(detail: &Detail<'_>) -> Markup {
     let content = html! {
         article.monitor-detail hx-ext="sse" sse-connect=(events_url(&monitor.id)) {
             header.detail-header {
-                h1 { (monitor.name) }
+                h1 { (monitor.name()) }
                 a.btn href={ (path) "/edit" } data-variant="outline" { "Edit" }
                 p.meta {
                     span.badge data-variant="outline" { (monitor.check.kind()) }
-                    @for (key, value) in &monitor.labels {
+                    @for (key, value) in monitor.labels() {
                         " "
                         span.badge data-variant="outline" { (key) "=" (value) }
                     }
@@ -100,7 +100,7 @@ pub(crate) fn page(detail: &Detail<'_>) -> Markup {
             (beats(&monitor.id, detail.beats))
         }
     };
-    layout::page(&monitor.name, None, &content)
+    layout::page(monitor.name(), None, &content)
 }
 
 /// The status block's content: health, last check, latency and, for an HTTP

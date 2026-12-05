@@ -16,6 +16,10 @@ use valycheck_core::{DnsCheck, Outcome, RecordType};
 
 use crate::{down, up, within};
 
+/// The most of the answer set a down reason quotes, in bytes: the server
+/// chooses how large its answer is.
+const MAX_SHOWN: usize = 256;
+
 /// Looks up the check's name and judges the answer.
 pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
     let record = wire_type(check.record);
@@ -92,8 +96,18 @@ fn failure(check: &DnsCheck, record: WireType, answers: &[String]) -> Option<Str
         .map(String::as_str)
         .collect();
     (!missing.is_empty()).then(|| {
-        format!("{record} answer for {name} ({}) lacks {}", answers.join(", "), missing.join(", "))
+        format!("{record} answer for {name} ({}) lacks {}", shown(answers), missing.join(", "))
     })
+}
+
+/// `answers` joined with `, `, cut to [`MAX_SHOWN`] bytes at a character
+/// boundary and marked with `…` when cut.
+fn shown(answers: &[String]) -> String {
+    let all = answers.join(", ");
+    match all.get(..all.floor_char_boundary(MAX_SHOWN)) {
+        Some(cut) if cut.len() < all.len() => format!("{cut}…"),
+        _ => all,
+    }
 }
 
 fn same(answer: &str, expected: &str) -> bool {
@@ -122,7 +136,7 @@ const fn wire_type(record: RecordType) -> WireType {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::{assert_matches, net::Ipv4Addr};
 
     use hickory_resolver::proto::{
         op::{Message, Metadata, ResponseCode},
@@ -246,7 +260,7 @@ mod tests {
         let server = silent.local_addr().unwrap();
         let dns = check(server, "www.example.test.", RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
-        assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{outcome:?}");
+        assert_matches!(outcome.verdict, Verdict::Down { .. });
     }
 
     /// A name the system hosts file maps to an IPv4 address, other than the
@@ -275,7 +289,7 @@ mod tests {
         let server = silent.local_addr().unwrap();
         let dns = check(server, &name, RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
-        assert!(matches!(outcome.verdict, Verdict::Down { .. }), "{name}: {outcome:?}");
+        assert_matches!(outcome.verdict, Verdict::Down { .. }, "{name}");
     }
 
     /// Both kinds of resolver the check builds skip the hosts file, so a
@@ -303,5 +317,28 @@ mod tests {
         let dns = check("127.0.0.1:53".parse().unwrap(), "x.test.", RecordType::A, &[]);
         let reason = failure(&dns, WireType::A, &[]).unwrap();
         assert_eq!(reason, "no A records for x.test.");
+    }
+
+    #[test]
+    fn a_large_answer_set_is_cut_in_the_reason() {
+        let dns = check("127.0.0.1:53".parse().unwrap(), "big.test.", RecordType::Txt, &["wanted"]);
+        let answers: Vec<String> =
+            (0..1000).map(|i| format!("record {i} {}", "é".repeat(50))).collect();
+        let reason = failure(&dns, WireType::TXT, &answers).unwrap();
+        let frame = "TXT answer for big.test. (…) lacks wanted";
+        assert!(
+            reason.len() <= MAX_SHOWN.saturating_add(frame.len()),
+            "{} bytes: {reason}",
+            reason.len()
+        );
+        assert!(reason.starts_with("TXT answer for big.test. (record 0 é"), "{reason}");
+        assert!(reason.ends_with("…) lacks wanted"), "{reason}");
+    }
+
+    #[test]
+    fn a_small_answer_set_is_quoted_whole() {
+        assert_eq!(shown(&["a".to_owned(), "b".to_owned()]), "a, b");
+        let exact = "x".repeat(MAX_SHOWN);
+        assert_eq!(shown(std::slice::from_ref(&exact)), exact);
     }
 }

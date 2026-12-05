@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{
+    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
+};
 use serde::Deserialize;
 use valycheck_core::Interval;
 
@@ -34,19 +36,63 @@ impl fmt::Debug for Headers {
 }
 
 impl TryFrom<BTreeMap<String, String>> for Headers {
-    type Error = String;
+    type Error = HeaderError;
 
     fn try_from(headers: BTreeMap<String, String>) -> Result<Self, Self::Error> {
         let mut map = HeaderMap::new();
         for (name, value) in headers {
-            let header = HeaderName::try_from(name.as_str())
-                .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
-            let mut value = HeaderValue::try_from(value)
-                .map_err(|e| format!("invalid value for header {name:?}: {e}"))?;
+            let header = match HeaderName::try_from(name.as_str()) {
+                Ok(header) => header,
+                Err(source) => return Err(HeaderError::Name { name, source }),
+            };
+            let mut value = match HeaderValue::try_from(value) {
+                Ok(value) => value,
+                Err(source) => return Err(HeaderError::Value { name, source }),
+            };
             value.set_sensitive(true);
             map.insert(header, value);
         }
         Ok(Self(map))
+    }
+}
+
+/// Why a header map is not valid [`Headers`]. The message names the header
+/// and never quotes its value, which may be a token; the http crate's error
+/// is the source.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum HeaderError {
+    /// `name` is not a valid header name.
+    Name {
+        /// The header name as written.
+        name: String,
+        /// Why the http crate refused it.
+        source: InvalidHeaderName,
+    },
+    /// The value of header `name` is not a valid header value.
+    Value {
+        /// The header name as written.
+        name: String,
+        /// Why the http crate refused the value.
+        source: InvalidHeaderValue,
+    },
+}
+
+impl fmt::Display for HeaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name { name, .. } => write!(f, "invalid header name {name:?}"),
+            Self::Value { name, .. } => write!(f, "invalid value for header {name:?}"),
+        }
+    }
+}
+
+impl std::error::Error for HeaderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Name { source, .. } => Some(source),
+            Self::Value { source, .. } => Some(source),
+        }
     }
 }
 
@@ -322,6 +368,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_header_is_a_typed_error_that_never_shows_the_value() {
+        let bad_name = BTreeMap::from([("a b".to_owned(), "c".to_owned())]);
+        let err = Headers::try_from(bad_name).unwrap_err();
+        assert!(matches!(&err, HeaderError::Name { name, .. } if name == "a b"), "{err:?}");
+        assert!(std::error::Error::source(&err).is_some());
+        let bad_value = BTreeMap::from([("x-token".to_owned(), "s3cret\n".to_owned())]);
+        let err = Headers::try_from(bad_value).unwrap_err();
+        assert!(matches!(&err, HeaderError::Value { name, .. } if name == "x-token"), "{err:?}");
+        assert!(!err.to_string().contains("s3cret"), "{err}");
+    }
+
+    #[test]
     fn config_fields_parse_and_are_checked() {
         let hook = receiver("http://h", "");
         assert_eq!((hook.timeout(), hook.retries.get()), (DEFAULT_TIMEOUT, 2));
@@ -334,8 +392,8 @@ mod tests {
         for (extra, needle) in [
             (", retries = 6", "maximum 5"),
             (", timeout = \"0s\"", "greater than zero"),
-            (", headers = { \"a b\" = \"c\" }", "invalid header name"),
-            (", headers = { a = \"line\\nbreak\" }", "invalid value for header"),
+            (", headers = { \"a b\" = \"c\" }", "invalid header name \"a b\""),
+            (", headers = { a = \"line\\nbreak\" }", "invalid value for header \"a\""),
             (", basic_auth = { username = \"u\" }", "missing field `password`"),
         ] {
             let toml =

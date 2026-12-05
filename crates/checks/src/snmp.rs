@@ -46,6 +46,10 @@ const VERSION_2C: i64 = 1;
 /// The largest datagram read.
 const MAX_DATAGRAM: usize = 65_535;
 
+/// The most arcs of an agent's OID a down reason quotes: a datagram can hold
+/// an OID of tens of thousands of arcs.
+const MAX_SHOWN_ARCS: usize = 32;
+
 /// The error-status names of RFC 3416, by value.
 const ERROR_STATUS: [&str; 19] = [
     "noError",
@@ -209,7 +213,7 @@ fn response(datagram: &[u8], id: i32, oid: &Oid) -> Result<Value, Error> {
     let mut varbind = Reader(varbinds.expect(tag::SEQUENCE)?);
     let answered = decode_oid(varbind.expect(tag::OID)?)?;
     if answered != oid.arcs() {
-        return Err(Error::OtherObject(dotted(&answered)));
+        return Err(Error::OtherObject(shown(&answered)));
     }
     let (tag, bytes) = varbind.read()?;
     value(tag, bytes)
@@ -279,12 +283,13 @@ fn encode_oid(arcs: &[u32]) -> Vec<u8> {
         [a, b, rest @ ..] => (u64::from(*a).saturating_mul(40).saturating_add(u64::from(*b)), rest),
         _ => (0, arcs),
     };
+    let subidentifiers = std::iter::once(first).chain(rest.iter().copied().map(u64::from));
     let mut out = Vec::new();
-    for arc in std::iter::once(first).chain(rest.iter().copied().map(u64::from)) {
+    for subidentifier in subidentifiers {
         // Seven bits per byte, least significant group first, the high bit set
         // on all but the last byte sent.
         let mut groups = Vec::new();
-        let mut remaining = arc;
+        let mut remaining = subidentifier;
         loop {
             let high = if groups.is_empty() { 0 } else { 0x80 };
             groups.push(u8::try_from(remaining & 0x7f).unwrap_or_default() | high);
@@ -356,6 +361,14 @@ fn dotted(arcs: &[u32]) -> String {
     arcs.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
+/// `arcs` dotted, cut to [`MAX_SHOWN_ARCS`] and marked with `…` when cut.
+fn shown(arcs: &[u32]) -> String {
+    match arcs.get(..MAX_SHOWN_ARCS) {
+        Some(head) if head.len() < arcs.len() => format!("{}…", dotted(head)),
+        _ => dotted(arcs),
+    }
+}
+
 /// `bytes` as `0x` and two lower-case hex digits each.
 fn hex(bytes: &[u8]) -> String {
     let mut text = String::from("0x");
@@ -404,7 +417,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{assert_matches, sync::Arc};
 
     use proptest::{collection::vec, prelude::*};
     use valycheck_core::{Cmp, SnmpExpect, Verdict};
@@ -421,8 +434,13 @@ mod tests {
     /// A response to request `id` with `status`, binding `oid` to the
     /// encoded `value`.
     fn answer(id: i32, status: i64, oid: &Oid, value: &[u8]) -> Vec<u8> {
+        answer_arcs(id, status, oid.arcs(), value)
+    }
+
+    /// [`answer`] for any arcs, even more than an [`Oid`] allows.
+    fn answer_arcs(id: i32, status: i64, arcs: &[u32], value: &[u8]) -> Vec<u8> {
         let varbind =
-            tlv(tag::SEQUENCE, &[tlv(tag::OID, &encode_oid(oid.arcs())), value.to_vec()].concat());
+            tlv(tag::SEQUENCE, &[tlv(tag::OID, &encode_oid(arcs)), value.to_vec()].concat());
         let pdu = [integer(id.into()), integer(status), integer(0), tlv(tag::SEQUENCE, &varbind)]
             .concat();
         let message =
@@ -545,17 +563,36 @@ mod tests {
             message(&answer(7, 0, &sys, &tlv(0x47, &[])), 7),
             "the value has an unknown type 0x47"
         );
-        assert!(matches!(response(&answer(8, 0, &sys, &null), 7, &sys), Err(Error::OtherRequest)));
+        assert_matches!(response(&answer(8, 0, &sys, &null), 7, &sys), Err(Error::OtherRequest));
         let full = answer(7, 0, &sys, &integer(1));
         for len in 0..full.len() {
             let cut = full.get(..len).unwrap();
-            assert!(matches!(response(cut, 7, &sys), Err(Error::Malformed)), "{len}");
+            assert_matches!(response(cut, 7, &sys), Err(Error::Malformed), "{len}");
         }
         // A v1 message, and a request echoed back, are not v2c responses.
         let v1 = [integer(0), full.get(5..).unwrap().to_vec()].concat();
-        assert!(matches!(response(&tlv(tag::SEQUENCE, &v1), 7, &sys), Err(Error::Malformed)));
+        assert_matches!(response(&tlv(tag::SEQUENCE, &v1), 7, &sys), Err(Error::Malformed));
         let echoed = request(7, "public", &sys);
-        assert!(matches!(response(&echoed, 7, &sys), Err(Error::Malformed)));
+        assert_matches!(response(&echoed, 7, &sys), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn a_long_answered_oid_is_cut_in_the_reason() {
+        let sys = oid("1.3.6.1.2.1.1.3.0");
+        let arcs = [vec![1, 3], vec![u32::MAX; 10_000]].concat();
+        let datagram = answer_arcs(7, 0, &arcs, &tlv(tag::NULL, &[]));
+        let err = response(&datagram, 7, &sys).unwrap_err();
+        assert_matches!(&err, Error::OtherObject(_));
+        let text = err.to_string();
+        let longest_arc = u32::MAX.to_string().len().saturating_add(1);
+        let frame = "the answer is for another object, …";
+        assert!(
+            text.len() <= MAX_SHOWN_ARCS.saturating_mul(longest_arc).saturating_add(frame.len()),
+            "{} bytes: {text}",
+            text.len()
+        );
+        assert!(text.starts_with("the answer is for another object, 1.3.4294967295."), "{text}");
+        assert!(text.ends_with(".4294967295…"), "{text}");
     }
 
     /// An agent on a local port that answers each request with `value` (an

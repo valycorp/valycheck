@@ -25,7 +25,7 @@ use valycheck_core::{LatencyHistogram, MonitorId, Rollup};
 use crate::{
     Error, Pool, Result, Store,
     beats::decode,
-    codec::{Columns, duration_from_db, time_from_db, time_to_db},
+    codec::{Columns, decode_row, duration_from_db, int_key, text_key, time_from_db, time_to_db},
 };
 
 const MINUTE_US: i64 = 60_000_000;
@@ -73,6 +73,15 @@ macro_rules! per_level {
 }
 
 impl Level {
+    /// The table holding the level's buckets, as [`per_level!`] names it.
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Minutely => "rollup_minutely",
+            Self::Hourly => "rollup_hourly",
+            Self::Daily => "rollup_daily",
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::Minutely => "minutely",
@@ -190,20 +199,28 @@ macro_rules! select_rollups_from {
     };
 }
 
-fn decode_rollup(row: &impl Columns) -> Result<(String, i64, Rollup)> {
-    let counts: Vec<u32> = serde_json::from_str(&row.col::<String>("latency")?)
-        .map_err(|e| Error::corrupt("latency", e))?;
-    let counts = counts.try_into().map_err(|counts: Vec<u32>| {
-        Error::corrupt("latency", format!("{} histogram buckets", counts.len()))
-    })?;
-    let rollup = Rollup {
-        up: count(row, "up")?,
-        down: count(row, "down")?,
-        excluded: count(row, "excluded")?,
-        latency_total: duration_from_db("latency_total_us", row.col("latency_total_us")?)?,
-        latency: LatencyHistogram::from_counts(counts),
-    };
-    Ok((row.col("monitor_id")?, row.col("bucket")?, rollup))
+/// A bucket's key: its monitor and start, unique together.
+fn bucket_key(row: &impl Columns) -> Result<String> {
+    Ok(format!("{} AND {}", text_key(row, "monitor_id")?, int_key(row, "bucket")?))
+}
+
+/// A row of `level`'s table, read with [`select_rollups_from!`].
+fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollup)> {
+    decode_row(row, level.table(), bucket_key, |row| {
+        let counts: Vec<u32> = serde_json::from_str(&row.col::<String>("latency")?)
+            .map_err(|e| Error::corrupt("latency", e))?;
+        let counts = counts.try_into().map_err(|counts: Vec<u32>| {
+            Error::corrupt("latency", format!("{} histogram buckets", counts.len()))
+        })?;
+        let rollup = Rollup {
+            up: count(row, "up")?,
+            down: count(row, "down")?,
+            excluded: count(row, "excluded")?,
+            latency_total: duration_from_db("latency_total_us", row.col("latency_total_us")?)?,
+            latency: LatencyHistogram::from_counts(counts),
+        };
+        Ok((row.col("monitor_id")?, row.col("bucket")?, rollup))
+    })
 }
 
 type Buckets = BTreeMap<(String, i64), Rollup>;
@@ -301,7 +318,7 @@ macro_rules! rollup_steps {
             .await?;
             let mut buckets = Buckets::new();
             for row in &rows {
-                let (monitor, bucket, rollup) = decode_rollup(row)?;
+                let (monitor, bucket, rollup) = decode_rollup(row, source)?;
                 buckets.entry((monitor, floor(bucket, width))).or_default().merge(&rollup);
             }
             Ok(buckets)
@@ -559,8 +576,10 @@ impl Store {
                 .await?
                 .iter()
                 .map(|row| {
-                    let (_, start, rollup) = decode_rollup(row)?;
-                    Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+                    decode_row(row, level.table(), bucket_key, |row| {
+                        let (_, start, rollup) = decode_rollup(row, level)?;
+                        Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+                    })
                 })
                 .collect()
         })
@@ -906,7 +925,12 @@ pub(crate) mod tests {
             sqlx::query(sql).bind(T0).execute(pool).await.unwrap();
         });
             let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
-            assert_matches!(chart, Err(Error::Corrupt { column: "latency", .. }));
+            let err = chart.unwrap_err();
+            assert_matches!(err, Error::Corrupt { column: "latency", .. });
+            assert!(
+                err.to_string().contains(&format!("`rollup_daily.latency` of the row where monitor_id = 'a' AND bucket = {T0}:")),
+                "{err}"
+            );
         }
     }
 

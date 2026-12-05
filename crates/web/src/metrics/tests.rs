@@ -6,8 +6,8 @@ use axum::http::{Method, Request, StatusCode, header};
 use jiff::Timestamp;
 use tower::ServiceExt;
 use valycheck_core::{
-    Beat, Check, Health, HttpCheck, Labels, Monitor, MonitorId, Outcome, PingCheck, PushCheck,
-    Source, TcpCheck, TlsPolicy, Verdict,
+    Beat, Check, Health, HttpCheck, Monitor, MonitorId, Outcome, PingCheck, PushCheck, Source,
+    TcpCheck, TlsPolicy, Verdict,
 };
 
 use valycheck_store::Scope;
@@ -54,7 +54,7 @@ fn at(second: i64) -> Timestamp {
 }
 
 fn monitor(name: &str, labels: &[(&str, &str)], check: Check) -> Monitor {
-    Monitor {
+    Monitor::new(valycheck_core::MonitorParts {
         id: MonitorId::new(name),
         name: name.to_owned(),
         interval: "30s".parse().unwrap(),
@@ -63,7 +63,8 @@ fn monitor(name: &str, labels: &[(&str, &str)], check: Check) -> Monitor {
         source: Source::File,
         badges: false,
         check,
-    }
+    })
+    .unwrap()
 }
 
 fn beat(
@@ -112,7 +113,8 @@ async fn monitors_snapshot() {
         &[],
         Check::Ping(PingCheck { host: "10.0.0.1".to_owned(), count: std::num::NonZero::<u8>::MIN }),
     );
-    let cron = monitor("cron", &[], Check::Push(PushCheck { token: "t".to_owned(), grace: None }));
+    let cron =
+        monitor("cron", &[], Check::Push(PushCheck::new("t0ken-0123456789".to_owned()).unwrap()));
     for m in [&api, &db, &fresh, &cron] {
         store.insert_monitor(m).await.unwrap();
     }
@@ -152,17 +154,9 @@ async fn requests_are_counted_by_matched_route() {
 }
 
 #[test]
-fn series_labels_skip_names_the_config_would_reject() {
-    // A monitor that bypassed config validation (as a UI monitor might).
-    let mut m = monitor("m", &[], Check::Tcp(TcpCheck { host: "h".to_owned(), port: 1 }));
-    m.labels = Labels::from([
-        ("kind".to_owned(), "x".to_owned()),
-        ("state".to_owned(), "x".to_owned()),
-        ("__meta".to_owned(), "x".to_owned()),
-        ("a-b".to_owned(), "1".to_owned()),
-        ("a.b".to_owned(), "2".to_owned()),
-        ("9z".to_owned(), "3".to_owned()),
-    ]);
+fn series_labels_follow_monitor_and_kind_under_their_prometheus_names() {
+    let check = Check::Tcp(TcpCheck { host: "h".to_owned(), port: 1 });
+    let m = monitor("m", &[("a-b", "1"), ("9z", "3")], check);
     let labels = series_labels(&m);
     let names: Vec<&str> = labels.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["monitor", "kind", "_9z", "a_b"]);

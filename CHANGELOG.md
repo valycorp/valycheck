@@ -2,6 +2,51 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.3](https://github.com/valycorp/valycheck/compare/c3c79d6151415e9fa37309e274d0b7701a08c396..v0.2.3) - 2026-12-05
+#### Bug Fixes
+- (**checks**) cap the SNMP OID quoted for an answer about another object - ([6ca3897](https://github.com/valycorp/valycheck/commit/6ca38975bb457ac60d735039f8f2eee08b85b01f)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) cap the DNS answers quoted in a down reason - ([ed9d356](https://github.com/valycorp/valycheck/commit/ed9d3569f59abc73e72e58a486f9643a14d58cfa)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**checks**) drop Endpoint's derived Debug, which printed the URL password - ([7f1e0b2](https://github.com/valycorp/valycheck/commit/7f1e0b25a963e1c17bf9d56d9f0e2f37942683d7)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**config**) do not echo a rejected metrics token in the startup error - ([366640c](https://github.com/valycorp/valycheck/commit/366640cb7a7cf01c29c29a72017bb29182cf5c1e)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**core**) address CodeRabbit review (round 3) - ([4121abf](https://github.com/valycorp/valycheck/commit/4121abf971fd896866a89208944bd6b31ee162a9)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**core**) cap the received value quoted in an expectation's down reason - ([5d74e22](https://github.com/valycorp/valycheck/commit/5d74e228483ead0dddc28c7ae2c473e19083f9e0)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) give HttpUrl, Retries and Headers typed errors that never echo secrets - ([143881b](https://github.com/valycorp/valycheck/commit/143881b51699a0aa18793207906a21d8f66ab198)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) print render and TLS error causes once in an error chain - ([cc5314d](https://github.com/valycorp/valycheck/commit/cc5314d3590baf43c9255fe53ef868c6e39bda44)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**scheduler**) stop the process when the stored monitors cannot be loaded - ([9f638bb](https://github.com/valycorp/valycheck/commit/9f638bbe5430424154a9a72af4cab1443658c112)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) leave a monitor row that does not decode out of the list - ([a4ad25f](https://github.com/valycorp/valycheck/commit/a4ad25f012fc6557c604dcdb022fb81f1fe41b40)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) name the row of a chart bucket whose start does not decode - ([5fa4c45](https://github.com/valycorp/valycheck/commit/5fa4c458b4fe046b5219d222b015d67061d49cd8)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) name the table and row key in corrupt-row errors - ([d89f639](https://github.com/valycorp/valycheck/commit/d89f6391e04208a0312c611444c777c3e1472521)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) open an existing SQLite database instead of checking for it first - ([3b68924](https://github.com/valycorp/valycheck/commit/3b689249de93f7b5be2e3d4a3eda97b0e28220e3)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) coalesce status page cache misses and propagate mutex poison - ([8a38fa3](https://github.com/valycorp/valycheck/commit/8a38fa38936fd5c373fb59f977f83c4d012d1639)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) zeroize the TOTP key and stop it being Clone - ([e8a7ac8](https://github.com/valycorp/valycheck/commit/e8a7ac8bc148868bc6f12ec58ccd475a9141e76f)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) keep the metrics bearer token out of AppState's Debug - ([b914d34](https://github.com/valycorp/valycheck/commit/b914d34cceecb533b0745173df5671928d5c25bc)) - [@rsvalerio](https://github.com/rsvalerio)
+- address CodeRabbit review (round 1) - ([4780d24](https://github.com/valycorp/valycheck/commit/4780d24d949308b28c541c2886bea731718dc28d)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Documentation
+- (**notify**) document AlertStore errors and how the dispatcher handles them - ([e0b6d12](https://github.com/valycorp/valycheck/commit/e0b6d1212c488507d8cb5413879a55bb69e3302a)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Tests
+- (**checks**) test ping lookup failures through an injected lookup - ([ce0e8dc](https://github.com/valycorp/valycheck/commit/ce0e8dc2cf3b1adb1aefc92f3cbd50fe3773be8d)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**core**) state the step transition property without step's own expression - ([b51bfb9](https://github.com/valycorp/valycheck/commit/b51bfb91003fbe355b1531ab17398c9023d99757)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) test the PGSSLMODE TLS decision through the shipped code - ([d33dd8e](https://github.com/valycorp/valycheck/commit/d33dd8e577425a70f13ab1bc121dda2c440a0cf4)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Refactoring
+- (**backup**) spell the backup count NonZero<usize> - ([b440593](https://github.com/valycorp/valycheck/commit/b440593b5926f493755bb9e124cc163e9903ba91)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**core**) enforce check and monitor rules by construction - ([de2e51f](https://github.com/valycorp/valycheck/commit/de2e51fcf19b03b1257461911653bbe752de02e9)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) take the alert kind label from Check::kind - ([fd98ab6](https://github.com/valycorp/valycheck/commit/fd98ab64272e1cc698f0e0e4739cd577ed5ed130)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) share one percent-encoding helper across the views - ([4088896](https://github.com/valycorp/valycheck/commit/4088896eac38af6c561dcec780b8aadf4b85bcdc)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) close TASK-0231, TASK-0232 and TASK-0233 - ([2bef739](https://github.com/valycorp/valycheck/commit/2bef7395e6a04037ff3047598c4c6365969b381b)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) file the flaky valycheck-checks test seen during the run - ([4017dd3](https://github.com/valycorp/valycheck/commit/4017dd3e249bd52181b4effa6162950b8df7501b)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 19 - ([109bb63](https://github.com/valycorp/valycheck/commit/109bb639822840d489012da8106de9d4d09a2184)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 23 - ([772dcb7](https://github.com/valycorp/valycheck/commit/772dcb70e7fb4b64a554f78866159a3213dcd012)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 24 - ([d7e06da](https://github.com/valycorp/valycheck/commit/d7e06daa85de69975ad5a62c0791a0374aece98a)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 25 - ([de277c8](https://github.com/valycorp/valycheck/commit/de277c80529cdea03649d62c5de212c5daea5cff)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 21 - ([d01f2c5](https://github.com/valycorp/valycheck/commit/d01f2c5e389d9cb94bfefc558db0c549739aa1d7)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 22 - ([5fc2c03](https://github.com/valycorp/valycheck/commit/5fc2c030bfb0564bc479be118470e9b55a4bc909)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 20 - ([311962d](https://github.com/valycorp/valycheck/commit/311962d05dfca7adda9ec0baffc6c494cb44e335)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) file code-review-rust findings and triage them into waves 19-25 - ([d62336e](https://github.com/valycorp/valycheck/commit/d62336e86bebe592f6487b8014ce989f2e7e9f40)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close TASK-0194, the first release on forge v0.9.0 - ([c3c79d6](https://github.com/valycorp/valycheck/commit/c3c79d6151415e9fa37309e274d0b7701a08c396)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.2.2](https://github.com/valycorp/valycheck/compare/9c818e9cb789f931a093f147fcca6559740fa29f..v0.2.2) - 2026-12-03
 #### Bug Fixes
 - (**web**) link the new monitor form from the monitor list - ([85aaab4](https://github.com/valycorp/valycheck/commit/85aaab4905304295da56b434a8063bd1fa0d0531)) - [@rsvalerio](https://github.com/rsvalerio)

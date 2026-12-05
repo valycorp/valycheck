@@ -146,8 +146,8 @@ pub(crate) async fn row(
     let day = merged(&buckets);
     Ok(Row {
         id: monitor.id.clone(),
-        name: monitor.name.clone(),
-        labels: monitor.labels.clone(),
+        name: monitor.name().to_owned(),
+        labels: monitor.labels().clone(),
         health: status.health,
         latency: status.latency,
         uptime: day.uptime_percent(),
@@ -232,8 +232,9 @@ mod tests {
     async fn list_renders_grouped_rows_with_status_latency_and_uptime() {
         let (state, _dir) = state().await;
         let store = state.store.clone();
-        let mut api = monitor("api");
+        let mut api = monitor("api").into_parts();
         api.labels = Labels::from([("team".to_owned(), "core".to_owned())]);
+        let api = Monitor::new(api).unwrap();
         store.insert_monitor(&api).await.unwrap();
         store.insert_monitor(&monitor("db <primary>")).await.unwrap();
         let now = Timestamp::now();
@@ -284,8 +285,9 @@ mod tests {
     async fn page(uri: &str, monitors: Fleet<'_>) -> (StatusCode, String) {
         let (state, _dir) = state().await;
         for &(name, labels, health) in monitors {
-            let mut m = monitor(name);
+            let mut m = monitor(name).into_parts();
             m.labels = labels.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
+            let m = Monitor::new(m).unwrap();
             state.store.insert_monitor(&m).await.unwrap();
             state.store.set_state(&m.id, health).await.unwrap();
         }
