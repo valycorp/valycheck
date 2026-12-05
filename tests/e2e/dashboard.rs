@@ -98,7 +98,7 @@ fn list_status(list: &str, name: &str) -> Option<String> {
 
 /// The text of the first status pill in `html`.
 fn pill_text(html: &str) -> Option<String> {
-    let pill = html.split("class=\"pill ").nth(1)?;
+    let pill = html.split("class=\"badge badge-").nth(1)?;
     let text = pill.split_once('>')?.1.split_once('<')?.0;
     Some(text.to_owned())
 }

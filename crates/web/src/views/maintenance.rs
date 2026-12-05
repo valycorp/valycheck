@@ -33,9 +33,9 @@ pub(crate) fn page(page: &Page<'_>, flash: Option<&Flash>) -> Markup {
             }
             h2 { "From valycheck.toml (" (page.file.iter().count()) ")" }
             @if page.file.is_empty() {
-                p.empty { "No windows in valycheck.toml." }
+                p.hint { "No windows in valycheck.toml." }
             } @else {
-                table.monitor-table {
+                table.table {
                     thead { tr {
                         th scope="col" { "State" }
                         th scope="col" { "Name" }
@@ -51,9 +51,9 @@ pub(crate) fn page(page: &Page<'_>, flash: Option<&Flash>) -> Markup {
             }
             h2 { "Added here (" (page.stored.len()) ")" }
             @if page.stored.is_empty() {
-                p.empty { "No windows added here." }
+                p.hint { "No windows added here." }
             } @else {
-                table.monitor-table {
+                table.table {
                     thead { tr {
                         th scope="col" { "State" }
                         th scope="col" { "Name" }
@@ -77,9 +77,9 @@ pub(crate) fn page(page: &Page<'_>, flash: Option<&Flash>) -> Markup {
 
 fn state(active: bool, ended: bool) -> Markup {
     let (class, text) = match (active, ended) {
-        (true, _) => ("pill pill-maintenance", "Active"),
-        (false, true) => ("pill pill-none", "Ended"),
-        (false, false) => ("pill pill-none", "Scheduled"),
+        (true, _) => ("badge badge-maintenance", "Active"),
+        (false, true) => ("badge badge-none", "Ended"),
+        (false, false) => ("badge badge-none", "Scheduled"),
     };
     html! { span class=(class) { (text) } }
 }
@@ -90,7 +90,7 @@ fn matchers(matchers: &[String]) -> Markup {
             "All monitors"
         } @else {
             @for matcher in matchers {
-                span.label { (matcher) }
+                span.badge data-variant="outline" { (matcher) }
                 " "
             }
         }
@@ -121,7 +121,9 @@ fn stored_row(id: i64, window: &StoredWindow, now: Timestamp) -> Markup {
             td.time { (format_time(window.ends_at)) }
             td {
                 form method="post" action={ "/maintenance/" (id) "/delete" } {
-                    button type="submit" { "Delete" }
+                    button.btn type="submit" data-variant="destructive" data-size="sm" {
+                        "Delete"
+                    }
                 }
             }
         }
@@ -134,23 +136,34 @@ fn add_form(form: &WindowForm) -> Markup {
             h2 { "Add a one-off window" }
             form method="post" action=(PATH) {
                 fieldset {
-                    label for="name" { "Name" }
-                    input #name type="text" name="name" required value=(form.name);
-                    label for="matchers" { "Matchers" }
-                    textarea #matchers name="matchers" rows="3" { (form.matchers) }
-                    p.hint {
-                        "One per line, such as " code { "team = db" } " or " code { "env != prod" }
-                        ", over a monitor's labels and its name (" code { "monitor" } "). None covers every monitor."
+                    div.field {
+                        label for="name" { "Name" }
+                        input #name type="text" name="name" required value=(form.name);
                     }
-                    label for="start" { "Start" }
-                    input #start type="datetime-local" name="start" required value=(form.start);
-                    label for="end" { "End" }
-                    input #end type="datetime-local" name="end" required value=(form.end);
-                    label for="timezone" { "Time zone" }
-                    input #timezone type="text" name="timezone" value=(form.timezone);
-                    p.hint { "An IANA name such as Europe/Lisbon; start and end are local times there. Recurring windows are set in valycheck.toml." }
+                    div.field {
+                        label for="matchers" { "Matchers" }
+                        textarea #matchers name="matchers" rows="3" { (form.matchers) }
+                        p {
+                            "One per line, such as " code { "team = db" } " or "
+                            code { "env != prod" } ", over a monitor's labels and its name ("
+                            code { "monitor" } "). None covers every monitor."
+                        }
+                    }
+                    div.field {
+                        label for="start" { "Start" }
+                        input #start type="datetime-local" name="start" required value=(form.start);
+                    }
+                    div.field {
+                        label for="end" { "End" }
+                        input #end type="datetime-local" name="end" required value=(form.end);
+                    }
+                    div.field {
+                        label for="timezone" { "Time zone" }
+                        input #timezone type="text" name="timezone" value=(form.timezone);
+                        p { "An IANA name such as Europe/Lisbon; start and end are local times there. Recurring windows are set in valycheck.toml." }
+                    }
                 }
-                button type="submit" { "Add window" }
+                button.btn type="submit" { "Add window" }
             }
         }
     }

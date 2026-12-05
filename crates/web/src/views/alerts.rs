@@ -10,7 +10,7 @@ use maud::{Markup, html};
 use valycheck_notify::TEST_GROUP_KEY;
 use valycheck_store::{SendRecord, StoredAlert};
 
-use super::layout;
+use super::layout::{self, FlashKind, alert};
 use super::monitor_form::monitor_path;
 use crate::alerts::{EVENTS_URL, ReceiverInfo};
 
@@ -42,7 +42,7 @@ pub(crate) fn page(alerts: &Alerts, now: Timestamp) -> Markup {
         section.alerts hx-ext="sse" sse-connect=(EVENTS_URL) {
             header.alerts-header {
                 h1 { "Alerts" }
-                p { a href="/receivers" { "Receivers" } }
+                a.btn href="/receivers" data-variant="outline" { "Receivers" }
             }
             @for (name, markup) in sections(alerts, now) {
                 section id={ "alerts-" (name) } sse-swap=(name) { (markup) }
@@ -66,9 +66,9 @@ fn section(title: &str, empty: &str, alerts: &[StoredAlert], now: Timestamp) -> 
     html! {
         h2 { (title) " (" (alerts.len()) ")" }
         @if alerts.is_empty() {
-            p.empty { (empty) }
+            p.hint { (empty) }
         } @else {
-            table.monitor-table {
+            table.table {
                 thead {
                     tr {
                         th scope="col" { "State" }
@@ -91,9 +91,9 @@ fn section(title: &str, empty: &str, alerts: &[StoredAlert], now: Timestamp) -> 
 fn row(alert: &StoredAlert, now: Timestamp) -> Markup {
     let name = alert.labels.get("monitor").map_or(alert.monitor.as_str(), String::as_str);
     let (class, state) = if alert.ended_at.is_some() {
-        ("pill pill-up", "Resolved")
+        ("badge badge-up", "Resolved")
     } else {
-        ("pill pill-down", "Firing")
+        ("badge badge-down", "Firing")
     };
     html! {
         tr {
@@ -101,11 +101,11 @@ fn row(alert: &StoredAlert, now: Timestamp) -> Markup {
             td.name { a href=(monitor_path(&alert.monitor)) { (name) } }
             td {
                 @for (key, value) in alert.labels.iter().filter(|(k, _)| !SHOWN_APART.contains(&k.as_str())) {
-                    span.label { (key) "=" (value) }
+                    span.badge data-variant="outline" { (key) "=" (value) }
                     " "
                 }
             }
-            td.message { (alert.annotations.get("summary").map_or("", String::as_str)) }
+            td.wrap { (alert.annotations.get("summary").map_or("", String::as_str)) }
             td.time { (format_time(alert.started_at)) }
             td.time { (alert.ended_at.map_or_else(|| "–".to_owned(), format_time)) }
             td.num { (format_span(alert.started_at, alert.ended_at.unwrap_or(now))) }
@@ -142,7 +142,7 @@ pub(crate) fn receivers_page(cards: &[Markup]) -> Markup {
             h1 { "Receivers" }
             p.hint { "Receivers are configured in " code { "valycheck.toml" } "." }
             @if cards.is_empty() {
-                p.empty { "No receivers configured: alerts show on the " a href="/alerts" { "alerts page" } " only." }
+                p.hint { "No receivers configured: alerts show on the " a href="/alerts" { "alerts page" } " only." }
             }
             @for card in cards { (card) }
         }
@@ -155,33 +155,38 @@ pub(crate) fn receivers_page(cards: &[Markup]) -> Markup {
 pub(crate) fn receiver_card(card: &ReceiverCard<'_>) -> Markup {
     let receiver = card.receiver;
     html! {
-        section.receiver {
-            h2 { (receiver.name) }
-            p.meta {
-                span.kind { (receiver.kind) }
-                " "
-                span.target { (receiver.target) }
+        section.card.receiver {
+            header {
+                h2 { (receiver.name) }
+                p {
+                    span.badge data-variant="outline" { (receiver.kind) }
+                    " "
+                    span.target { (receiver.target) }
+                }
+                form.card-action hx-post="/receivers/test" hx-target="closest .receiver"
+                    hx-swap="outerHTML" {
+                    input type="hidden" name="receiver" value=(receiver.name);
+                    button.btn type="submit" data-variant="outline" { "Send test" }
+                }
             }
-            form hx-post="/receivers/test" hx-target="closest .receiver" hx-swap="outerHTML" {
-                input type="hidden" name="receiver" value=(receiver.name);
-                button type="submit" { "Send test" }
-            }
-            @if let Some(result) = &card.result { (test_result(result)) }
-            h3 { "Send history" }
-            @if card.sends.is_empty() {
-                p.empty { "Nothing sent yet." }
-            } @else {
-                table.monitor-table {
-                    thead {
-                        tr {
-                            th scope="col" { "Time" }
-                            th scope="col" { "Result" }
-                            th scope="col" { "Notification" }
-                            th scope="col" { "Error" }
+            section {
+                @if let Some(result) = &card.result { (test_result(result)) }
+                h3 { "Send history" }
+                @if card.sends.is_empty() {
+                    p.hint { "Nothing sent yet." }
+                } @else {
+                    table.table {
+                        thead {
+                            tr {
+                                th scope="col" { "Time" }
+                                th scope="col" { "Result" }
+                                th scope="col" { "Notification" }
+                                th scope="col" { "Error" }
+                            }
                         }
-                    }
-                    tbody {
-                        @for send in card.sends { (send_row(send)) }
+                        tbody {
+                            @for send in card.sends { (send_row(send)) }
+                        }
                     }
                 }
             }
@@ -191,21 +196,20 @@ pub(crate) fn receiver_card(card: &ReceiverCard<'_>) -> Markup {
 
 fn test_result(result: &TestResult) -> Markup {
     match result {
-        TestResult::Sent => {
-            html! { div.flash.flash-success role="status" { "Test notification sent." } }
-        }
+        TestResult::Sent => alert(FlashKind::Success, "Test notification sent."),
         TestResult::Failed(error) => {
-            html! { div.flash.flash-error role="alert" { "Test notification failed: " (error) } }
+            alert(FlashKind::Error, &format!("Test notification failed: {error}"))
         }
-        TestResult::Unavailable => {
-            html! { div.flash.flash-error role="alert" { "Test notifications are not available." } }
-        }
+        TestResult::Unavailable => alert(FlashKind::Error, "Test notifications are not available."),
     }
 }
 
 fn send_row(send: &SendRecord) -> Markup {
-    let (class, result) =
-        if send.error.is_some() { ("pill pill-down", "Failed") } else { ("pill pill-up", "Sent") };
+    let (class, result) = if send.error.is_some() {
+        ("badge badge-down", "Failed")
+    } else {
+        ("badge badge-up", "Sent")
+    };
     html! {
         tr {
             td.time { (format_time(send.at)) }
@@ -216,10 +220,10 @@ fn send_row(send: &SendRecord) -> Markup {
                 } @else {
                     (send.firing.len()) " firing, " (send.resolved.len()) " resolved"
                     " "
-                    span.label { (send.group_key) }
+                    span.badge data-variant="outline" { (send.group_key) }
                 }
             }
-            td.message { (send.error.as_deref().unwrap_or("")) }
+            td.wrap { (send.error.as_deref().unwrap_or("")) }
         }
     }
 }

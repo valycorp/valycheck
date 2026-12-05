@@ -1,5 +1,5 @@
-//! Static files embedded in the binary: the stylesheet, the vendored htmx and
-//! its SSE extension.
+//! Static files embedded in the binary: the stylesheets, the theme script,
+//! the vendored Basecoat CSS, htmx and its SSE extension.
 //!
 //! Pages link to [`url`], which carries a content hash in its query (`?v=…`).
 //! A request whose `v` matches the embedded file is cached for a year as
@@ -14,12 +14,21 @@ use rust_embed::{Embed, EmbeddedFile};
 
 use crate::views;
 
-/// The stylesheet every page links.
+/// valycheck's stylesheet, every page's last: its theme and layout.
 pub const STYLESHEET: &str = "app.css";
+/// The script that applies the theme before the page paints (see
+/// `assets/README.md`).
+pub const THEME_JS: &str = "theme.js";
 /// The vendored htmx release (see `assets/README.md`).
 pub const HTMX: &str = "htmx.min.js";
 /// The vendored htmx SSE extension (see `assets/README.md`).
 pub const HTMX_SSE: &str = "htmx-ext-sse.min.js";
+/// The vendored Basecoat CSS, the component styles every page loads before
+/// [`STYLESHEET`] (see `assets/README.md`).
+pub const BASECOAT_CSS: &str = "basecoat.cdn.min.css";
+
+/// The stylesheets every page links, in cascade order.
+pub const STYLESHEETS: [&str; 2] = [BASECOAT_CSS, STYLESHEET];
 
 /// `Cache-Control` for a request that names the current version.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -106,7 +115,7 @@ mod tests {
     use axum::response::Response;
     use tower::ServiceExt;
 
-    use super::{Assets, HEXLOWER, HTMX, HTMX_SSE, STYLESHEET, url};
+    use super::{Assets, BASECOAT_CSS, HEXLOWER, HTMX, HTMX_SSE, STYLESHEET, THEME_JS, url};
     use crate::router;
     use crate::test_support::state;
 
@@ -117,6 +126,10 @@ mod tests {
     /// SSE extension 2.2.4, again with a final newline.
     const HTMX_SSE_SHA256: &str =
         "cd2a733fbe906a4d4f905cc1d8040d0a06504a6ee005bbcfafea8aac157e48fe";
+    /// The embedded sha256 recorded in `assets/README.md` for the vendored
+    /// Basecoat CSS 1.3.0, which needed no change.
+    const BASECOAT_CSS_SHA256: &str =
+        "f149b0b6a4357b1b7fd8be4cafe1116d7bb92795195e6cd529d79f6a86cb8d9d";
 
     async fn get(uri: &str, if_none_match: Option<&str>) -> Response {
         let mut request = Request::get(uri);
@@ -144,10 +157,18 @@ mod tests {
         assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), HTMX_SSE_SHA256);
     }
 
+    #[test]
+    fn vendored_basecoat_matches_the_pinned_checksum() {
+        let file = Assets::get(BASECOAT_CSS).unwrap();
+        assert_eq!(HEXLOWER.encode(&file.metadata.sha256_hash()), BASECOAT_CSS_SHA256);
+    }
+
     #[tokio::test]
     async fn assets_are_served_with_their_content_type() {
         for (name, content_type) in [
+            (BASECOAT_CSS, "text/css; charset=utf-8"),
             (STYLESHEET, "text/css; charset=utf-8"),
+            (THEME_JS, "text/javascript; charset=utf-8"),
             (HTMX, "text/javascript; charset=utf-8"),
             (HTMX_SSE, "text/javascript; charset=utf-8"),
         ] {

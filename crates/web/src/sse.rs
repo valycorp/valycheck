@@ -246,7 +246,7 @@ mod tests {
         let down = Verdict::Down { reason: "refused".to_owned() };
         app.publish(&api, down, Health::Down, 42);
 
-        let seen = stream.until(&[&event_line(&api), "pill-down", "42 ms"]).await;
+        let seen = stream.until(&[&event_line(&api), "badge-down", "42 ms"]).await;
         assert_eq!(seen.matches("event: ").count(), 1, "{seen}");
         let tr = format!(r#"data: <tr id="{}""#, monitors::dom_id(&api.id));
         assert!(seen.contains(&tr), "{seen}");
@@ -264,7 +264,7 @@ mod tests {
 
         let seen = stream.until(&["event: status\n", "event: beat\n", "refused"]).await;
         assert_eq!(seen.matches("event: ").count(), 2, "{seen}");
-        assert!(seen.contains("pill-down") && seen.contains("42 ms"), "{seen}");
+        assert!(seen.contains("badge-down") && seen.contains("42 ms"), "{seen}");
         assert!(!seen.contains("7 ms"), "another monitor's beat: {seen}");
         assert!(seen.contains("data: <tr><td class=\"time\">"), "{seen}");
     }
@@ -282,12 +282,12 @@ mod tests {
         // The snapshot has every stored monitor, `db` too, as stored: no
         // beat reached the store, so neither has data.
         let seen = stream.until(&[&event_line(&api), &event_line(&db)]).await;
-        assert_eq!(seen.matches("pill-none").count(), 2, "{seen}");
+        assert_eq!(seen.matches("badge-none").count(), 2, "{seen}");
         assert!(!seen.contains(" ms<"), "the lost beats are not replayed: {seen}");
 
         stream.clear();
         app.publish(&db, Verdict::Up, Health::Up, 7);
-        let seen = stream.until(&[&event_line(&db), "pill-up", "7 ms"]).await;
+        let seen = stream.until(&[&event_line(&db), "badge-up", "7 ms"]).await;
         assert!(!seen.contains(&event_line(&api)), "{seen}");
     }
 }

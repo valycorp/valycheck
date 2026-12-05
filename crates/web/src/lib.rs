@@ -233,11 +233,11 @@ impl AppState {
 }
 
 /// The `Content-Security-Policy` of every response that sets none itself.
-/// Pages load scripts, styles and images from valycheck only, connect only
-/// back to it (the live views' event streams) and are never framed: the
+/// Pages load scripts, styles and images from valycheck only (the images
+/// include the ones Basecoat's stylesheet carries inline, as `data:`), connect
+/// only back to it (the live views' event streams) and are never framed: the
 /// public status pages included, by decision (plans/PLAN.md, 2026-12-02).
-const CONTENT_SECURITY_POLICY: &str =
-    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// Builds the application router: every route, behind the CSRF check and the
 /// admin guard, with sessions, security headers and request tracing.
@@ -466,7 +466,9 @@ mod tests {
             assert_eq!(response.status(), status);
             let headers = response.headers();
             let csp = headers.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
-            for directive in ["default-src 'self'", "frame-ancestors 'none'"] {
+            for directive in
+                ["default-src 'self'", "img-src 'self' data:", "frame-ancestors 'none'"]
+            {
                 assert!(csp.contains(directive), "{status}: {csp}");
             }
             assert_eq!(headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");

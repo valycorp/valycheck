@@ -79,8 +79,8 @@ impl BarStatus {
         }
     }
 
-    /// The light-theme colours of `app.css` (`--up`, `--pending`,
-    /// `--down`, `--accent`, `--border`).
+    /// The colours of the light theme. A page's stylesheet replaces them
+    /// through the classes; a badge image, which loads none, keeps them.
     const fn fill(self) -> &'static str {
         match self {
             Self::Up => "#1f8a4c",
@@ -102,7 +102,7 @@ pub fn uptime_bars(buckets: &[Bucket]) -> Markup {
         .saturating_sub(BAR_GAP);
     let label = uptime_label(buckets);
     html! {
-        svg xmlns=(SVG_NS) class="chart uptime-bars" role="img" aria-label=(label)
+        svg xmlns=(SVG_NS) class="uptime-bars" role="img" aria-label=(label)
             width=(width) height=(BAR_HEIGHT) viewBox={ "0 0 " (width) " " (BAR_HEIGHT) } {
             title { (label) }
             @for (x, bucket) in bar_offsets().zip(buckets) {
@@ -161,7 +161,7 @@ pub fn sparkline(buckets: &[Bucket]) -> Markup {
     let plot = Plot { max };
     let segments = segments(&points);
     html! {
-        svg xmlns=(SVG_NS) class="chart sparkline" role="img" aria-label=(label)
+        svg xmlns=(SVG_NS) class="sparkline" role="img" aria-label=(label)
             width=(width) height=(SPARK_HEIGHT) viewBox={ "0 0 " (width) " " (SPARK_HEIGHT) } {
             title { (label) }
             @for segment in &segments {

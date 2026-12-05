@@ -84,16 +84,16 @@ pub(crate) fn page(detail: &Detail<'_>) -> Markup {
         article.monitor-detail hx-ext="sse" sse-connect=(events_url(&monitor.id)) {
             header.detail-header {
                 h1 { (monitor.name()) }
+                a.btn href={ (path) "/edit" } data-variant="outline" { "Edit" }
                 p.meta {
-                    span.kind { (monitor.check.kind()) }
+                    span.badge data-variant="outline" { (monitor.check.kind()) }
                     @for (key, value) in monitor.labels() {
                         " "
-                        span.label { (key) "=" (value) }
+                        span.badge data-variant="outline" { (key) "=" (value) }
                     }
                 }
-                p { a href={ (path) "/edit" } { "Edit" } }
             }
-            section #status .detail-status sse-swap=(STATUS_EVENT) {
+            section #status .detail-status .card sse-swap=(STATUS_EVENT) {
                 (status(monitor, detail.current, detail.now))
             }
             (charts(&monitor.id, detail.charts))
@@ -180,8 +180,8 @@ pub(crate) fn charts(id: &MonitorId, charts: &Charts) -> Markup {
                     dd.num { (total.p95_latency().map_or_else(|| "–".to_owned(), format_latency)) }
                 }
             }
-            div.chart { (uptime_bars(&charts.bars)) }
-            div.chart { (sparkline(&charts.bars)) }
+            div.plot { (uptime_bars(&charts.bars)) }
+            div.plot { (sparkline(&charts.bars)) }
         }
     }
 }
@@ -196,7 +196,7 @@ pub(crate) fn beats(id: &MonitorId, page: &BeatsPage) -> Markup {
     html! {
         section #beats .detail-beats {
             h2 { "Recent checks" }
-            table.monitor-table {
+            table.table {
                 thead {
                     tr {
                         th scope="col" { "Time" }
@@ -210,17 +210,19 @@ pub(crate) fn beats(id: &MonitorId, page: &BeatsPage) -> Markup {
                 }
             }
             @if page.beats.is_empty() {
-                p.empty { "No checks on this page." }
+                p.hint { "No checks on this page." }
             }
             nav.pager aria-label="Pages" {
                 @if !first {
                     @let (href, get) = link(page.page.saturating_sub(1));
-                    a href=(href) hx-get=(get) hx-target="#beats" hx-swap="outerHTML" { "Newer" }
+                    a.btn href=(href) data-variant="outline" data-size="sm" hx-get=(get)
+                        hx-target="#beats" hx-swap="outerHTML" { "Newer" }
                 }
                 span { "Page " (page.page) }
                 @if page.older {
                     @let (href, get) = link(page.page.saturating_add(1));
-                    a href=(href) hx-get=(get) hx-target="#beats" hx-swap="outerHTML" { "Older" }
+                    a.btn href=(href) data-variant="outline" data-size="sm" hx-get=(get)
+                        hx-target="#beats" hx-swap="outerHTML" { "Older" }
                 }
             }
         }
@@ -236,7 +238,7 @@ pub(crate) fn beat_row(beat: &Beat) -> Markup {
             td.time { (format_time(beat.at)) }
             td { span class=(class) { (text) } }
             td.num { (beat.outcome.latency.map_or_else(|| "–".to_owned(), format_latency)) }
-            td.message {
+            td.wrap {
                 @if let Verdict::Down { reason } = &beat.outcome.verdict { (reason) }
             }
         }

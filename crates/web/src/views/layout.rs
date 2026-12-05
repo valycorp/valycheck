@@ -1,7 +1,9 @@
 //! The base layout every page renders into: head, navigation, flash slot.
 //!
-//! Every page loads htmx and its SSE extension; a page opts into live updates
-//! with `hx-ext="sse"` and `sse-connect`.
+//! Every page loads the theme script, which runs before the page paints,
+//! then the stylesheets: Basecoat's components and valycheck's own. The
+//! pages with navigation also load htmx and its SSE extension; a page opts
+//! into live updates with `hx-ext="sse"` and `sse-connect`.
 
 use maud::{DOCTYPE, Markup, html};
 
@@ -20,8 +22,16 @@ pub enum FlashKind {
 impl FlashKind {
     const fn class(self) -> &'static str {
         match self {
-            Self::Success => "flash flash-success",
-            Self::Error => "flash flash-error",
+            Self::Success => "alert",
+            Self::Error => "alert alert-error",
+        }
+    }
+
+    /// The Basecoat variant of the alert; the default for a success.
+    const fn variant(self) -> Option<&'static str> {
+        match self {
+            Self::Success => None,
+            Self::Error => Some("destructive"),
         }
     }
 
@@ -50,6 +60,27 @@ impl Flash {
     }
 }
 
+/// What every page's head loads before anything else: the theme script,
+/// which must run before the page paints, then the stylesheets in cascade
+/// order (Basecoat's, then valycheck's, which overrides them).
+pub(crate) fn head_assets() -> Markup {
+    html! {
+        script src=(assets::url(assets::THEME_JS)) {}
+        @for stylesheet in assets::STYLESHEETS {
+            link rel="stylesheet" href=(assets::url(stylesheet));
+        }
+    }
+}
+
+/// `message` as an alert of `kind`: a flash, or the result of a test send.
+pub(crate) fn alert(kind: FlashKind, message: &str) -> Markup {
+    html! {
+        div class=(kind.class()) data-variant=[kind.variant()] role=(kind.role()) {
+            strong { (message) }
+        }
+    }
+}
+
 /// Renders a full page: `content` inside the base layout, titled `title`.
 ///
 /// The `#flash` container is always present, so an htmx response can fill it
@@ -66,7 +97,7 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
                 // No inline <style> from htmx: the content security policy
                 // allows styles from the stylesheet only.
                 meta name="htmx-config" content=r#"{"includeIndicatorStyles":false}"#;
-                link rel="stylesheet" href=(assets::url(assets::STYLESHEET));
+                (head_assets())
                 script src=(assets::url(assets::HTMX)) defer {}
                 script src=(assets::url(assets::HTMX_SSE)) defer {}
             }
@@ -75,7 +106,7 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
                 main {
                     div #flash {
                         @if let Some(flash) = flash {
-                            div class=(flash.kind.class()) role=(flash.kind.role()) { (flash.message) }
+                            (alert(flash.kind, &flash.message))
                         }
                     }
                     (content)
@@ -96,48 +127,73 @@ fn nav() -> Markup {
                 li { a href="/tokens" { "API tokens" } }
                 li { a href="/account" { "Account" } }
             }
+            // Which icon shows is the stylesheet's decision: the sun in the
+            // dark theme, the moon in the light one.
+            button.btn.theme-toggle type="button" data-variant="outline" data-size="icon"
+                aria-label="Dark theme on or off" {
+                span.icon-sun {
+                    svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round" aria-hidden="true" {
+                        circle cx="12" cy="12" r="4" {}
+                        path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" {}
+                    }
+                }
+                span.icon-moon {
+                    svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round" aria-hidden="true" {
+                        path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" {}
+                    }
+                }
+            }
             // A plain form: the browser sends a same-origin `Origin`, which
             // passes the CSRF check.
             form.logout method="post" action="/logout" {
-                button type="submit" { "Log out" }
+                button.btn type="submit" data-variant="outline" { "Log out" }
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use maud::html;
 
     use super::{Flash, FlashKind, page};
-    use crate::assets::{self, HTMX, HTMX_SSE, STYLESHEET};
+    use crate::assets::{self, HTMX, HTMX_SSE, STYLESHEETS, THEME_JS};
 
     /// The page as reviewable text: one tag per line, and the asset versions
-    /// masked so a stylesheet edit does not churn the snapshot.
-    fn render(title: &str, flash: Option<&Flash>) -> String {
-        let html = page(title, flash, &html! { p { "Body & <text>" } }).into_string();
-        html.replace(&assets::url(STYLESHEET), "/assets/app.css?v=[version]")
-            .replace(&assets::url(HTMX), "/assets/htmx.min.js?v=[version]")
-            .replace(&assets::url(HTMX_SSE), "/assets/htmx-ext-sse.min.js?v=[version]")
-            .replace("><", ">\n<")
+    /// masked so an asset edit does not churn a snapshot.
+    pub(crate) fn reviewable(html: String) -> String {
+        let names = [THEME_JS, HTMX, HTMX_SSE].into_iter().chain(STYLESHEETS);
+        let html = names.fold(html, |html, name| {
+            html.replace(&assets::url(name), &format!("/assets/{name}?v=[version]"))
+        });
+        html.replace("><", ">\n<")
     }
 
+    /// The snapshot pins the head: the theme script first, so it runs before
+    /// the page paints, and not deferred; then the stylesheets in cascade
+    /// order, Basecoat's before valycheck's.
     #[test]
     fn layout_without_flash() {
-        insta::assert_snapshot!(render("Monitors", None));
+        let html = page("Monitors", None, &html! { p { "Body & <text>" } }).into_string();
+        insta::assert_snapshot!(reviewable(html));
     }
 
     #[test]
     fn layout_with_error_flash() {
         let flash = Flash::new(FlashKind::Error, "Could not save <monitor>");
-        insta::assert_snapshot!(render("Monitors", Some(&flash)));
+        let html = page("Monitors", Some(&flash), &html! { p { "Body & <text>" } }).into_string();
+        insta::assert_snapshot!(reviewable(html));
     }
 
     #[test]
     fn flash_kinds_have_distinct_classes() {
         let kinds = [FlashKind::Success, FlashKind::Error];
         for kind in kinds {
-            let html = render("t", Some(&Flash::new(kind, "m")));
+            let html = page("t", Some(&Flash::new(kind, "m")), &html! {}).into_string();
             assert!(html.contains(kind.class()), "{html}");
         }
         assert_eq!(FlashKind::Success.role(), "status");

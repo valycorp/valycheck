@@ -258,10 +258,10 @@ mod tests {
         let html = String::from_utf8(body.to_vec()).unwrap();
 
         assert!(
-            html.contains(r#"<a class="label" href="/?label=team%3D%22core%22" title="Show only this label">team=core</a>"#),
+            html.contains(r#"<a class="badge" data-variant="outline" href="/?label=team%3D%22core%22" title="Show only this label">team=core</a>"#),
             "{html}"
         );
-        assert!(html.contains(r#"<span class="pill pill-up">All up</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-up">All up</span>"#), "{html}");
         assert!(html.contains("No labels"), "{html}");
         assert!(html.find("team=core") < html.find("No labels"), "unlabelled group last");
         let api_row = format!(
@@ -273,11 +273,11 @@ mod tests {
             html.contains(r#"<td class="name"><a href="/monitors/api">api</a></td>"#),
             "{html}"
         );
-        assert!(html.contains(r#"<span class="pill pill-up">Up</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-up">Up</span>"#), "{html}");
         assert!(html.contains("42 ms"), "{html}");
         assert!(html.contains("100%"), "{html}");
         assert!(html.contains("db &lt;primary&gt;"), "names are escaped: {html}");
-        assert!(html.contains(r#"<span class="pill pill-none">No data</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-none">No data</span>"#), "{html}");
         assert!(html.contains(r#"hx-ext="sse" sse-connect="/monitors/events""#), "{html}");
     }
 
@@ -347,12 +347,17 @@ mod tests {
         let groups = groups(&html);
         assert_eq!(groups.len(), 3, "{html}");
         assert!(groups[0].contains(">team=core</a>"), "{}", groups[0]);
-        assert!(groups[0].contains(r#"<span class="pill pill-down">Partial outage</span>"#));
+        assert!(groups[0].contains(r#"<span class="badge badge-down">Partial outage</span>"#));
         assert!(groups[0].contains("1/2 up"), "{}", groups[0]);
         assert!(shows(groups[0], "api") && shows(groups[0], "web"));
         assert!(groups[1].contains(">team=data</a>") && groups[1].contains("All up"));
         assert!(shows(groups[1], "db"));
-        assert!(groups[2].contains(r#"No <span class="label">team</span> label"#), "{}", groups[2]);
+        assert!(
+            groups[2]
+                .contains(r#"No <span class="badge" data-variant="outline">team</span> label"#),
+            "{}",
+            groups[2]
+        );
         assert!(shows(groups[2], "cron"));
         assert!(html.contains(r#"<option value="team" selected>team</option>"#), "{html}");
         let link = r#"href="/?label=team%3D%22core%22&amp;group=team""#;

@@ -2,10 +2,10 @@
 source: crates/web/src/views/charts.rs
 expression: "render(&[])"
 ---
-<svg xmlns="http://www.w3.org/2000/svg" class="chart uptime-bars" role="img" aria-label="Uptime: no data" width="0" height="24" viewBox="0 0 0 24">
+<svg xmlns="http://www.w3.org/2000/svg" class="uptime-bars" role="img" aria-label="Uptime: no data" width="0" height="24" viewBox="0 0 0 24">
 <title>Uptime: no data</title>
 </svg>
 
-<svg xmlns="http://www.w3.org/2000/svg" class="chart sparkline" role="img" aria-label="Response time: no data" width="0" height="32" viewBox="0 0 0 32">
+<svg xmlns="http://www.w3.org/2000/svg" class="sparkline" role="img" aria-label="Response time: no data" width="0" height="32" viewBox="0 0 0 32">
 <title>Response time: no data</title>
 </svg>

@@ -60,7 +60,7 @@ pub(crate) fn new_page(form: &MonitorForm, flash: Option<&Flash>) -> Markup {
             }
             form method="post" action="/monitors/new" {
                 (fields(form, false))
-                button type="submit" { "Create monitor" }
+                button.btn type="submit" { "Create monitor" }
             }
         }
     };
@@ -96,7 +96,7 @@ pub(crate) fn edit_page(edit: &Edit<'_>, flash: Option<&Flash>) -> Markup {
             } @else {
                 form method="post" action={ (path) "/edit" } {
                     (fields(edit.form, false))
-                    button type="submit" { "Save" }
+                    button.btn type="submit" { "Save" }
                 }
             }
             (actions(edit, &path))
@@ -150,18 +150,18 @@ fn actions(edit: &Edit<'_>, path: &str) -> Markup {
             @if !from_file {
                 @if edit.paused {
                     form method="post" action={ (path) "/resume" } {
-                        button type="submit" { "Resume" }
+                        button.btn type="submit" data-variant="outline" { "Resume" }
                     }
                 } @else {
                     form method="post" action={ (path) "/pause" } {
-                        button type="submit" { "Pause" }
+                        button.btn type="submit" data-variant="outline" { "Pause" }
                     }
                 }
             }
             @if !from_file || edit.paused {
                 form method="post" action={ (path) "/delete" } hx-post={ (path) "/delete" }
                     hx-confirm={ "Delete " (edit.form.name) " and all its history?" } {
-                    button.danger type="submit" { "Delete" }
+                    button.btn type="submit" data-variant="destructive" { "Delete" }
                 }
             }
         }
@@ -175,28 +175,36 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
             input type="hidden" name="kind" value=(form.kind.as_str());
             (text("Name", "name", &form.name, None))
             (text("Interval", "interval", &form.interval, Some("Such as 30s, 5m or 1h.")))
-            label for="retries" { "Retries" }
-            input #retries type="number" name="retries" min="0" max="255" value=(form.retries);
-            p.hint { "Failures tolerated before the monitor is down." }
-            (textarea("Labels", "labels", &form.labels, "One key=value per line."))
-            label.checkbox {
-                input type="checkbox" name="badges" value="on" checked[form.badges];
-                " Public badges"
+            div.field {
+                label for="retries" { "Retries" }
+                input #retries type="number" name="retries" min="0" max="255" value=(form.retries);
+                p { "Failures tolerated before the monitor is down." }
             }
-            p.hint { "Serve this monitor's status, uptime and response badges to anyone." }
+            (textarea("Labels", "labels", &form.labels, "One key=value per line."))
+            label.field data-orientation="horizontal" {
+                input type="checkbox" name="badges" value="on" checked[form.badges];
+                section {
+                    span.label { "Public badges" }
+                    p { "Serve this monitor's status, uptime and response badges to anyone." }
+                }
+            }
             @match form.kind {
                 Kind::Http => (http_fields(form)),
                 Kind::Tcp => {
                     (text("Host", "host", &form.host, None))
-                    label for="port" { "Port" }
-                    input #port type="number" name="port" min="0" max="65535" value=(form.port)
-                        required;
+                    div.field {
+                        label for="port" { "Port" }
+                        input #port type="number" name="port" min="0" max="65535" value=(form.port)
+                            required;
+                    }
                 }
                 Kind::Dns => (dns_fields(form)),
                 Kind::Ping => {
                     (text("Host", "host", &form.host, None))
-                    label for="count" { "Echo requests" }
-                    input #count type="number" name="count" min="1" max="255" value=(form.count);
+                    div.field {
+                        label for="count" { "Echo requests" }
+                        input #count type="number" name="count" min="1" max="255" value=(form.count);
+                    }
                 }
                 Kind::Push => {
                     (text("Grace", "grace", &form.grace,
@@ -244,10 +252,12 @@ fn snmp_fields(form: &MonitorForm) -> Markup {
     let ops = OPS.map(|(op, label)| (variant_name(&op), label.to_owned()));
     html! {
         (text("Host", "host", &form.host, Some("The SNMP agent's host name or IP address.")))
-        label for="port" { "Port" }
-        input #port type="number" name="port" min="0" max="65535" value=(form.port)
-            placeholder="161";
-        p.hint { "UDP; blank for 161." }
+        div.field {
+            label for="port" { "Port" }
+            input #port type="number" name="port" min="0" max="65535" value=(form.port)
+                placeholder="161";
+            p { "UDP; blank for 161." }
+        }
         (text("Community", "community", &form.community,
             Some("SNMP v2c's community string, such as public.")))
         (text("OID", "oid", &form.oid, Some("Dotted, such as 1.3.6.1.2.1.1.3.0 (sysUpTime).")))
@@ -299,15 +309,19 @@ fn smtp_fields(form: &MonitorForm) -> Markup {
     .map(|(tls, label)| (variant_name(&tls), label.to_owned()));
     html! {
         (text("Host", "host", &form.host, None))
-        label for="port" { "Port" }
-        input #port type="number" name="port" min="0" max="65535" value=(form.port);
-        p.hint { "Blank for the default of the TLS mode." }
+        div.field {
+            label for="port" { "Port" }
+            input #port type="number" name="port" min="0" max="65535" value=(form.port);
+            p { "Blank for the default of the TLS mode." }
+        }
         (select("TLS", "smtp_tls", &form.smtp_tls, &security))
         (select("Certificate", "tls", &form.tls, &certificate_choices()))
-        label for="min_cert_days" { "Certificate valid for (days)" }
-        input #min_cert_days type="number" name="min_cert_days" min="0" max="65535"
-            value=(form.min_cert_days);
-        p.hint { "Down when the certificate expires sooner; blank only records its expiry. Needs TLS." }
+        div.field {
+            label for="min_cert_days" { "Certificate valid for (days)" }
+            input #min_cert_days type="number" name="min_cert_days" min="0" max="65535"
+                value=(form.min_cert_days);
+            p { "Down when the certificate expires sooner; blank only records its expiry. Needs TLS." }
+        }
         (text("Timeout", "timeout", &form.timeout, Some("For the whole conversation.")))
     }
 }
@@ -394,8 +408,10 @@ fn http_fields(form: &MonitorForm) -> Markup {
     ]
     .map(|(follow, label)| (variant_name(&follow), label.to_owned()));
     html! {
-        label for="url" { "URL" }
-        input #url type="url" name="url" value=(form.url) required;
+        div.field {
+            label for="url" { "URL" }
+            input #url type="url" name="url" value=(form.url) required;
+        }
         (select("Method", "method", &form.method, &methods))
         (textarea("Headers", "headers", &form.headers, "One Name: value per line."))
         (text("Timeout", "timeout", &form.timeout, None))
@@ -411,8 +427,8 @@ fn http_fields(form: &MonitorForm) -> Markup {
                 }
                 (assertion_row(&AssertionRow::default()))
             }
-            button type="button" hx-get=(ASSERTION_ROW_PATH) hx-target="#assertions"
-                hx-swap="beforeend" { "Add assertion" }
+            button.btn type="button" data-variant="outline" hx-get=(ASSERTION_ROW_PATH)
+                hx-target="#assertions" hx-swap="beforeend" { "Add assertion" }
         }
     }
 }
@@ -423,20 +439,20 @@ pub(crate) fn assertion_row(row: &AssertionRow) -> Markup {
     let ops = OPS.map(|(op, label)| (variant_name(&op), label.to_owned()));
     html! {
         div.assertion {
-            select name="assert_kind" aria-label="Assertion" {
+            select.select name="assert_kind" aria-label="Assertion" {
                 option value="" selected[row.kind.is_empty()] { "(none)" }
                 @for (value, label) in ASSERTION_KINDS {
                     option value=(value) selected[row.kind == value] { (label) }
                 }
             }
-            input type="text" name="assert_pointer" value=(row.pointer)
+            input.input type="text" name="assert_pointer" value=(row.pointer)
                 placeholder="/json/pointer" aria-label="JSON pointer (JSON assertions only)";
-            select name="assert_op" aria-label="Comparison (JSON assertions only)" {
+            select.select name="assert_op" aria-label="Comparison (JSON assertions only)" {
                 @for (value, label) in &ops {
                     option value=(value) selected[&row.op == value] { (label) }
                 }
             }
-            input type="text" name="assert_value" value=(row.value)
+            input.input type="text" name="assert_value" value=(row.value)
                 placeholder="2xx, text, JSON, 500ms or days" aria-label="Value";
         }
     }
@@ -444,28 +460,34 @@ pub(crate) fn assertion_row(row: &AssertionRow) -> Markup {
 
 fn text(label: &str, name: &str, value: &str, hint: Option<&str>) -> Markup {
     html! {
-        label for=(name) { (label) }
-        input id=(name) type="text" name=(name) value=(value);
-        @if let Some(hint) = hint {
-            p.hint { (hint) }
+        div.field {
+            label for=(name) { (label) }
+            input id=(name) type="text" name=(name) value=(value);
+            @if let Some(hint) = hint {
+                p { (hint) }
+            }
         }
     }
 }
 
 fn textarea(label: &str, name: &str, value: &str, hint: &str) -> Markup {
     html! {
-        label for=(name) { (label) }
-        textarea id=(name) name=(name) rows="3" { (value) }
-        p.hint { (hint) }
+        div.field {
+            label for=(name) { (label) }
+            textarea id=(name) name=(name) rows="3" { (value) }
+            p { (hint) }
+        }
     }
 }
 
 fn select(label: &str, name: &str, current: &str, choices: &[(String, String)]) -> Markup {
     html! {
-        label for=(name) { (label) }
-        select id=(name) name=(name) {
-            @for (value, text) in choices {
-                option value=(value) selected[current == value] { (text) }
+        div.field {
+            label for=(name) { (label) }
+            select id=(name) class="select" name=(name) {
+                @for (value, text) in choices {
+                    option value=(value) selected[current == value] { (text) }
+                }
             }
         }
     }

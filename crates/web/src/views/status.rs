@@ -1,16 +1,17 @@
 //! The public status page: a heading, the overall state, and one row per
 //! selected monitor with its health, 24-hour uptime and hourly uptime bars.
 //!
-//! It has its own layout, without the dashboard's navigation, and loads no
-//! JavaScript: it refreshes itself every minute with `<meta http-equiv>`.
+//! It has its own layout, without the dashboard's navigation and without
+//! htmx: the theme script is its only JavaScript. It refreshes itself every
+//! minute with `<meta http-equiv>`.
 
 use axum::http::StatusCode;
 use maud::{DOCTYPE, Markup, html};
 use valycheck_core::Health;
 
 use super::charts::{Bucket, uptime_bars};
+use super::layout;
 use super::monitors::{Row, format_percent};
-use crate::assets;
 use crate::status::StatusPage;
 
 /// How often the page reloads itself, in seconds.
@@ -116,9 +117,9 @@ pub fn page(page: &StatusPage, entries: &[Entry]) -> Markup {
             }
             p class=(overall.class()) role="status" { (overall.text()) }
             @if entries.is_empty() {
-                p.empty { "No monitors on this page." }
+                p.hint { "No monitors on this page." }
             } @else {
-                table.monitor-table {
+                table.table {
                     thead {
                         tr {
                             th scope="col" { "Service" }
@@ -142,7 +143,7 @@ pub fn page(page: &StatusPage, entries: &[Entry]) -> Markup {
             }
         }
     };
-    layout(&page.title, Some(REFRESH_S), &content)
+    public_layout(&page.title, Some(REFRESH_S), &content)
 }
 
 /// A public `404`: no status page has that slug.
@@ -166,11 +167,11 @@ fn error(status: StatusCode, message: &str) -> (StatusCode, Markup) {
             p { (message) }
         }
     };
-    (status, layout(reason, None, &content))
+    (status, public_layout(reason, None, &content))
 }
 
-/// The public layout: the stylesheet only, no navigation, no scripts.
-fn layout(title: &str, refresh: Option<u32>, content: &Markup) -> Markup {
+/// The public layout: the theme and the stylesheets, no navigation, no htmx.
+fn public_layout(title: &str, refresh: Option<u32>, content: &Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -181,7 +182,7 @@ fn layout(title: &str, refresh: Option<u32>, content: &Markup) -> Markup {
                     meta http-equiv="refresh" content=(seconds);
                 }
                 title { (title) }
-                link rel="stylesheet" href=(assets::url(assets::STYLESHEET));
+                (layout::head_assets())
             }
             body {
                 main { (content) }
@@ -191,16 +192,16 @@ fn layout(title: &str, refresh: Option<u32>, content: &Markup) -> Markup {
     }
 }
 
-/// The public pill for a health: a pending monitor reads as degraded, and
+/// The public badge for a health: a pending monitor reads as degraded, and
 /// its retry count stays private.
 const fn pill(health: Option<Health>) -> (&'static str, &'static str) {
     match health {
-        None => ("pill pill-none", "No data"),
-        Some(Health::Up) => ("pill pill-up", "Up"),
-        Some(Health::Down) => ("pill pill-down", "Down"),
-        Some(Health::Pending { .. }) => ("pill pill-pending", "Degraded"),
-        Some(Health::Maintenance) => ("pill pill-maintenance", "Maintenance"),
-        Some(Health::Paused) => ("pill pill-paused", "Paused"),
+        None => ("badge badge-none", "No data"),
+        Some(Health::Up) => ("badge badge-up", "Up"),
+        Some(Health::Down) => ("badge badge-down", "Down"),
+        Some(Health::Pending { .. }) => ("badge badge-pending", "Degraded"),
+        Some(Health::Maintenance) => ("badge badge-maintenance", "Maintenance"),
+        Some(Health::Paused) => ("badge badge-paused", "Paused"),
     }
 }
 
@@ -210,7 +211,6 @@ mod tests {
     use valycheck_core::Rollup;
 
     use super::*;
-    use crate::assets::{self, STYLESHEET};
 
     fn entry(name: &str, health: Option<Health>, up: u32, down: u32) -> Entry {
         let start: Timestamp = "2026-11-29T10:00:00Z".parse().unwrap();
@@ -242,11 +242,8 @@ mod tests {
             entry("Search", Some(Health::Pending { attempt: 2 }), 59, 1),
             entry("New thing", None, 0, 0),
         ];
-        let html = page(&status_page(), &entries)
-            .into_string()
-            .replace(&assets::url(STYLESHEET), "/assets/app.css?v=[version]")
-            .replace("><", ">\n<");
-        insta::assert_snapshot!(html);
+        let html = page(&status_page(), &entries).into_string();
+        insta::assert_snapshot!(layout::tests::reviewable(html));
     }
 
     #[test]
