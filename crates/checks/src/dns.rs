@@ -3,14 +3,16 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
 use hickory_resolver::{
-    TokioResolver,
+    ResolverBuilder, TokioResolver,
     config::{ConnectionConfig, NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts},
     net::{NetError, runtime::TokioRuntimeProvider},
     proto::rr::RecordType as WireType,
+    system_conf::read_system_conf,
 };
 use valycheck_core::{DnsCheck, Outcome, RecordType};
 
@@ -19,6 +21,14 @@ use crate::{down, up, within};
 /// The most of the answer set a down reason quotes, in bytes: the server
 /// chooses how large its answer is.
 const MAX_SHOWN: usize = 256;
+
+/// The system's resolver configuration and options, read once per process
+/// and then kept. Reading them blocks (`/etc/resolv.conf`, or the system
+/// configuration API on macOS), so it must not run on an executor thread
+/// for every check. The cost is that a `resolv.conf` changed while valycheck
+/// runs, or missing at its first DNS check, is only picked up at restart.
+static SYSTEM: LazyLock<Result<(ResolverConfig, ResolverOpts), NetError>> =
+    LazyLock::new(|| read_system_conf().map_err(Into::into));
 
 /// Looks up the check's name and judges the answer.
 pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
@@ -68,7 +78,7 @@ fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolv
                 TokioRuntimeProvider::default(),
             )
         }
-        None => TokioResolver::builder_tokio()?,
+        None => system_builder()?,
     };
     let opts: &mut ResolverOpts = builder.options_mut();
     opts.timeout = timeout;
@@ -76,6 +86,15 @@ fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolv
     opts.cache_size = 0;
     opts.use_hosts_file = ResolveHosts::Never;
     builder.build()
+}
+
+/// A builder for the system's resolver, from the configuration [`SYSTEM`]
+/// holds.
+fn system_builder() -> Result<ResolverBuilder<TokioRuntimeProvider>, NetError> {
+    let (config, options) = SYSTEM.clone()?;
+    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+    *builder.options_mut() = options;
+    Ok(builder)
 }
 
 /// Why `answers` fail the check, or `None` when they pass: there must be at
