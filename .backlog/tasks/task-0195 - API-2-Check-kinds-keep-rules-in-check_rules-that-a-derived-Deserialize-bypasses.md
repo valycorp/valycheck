@@ -1,10 +1,10 @@
 ---
 id: TASK-0195
 title: 'API-2: Check kinds keep rules in check_rules() that a derived Deserialize bypasses'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:37'
 labels:
   - code-review-rust
   - api
@@ -33,8 +33,9 @@ dedup_key: 'API-2:crates/core/src/check.rs:Check'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A `Check` of any kind that breaks one of today's `check_rules` rules cannot be produced by `serde` deserialization of `Check` alone (for example a `postgres` check with a `mysql://` URL, a `websocket` check with a `Connection` header, a `push` check with a 5-character token), covered by tests that deserialize `Check` directly from TOML and JSON
-- [ ] #2 The rules are enforced by the field types or by `#[serde(try_from = ...)]` on the kinds, following the existing `MqttSubscription` / `SmtpSecurity` pattern, and the fields that carry them are no longer freely constructible `pub String`s
-- [ ] #3 Rule errors still show URLs through `redact_url` and never show the push token
-- [ ] #4 `Check::check_rules` either disappears or its doc no longer lists rules a built value can break
+- [x] #1 A `Check` of any kind that breaks one of today's `check_rules` rules cannot be produced by `serde` deserialization of `Check` alone (for example a `postgres` check with a `mysql://` URL, a `websocket` check with a `Connection` header, a `push` check with a 5-character token), covered by tests that deserialize `Check` directly from TOML and JSON
+- [x] #2 The rules are enforced by the field types or by `#[serde(try_from = ...)]` on the kinds, following the existing `MqttSubscription` / `SmtpSecurity` pattern, and the fields that carry them are no longer freely constructible `pub String`s
+- [x] #3 Rule errors still show URLs through `redact_url` and never show the push token
+- [x] #4 `Check::check_rules` either disappears or its doc no longer lists rules a built value can break
+
 <!-- AC:END -->

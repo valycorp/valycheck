@@ -1,10 +1,10 @@
 ---
 id: TASK-0197
 title: 'TEST-32: Property test for step() recomputes the transition with the implementation''s own expression'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:37'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,7 @@ dedup_key: 'TEST-32:crates/core/src/step.rs:transition_only_on_a_change_of_kind'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The property is stated without `discriminant` or any expression copied from `step`: for example, a transition is emitted exactly when the pair (prev, next) is one of the enumerated kind changes among Up, Pending and Down, `from == prev`, `to == next`, `at` is the given time, and Pending{n} to Pending{m} emits none
-- [ ] #2 The rewritten property fails if `step` is changed to compare with `!=` on the whole `Health` value (so a pending attempt bump would count as a transition)
+- [x] #1 The property is stated without `discriminant` or any expression copied from `step`: for example, a transition is emitted exactly when the pair (prev, next) is one of the enumerated kind changes among Up, Pending and Down, `from == prev`, `to == next`, `at` is the given time, and Pending{n} to Pending{m} emits none
+- [x] #2 The rewritten property fails if `step` is changed to compare with `!=` on the whole `Health` value (so a pending attempt bump would count as a transition)
+
 <!-- AC:END -->

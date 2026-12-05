@@ -1,10 +1,10 @@
 ---
 id: TASK-0196
 title: 'API-2: Monitor exposes public fields while its rules are only applied by callers that remember check_rules()'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:37'
 labels:
   - code-review-rust
   - api
@@ -29,7 +29,8 @@ dedup_key: 'API-2:crates/core/src/monitor.rs:Monitor'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A `Monitor` whose interval is below `MIN_INTERVAL`, whose name is blank or whose labels fail `check_labels` cannot be constructed outside `crates/core` (private fields with accessors and one fallible constructor, or field types that carry the rules such as a validated labels type and a monitor-interval type)
-- [ ] #2 The blank-name rule and the interval/label rules are applied by the same single constructor, used by the TOML path, the web form and the store's row decoding
-- [ ] #3 A test shows that building a monitor from parts with a 500ms interval, a `kind` label or a blank name returns the rule error on every construction path the crate offers
+- [x] #1 A `Monitor` whose interval is below `MIN_INTERVAL`, whose name is blank or whose labels fail `check_labels` cannot be constructed outside `crates/core` (private fields with accessors and one fallible constructor, or field types that carry the rules such as a validated labels type and a monitor-interval type)
+- [x] #2 The blank-name rule and the interval/label rules are applied by the same single constructor, used by the TOML path, the web form and the store's row decoding
+- [x] #3 A test shows that building a monitor from parts with a 500ms interval, a `kind` label or a blank name returns the rule error on every construction path the crate offers
+
 <!-- AC:END -->

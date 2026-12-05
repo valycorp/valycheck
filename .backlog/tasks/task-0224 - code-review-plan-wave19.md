@@ -1,10 +1,10 @@
 ---
 id: TASK-0224
 title: 'code-review-plan-wave19'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 10:16'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:37'
 labels:
   - code-review-wave
 dependencies:
@@ -44,4 +44,8 @@ core domain invariants: Check/Monitor rules enforced by construction, plus the s
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none recorded. Likely implicit overlap with TASK-0228 (wave23): enforcing Check/Monitor rules at decode may touch crates/store/src/monitors.rs, which is in wave23 scope.
+
+Branch: code-review/TASK-0224
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0224
+
 <!-- SECTION:NOTES:END -->
