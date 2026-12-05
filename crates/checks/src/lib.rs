@@ -28,10 +28,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use jiff::{SignedDuration, Timestamp};
 use tokio::time;
 use valycheck_core::{Check, Outcome, Verdict};
-use x509_cert::{Certificate, der::Decode};
 
 /// How long a TCP connect, a DNS lookup, a Docker API call, an SNMP GET or a
 /// whole ping run may take before the check counts as down.
@@ -65,13 +63,9 @@ pub async fn run(check: &Check) -> Outcome {
     }
 }
 
-/// When the DER-encoded certificate `der` expires; `None` when it does not
-/// parse.
-fn not_after(der: &[u8]) -> Option<Timestamp> {
-    let cert = Certificate::from_der(der).ok()?;
-    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
-    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
-}
+// The outcome helpers below stay in the crate root on purpose: they are the
+// vocabulary every check module shares, and four short functions are not
+// worth a module of their own.
 
 /// A passing outcome that took `latency`.
 const fn up(latency: Duration) -> Outcome {

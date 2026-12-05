@@ -9,9 +9,10 @@
 use std::{
     fmt, io,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -22,8 +23,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use valycheck_core::TlsPolicy;
-
-use crate::not_after;
+use x509_cert::{Certificate, der::Decode};
 
 /// The application protocol the client offers in the handshake (ALPN).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,14 @@ pub(crate) async fn connect(
         .map_err(|source| Error::ServerName { host: host.to_owned(), source })?
         .to_owned();
     TlsConnector::from(Arc::clone(config)).connect(name, tcp).await.map_err(Error::Handshake)
+}
+
+/// When the DER-encoded certificate `der` expires; `None` when it does not
+/// parse.
+pub(crate) fn not_after(der: &[u8]) -> Option<Timestamp> {
+    let cert = Certificate::from_der(der).ok()?;
+    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
+    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
 }
 
 /// When the server's certificate expires, if it sent one that parses.

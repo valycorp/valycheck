@@ -27,7 +27,7 @@ use valycheck_core::{
     first_failure,
 };
 
-use crate::{down, not_after};
+use crate::{down, tls::not_after};
 
 /// The most body bytes read; the rest is left unread, and assertions see
 /// only this much.
