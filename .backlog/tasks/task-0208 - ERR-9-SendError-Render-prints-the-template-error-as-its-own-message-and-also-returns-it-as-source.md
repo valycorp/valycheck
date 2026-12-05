@@ -1,10 +1,10 @@
 ---
 id: TASK-0208
 title: 'ERR-9: SendError::Render prints the template error as its own message and also returns it as source'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - err
@@ -29,6 +29,7 @@ dedup_key: 'ERR-9:crates/notify/src/error.rs:SendError'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 For `SendError::Render`, the cause appears once in a walked error chain: either `source()` returns `None` for it (message carries the cause) or `Display` says only what this layer was doing and `source()` supplies the template error
-- [ ] #2 A test walks the chain of a `SendError::Render` and asserts the template message appears exactly once
+- [x] #1 For `SendError::Render`, the cause appears once in a walked error chain: either `source()` returns `None` for it (message carries the cause) or `Display` says only what this layer was doing and `source()` supplies the template error
+- [x] #2 A test walks the chain of a `SendError::Render` and asserts the template message appears exactly once
+
 <!-- AC:END -->

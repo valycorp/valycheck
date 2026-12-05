@@ -1,10 +1,10 @@
 ---
 id: TASK-0226
 title: 'code-review-plan-wave21'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 10:16'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:26'
 labels:
   - code-review-wave
 dependencies:
@@ -49,4 +49,8 @@ notify error types: typed TryFrom errors, no source duplicated in messages, no U
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0226
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0226
+
 <!-- SECTION:NOTES:END -->

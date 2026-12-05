@@ -1,10 +1,10 @@
 ---
 id: TASK-0210
 title: 'SEC-21: HttpUrl rejection message echoes the whole URL, credentials and token included'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - sec
@@ -29,6 +29,7 @@ dedup_key: 'SEC-21:crates/notify/src/receiver.rs:TryFrom<String> for HttpUrl'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The error produced for an invalid receiver URL contains no userinfo, path, query or fragment of the input (at most the scheme and host, as `Debug` does)
-- [ ] #2 A test rejects a URL carrying `user:pass@`, a path token and a query secret and asserts none of them appears in the error message itself
+- [x] #1 The error produced for an invalid receiver URL contains no userinfo, path, query or fragment of the input (at most the scheme and host, as `Debug` does)
+- [x] #2 A test rejects a URL carrying `user:pass@`, a path token and a query secret and asserts none of them appears in the error message itself
+
 <!-- AC:END -->

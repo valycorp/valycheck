@@ -1,10 +1,10 @@
 ---
 id: TASK-0209
 title: 'ERR-9: MailerError::Tls interpolates its source into the message and also returns it from source()'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - err
@@ -29,6 +29,7 @@ dedup_key: 'ERR-9:crates/notify/src/email.rs:MailerError'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `MailerError::Tls` yields its cause once in a walked chain: the message is `smtp: TLS setup` with the lettre error as `source()`, or the message keeps the cause and `source()` returns `None`
-- [ ] #2 A test asserts the lettre error text appears exactly once when the chain of a `MailerError::Tls` is printed
+- [x] #1 `MailerError::Tls` yields its cause once in a walked chain: the message is `smtp: TLS setup` with the lettre error as `source()`, or the message keeps the cause and `source()` returns `None`
+- [x] #2 A test asserts the lettre error text appears exactly once when the chain of a `MailerError::Tls` is printed
+
 <!-- AC:END -->

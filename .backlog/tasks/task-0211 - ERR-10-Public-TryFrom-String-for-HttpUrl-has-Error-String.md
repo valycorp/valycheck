@@ -1,10 +1,10 @@
 ---
 id: TASK-0211
 title: 'ERR-10: Public TryFrom<String> for HttpUrl has Error = String'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - err
@@ -29,6 +29,7 @@ dedup_key: 'ERR-10:crates/notify/src/receiver.rs:TryFrom<String> for HttpUrl'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `HttpUrl`'s fallible constructor returns a dedicated error type implementing `std::error::Error` and `Display` (serde `try_from` keeps working through `Display`)
-- [ ] #2 Existing config-error tests still see a message naming the problem
+- [x] #1 `HttpUrl`'s fallible constructor returns a dedicated error type implementing `std::error::Error` and `Display` (serde `try_from` keeps working through `Display`)
+- [x] #2 Existing config-error tests still see a message naming the problem
+
 <!-- AC:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0213
 title: 'ERR-10: Public TryFrom<BTreeMap<String, String>> for Headers has Error = String'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - err
@@ -29,6 +29,7 @@ dedup_key: 'ERR-10:crates/notify/src/webhook.rs:TryFrom<BTreeMap<String, String>
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Headers::try_from` returns a typed error with one variant for an invalid header name and one for an invalid value (never echoing the header value), implementing `std::error::Error`
-- [ ] #2 serde deserialization of `headers` still fails with a message naming the offending header name
+- [x] #1 `Headers::try_from` returns a typed error with one variant for an invalid header name and one for an invalid value (never echoing the header value), implementing `std::error::Error`
+- [x] #2 serde deserialization of `headers` still fails with a message naming the offending header name
+
 <!-- AC:END -->

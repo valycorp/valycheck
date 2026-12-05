@@ -1,10 +1,10 @@
 ---
 id: TASK-0207
 title: 'DUP-1: check_kind copies the 13-arm match of valycheck_core::Check::kind'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - dup
@@ -29,6 +29,7 @@ dedup_key: 'DUP-1:crates/notify/src/alert.rs:check_kind'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `alert_labels` takes the kind from `monitor.check.kind()` and the private `check_kind` function is removed
-- [ ] #2 The pinned fingerprint test `fingerprint_is_stable_across_restarts` still passes unchanged
+- [x] #1 `alert_labels` takes the kind from `monitor.check.kind()` and the private `check_kind` function is removed
+- [x] #2 The pinned fingerprint test `fingerprint_is_stable_across_restarts` still passes unchanged
+
 <!-- AC:END -->

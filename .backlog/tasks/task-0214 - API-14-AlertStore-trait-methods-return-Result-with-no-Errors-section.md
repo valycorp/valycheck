@@ -1,10 +1,10 @@
 ---
 id: TASK-0214
 title: 'API-14: AlertStore trait methods return Result with no # Errors section'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:25'
 labels:
   - code-review-rust
   - api
@@ -29,6 +29,7 @@ dedup_key: 'API-14:crates/notify/src/dispatch.rs:AlertStore'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each `AlertStore` method has a `# Errors` section saying when it fails and what the dispatcher does with the failure (logged, state kept in memory, not retried)
-- [ ] #2 `DispatchHandle::resolve` docs match what happens when the store write fails
+- [x] #1 Each `AlertStore` method has a `# Errors` section saying when it fails and what the dispatcher does with the failure (logged, state kept in memory, not retried)
+- [x] #2 `DispatchHandle::resolve` docs match what happens when the store write fails
+
 <!-- AC:END -->
