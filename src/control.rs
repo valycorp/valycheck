@@ -141,7 +141,7 @@ mod tests {
         control.remove(monitor.id.clone()).await.unwrap();
 
         shutdown.cancel();
-        supervisor.await.unwrap();
+        supervisor.await.unwrap().unwrap();
         assert_eq!(control.restart(monitor.id.clone()).await, Err(SchedulerStopped));
         store.close().await;
     }
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(open().await, 0);
 
         shutdown.cancel();
-        supervisor.await.unwrap();
+        supervisor.await.unwrap().unwrap();
         dispatcher.await.unwrap();
         store.close().await;
     }

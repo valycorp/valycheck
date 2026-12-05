@@ -77,7 +77,9 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     tasks.spawn_job("transition log", transitions);
     let events = handle.subscribe();
     tasks.spawn_job("alert forwarder", alerts.forward(events, store.clone(), shutdown.clone()));
-    tasks.spawn_job("scheduler", scheduler.run());
+    tasks.spawn("scheduler", async move {
+        scheduler.run().await.map_err(|e| format!("cannot load monitors: {e}"))
+    });
     let retention = settings.retention.as_duration();
     let upkeep = jobs::upkeep(store.clone(), retention, metrics, shutdown.clone());
     tasks.spawn_job("upkeep", upkeep);

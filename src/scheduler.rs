@@ -377,14 +377,15 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
 
     /// Starts every stored monitor and serves commands until shutdown, then
     /// stops every monitor task and returns once all have finished.
-    pub async fn run(mut self) {
-        match self.shared.repo.monitors().await {
-            Ok(monitors) => {
-                for monitor in monitors {
-                    self.start(monitor).await;
-                }
-            }
-            Err(e) => tracing::error!(error = %e, "cannot load monitors"),
+    ///
+    /// # Errors
+    ///
+    /// When the stored monitors cannot be loaded at start; nothing has been
+    /// started then, and the supervisor stops the process on it rather than
+    /// leaving it up with no monitor running.
+    pub async fn run(mut self) -> valycheck_store::Result<()> {
+        for monitor in self.shared.repo.monitors().await? {
+            self.start(monitor).await;
         }
         loop {
             tokio::select! {
@@ -395,6 +396,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         }
         // Every monitor's token is a child of `shutdown`, so all are cancelled.
         while self.tasks.join_next().await.is_some() {}
+        Ok(())
     }
 
     async fn apply(&mut self, command: Command) {

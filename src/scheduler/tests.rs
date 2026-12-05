@@ -144,7 +144,7 @@ struct Harness {
     calls: UnboundedReceiver<Call>,
     in_flight: Arc<AtomicUsize>,
     shutdown: CancellationToken,
-    supervisor: JoinHandle<()>,
+    supervisor: JoinHandle<valycheck_store::Result<()>>,
 }
 
 impl Harness {
@@ -176,7 +176,7 @@ impl Harness {
     /// Cancels the scheduler and waits for it to drain.
     async fn stop(self) -> broadcast::Receiver<Event> {
         self.shutdown.cancel();
-        within(self.supervisor).await.unwrap();
+        within(self.supervisor).await.unwrap().unwrap();
         self.events
     }
 }
@@ -441,7 +441,7 @@ async fn checks_record_their_duration_lag_and_beat_write() {
     let supervisor = tokio::spawn(scheduler.run());
     while !matches!(within(events.recv()).await.unwrap(), Event::Beat(_)) {}
     shutdown.cancel();
-    within(supervisor).await.unwrap();
+    within(supervisor).await.unwrap().unwrap();
 
     let text = metrics.encode().unwrap();
     for line in [
@@ -647,7 +647,7 @@ async fn a_monitor_in_a_maintenance_window_never_transitions_and_resumes_after()
     }
     tokio::task::yield_now().await;
     shutdown.cancel();
-    within(supervisor).await.unwrap();
+    within(supervisor).await.unwrap().unwrap();
     let seen = drain(&mut events);
 
     let db = healths(&seen, "db");
@@ -702,7 +702,7 @@ async fn a_monitor_whose_check_panicked_is_started_again_and_checked() {
     assert_eq!(started, 2, "{seen:?}");
     assert_eq!((beat.monitor.as_str(), beat.health), ("a", Health::Up));
     shutdown.cancel();
-    within(supervisor).await.unwrap();
+    within(supervisor).await.unwrap().unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -729,7 +729,7 @@ async fn the_injected_clock_moves_a_monitor_into_and_out_of_a_window() {
         seen.push(within(events.recv()).await.unwrap());
     }
     shutdown.cancel();
-    within(supervisor).await.unwrap();
+    within(supervisor).await.unwrap().unwrap();
 
     assert_eq!(
         healths(&seen, "db"),
@@ -746,4 +746,45 @@ async fn the_injected_clock_moves_a_monitor_into_and_out_of_a_window() {
     );
     // Every beat is timed by the injected clock, not the system's.
     assert!(seen.iter().all(|e| !matches!(e, Event::Beat(b) if b.at < origin || b.at > at(150))));
+}
+
+/// A [`Repo`] whose monitors cannot be read.
+struct Unreadable;
+
+impl Repo for Unreadable {
+    fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send {
+        ready(Err(valycheck_store::Error::Unsupported("the store is down")))
+    }
+
+    fn monitor(
+        &self,
+        _: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send {
+        ready(Ok(None))
+    }
+
+    fn state(
+        &self,
+        _: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send {
+        ready(Ok(None))
+    }
+
+    fn append_beat(&self, _: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        ready(Ok(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitors_that_cannot_be_loaded_end_the_scheduler_with_the_error() {
+    let (calls, _calls) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };
+    // Never cancelled: the scheduler has to end on its own.
+    let (scheduler, _handle) = Scheduler::new(Unreadable, script, CancellationToken::new());
+    let ended = within(scheduler.run()).await;
+    assert!(
+        matches!(ended, Err(valycheck_store::Error::Unsupported("the store is down"))),
+        "{ended:?}"
+    );
 }
