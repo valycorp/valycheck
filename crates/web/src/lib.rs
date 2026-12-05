@@ -88,7 +88,7 @@ pub struct AppState {
     status_cache: Arc<status::EntriesCache>,
     /// The bearer token the metrics endpoints require, besides API tokens
     /// with the `metrics` scope; open without either.
-    metrics_token: Option<Arc<str>>,
+    metrics_token: Option<metrics::Token>,
     /// Sent after each change to the stored alerts, which the alerts page
     /// follows.
     alerts: broadcast::Sender<AlertChanged>,
@@ -196,7 +196,7 @@ impl AppState {
     /// holding the `metrics` scope.
     #[must_use]
     pub fn with_metrics_token(mut self, token: &str) -> Self {
-        self.metrics_token = Some(token.into());
+        self.metrics_token = Some(metrics::Token::new(token));
         self
     }
 
@@ -337,7 +337,7 @@ pub(crate) mod test_support {
 
     /// A UI monitor named `name` that checks a local TCP port.
     pub fn monitor(name: &str) -> Monitor {
-        Monitor {
+        Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new(name),
             name: name.to_owned(),
             interval: "30s".parse().unwrap(),
@@ -346,7 +346,8 @@ pub(crate) mod test_support {
             source: Source::Ui,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 1 }),
-        }
+        })
+        .unwrap()
     }
 
     /// State over a fresh database in a temporary directory, removed when the
@@ -421,6 +422,15 @@ mod tests {
         let status = response.status();
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn debug_keeps_the_metrics_token_out() {
+        let (state, _dir) = state().await;
+        let state = state.with_metrics_token("s3cret");
+        let debug = format!("{state:?}");
+        assert!(debug.contains("metrics_token"), "{debug}");
+        assert!(!debug.contains("s3cret"), "{debug}");
     }
 
     #[tokio::test]

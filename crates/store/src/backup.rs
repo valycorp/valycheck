@@ -117,7 +117,7 @@ mod tests {
     use crate::test_support;
 
     fn monitor() -> Monitor {
-        Monitor {
+        Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new("db"),
             name: "db".to_owned(),
             interval: "1m".parse().unwrap(),
@@ -126,7 +126,8 @@ mod tests {
             source: Source::File,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
-        }
+        })
+        .unwrap()
     }
 
     fn beat(id: &MonitorId, n: u32) -> Beat {

@@ -11,7 +11,7 @@
 use std::{
     error::Error,
     fmt, io,
-    num::NonZeroUsize,
+    num::NonZero,
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -48,7 +48,7 @@ pub struct BackupSettings {
     pub backup_interval: Option<Every>,
     /// How many scheduled backups to keep; older ones are deleted.
     #[arg(long, env = "VALYCHECK_BACKUP_KEEP", default_value = "7")]
-    pub backup_keep: NonZeroUsize,
+    pub backup_keep: NonZero<usize>,
 }
 
 /// How often scheduled backups run: a duration of at least a minute, so
@@ -96,13 +96,7 @@ pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>
     let Database::Sqlite(db) = database else {
         return Err(NOT_POSTGRES.into());
     };
-    let exists = db
-        .try_exists()
-        .map_err(|e| format!("cannot look for the database {}: {e}", db.display()))?;
-    if !exists {
-        return Err(format!("no database at {}", db.display()).into());
-    }
-    let store = Store::open(db).await?;
+    let store = crate::app::open_existing_sqlite(db).await?;
     let result = store.backup(dest).await;
     store.close().await;
     Ok(result?)
@@ -144,7 +138,7 @@ async fn scheduled(
     store: Store,
     dir: PathBuf,
     every: Duration,
-    keep: NonZeroUsize,
+    keep: NonZero<usize>,
     shutdown: CancellationToken,
 ) {
     let mut ticks = tokio::time::interval(every);
@@ -164,7 +158,7 @@ async fn scheduled(
 
 /// One backup at `now`, then the rotation; a failure is logged and the
 /// next run tries again.
-async fn run_once(store: &Store, dir: &Path, keep: NonZeroUsize, now: Timestamp) {
+async fn run_once(store: &Store, dir: &Path, keep: NonZero<usize>, now: Timestamp) {
     match backup_into(store, dir, now).await {
         Ok(path) => tracing::info!(path = %path.display(), "backed up"),
         Err(e) => {
@@ -192,7 +186,7 @@ async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBu
 /// Deletes all but the newest `keep` scheduled backups in `dir`, and any
 /// `.partial` one left by an interrupted run; returns how many it deleted.
 /// Other files are left alone.
-async fn rotate(dir: &Path, keep: NonZeroUsize) -> Result<usize, String> {
+async fn rotate(dir: &Path, keep: NonZero<usize>) -> Result<usize, String> {
     let unreadable =
         |e: io::Error| format!("cannot read the backup directory {}: {e}", dir.display());
     let mut backups = Vec::new();
@@ -236,7 +230,7 @@ fn is_backup(name: &str) -> bool {
 
 /// The backup names to delete so the newest `keep` remain: the oldest,
 /// since names sort by time.
-fn expired(mut names: Vec<String>, keep: NonZeroUsize) -> Vec<String> {
+fn expired(mut names: Vec<String>, keep: NonZero<usize>) -> Vec<String> {
     names.sort_unstable();
     names.truncate(names.len().saturating_sub(keep.get()));
     names
@@ -251,8 +245,8 @@ mod tests {
         Database::Sqlite(data.path().join(app::DB_FILE))
     }
 
-    fn keep(n: usize) -> NonZeroUsize {
-        NonZeroUsize::new(n).unwrap()
+    fn keep(n: usize) -> NonZero<usize> {
+        NonZero::new(n).unwrap()
     }
 
     fn at(s: &str) -> Timestamp {
@@ -304,6 +298,13 @@ mod tests {
         ] {
             assert!(!is_partial(other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_backup_count_is_parsed_and_zero_is_refused() {
+        let parse = |flag: &str| <Settings as clap::Parser>::try_parse_from(["valycheck", flag]);
+        assert_eq!(parse("--backup-keep=3").unwrap().backup.backup_keep, keep(3));
+        assert!(parse("--backup-keep=0").is_err());
     }
 
     #[test]

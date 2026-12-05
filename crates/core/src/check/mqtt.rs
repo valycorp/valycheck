@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{TlsPolicy, default_timeout, redact_url};
+use super::{TlsPolicy, default_timeout, redact_url, url_scheme};
 use crate::{Interval, RuleError};
 
 /// A connection to an MQTT broker that accepts it and, when it has a
@@ -11,15 +11,15 @@ use crate::{Interval, RuleError};
 ///
 /// `url` is `mqtt://[username[:password]@]host[:port]`, or `mqtts://` for
 /// TLS, so it may hold a password: [`fmt::Debug`] shows it as [`redact_url`]
-/// does.
+/// does. It is set only through [`MqttCheck::new`], deserializing included,
+/// so it always has one of those schemes.
 ///
 /// In TOML the subscription's fields sit beside the others, as `topic` and
 /// `contains`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "MqttDef", into = "MqttDef")]
 pub struct MqttCheck {
-    /// The broker's URL.
-    pub url: String,
+    url: String,
     /// The topic to wait for a message on; when left out the check only
     /// connects.
     pub subscription: Option<MqttSubscription>,
@@ -34,6 +34,24 @@ pub struct MqttCheck {
 impl MqttCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
+
+    /// A check that connects to the broker at `url` and subscribes to
+    /// nothing, with the default timeout and a verified certificate.
+    ///
+    /// # Errors
+    ///
+    /// `url` is not `mqtt://` or `mqtts://`; the error shows it as
+    /// [`redact_url`] does.
+    pub fn new(url: String) -> Result<Self, RuleError> {
+        url_scheme(&url, &["mqtt", "mqtts"])?;
+        Ok(Self { url, subscription: None, timeout: Self::DEFAULT_TIMEOUT, tls: TlsPolicy::Verify })
+    }
+
+    /// The broker's URL.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
 }
 
 impl fmt::Debug for MqttCheck {
@@ -151,7 +169,7 @@ impl TryFrom<MqttDef> for MqttCheck {
     fn try_from(def: MqttDef) -> Result<Self, Self::Error> {
         let MqttDef { url, topic, contains, timeout, tls } = def;
         let subscription = MqttSubscription::from_parts(topic, contains)?;
-        Ok(Self { url, subscription, timeout, tls })
+        Ok(Self { subscription, timeout, tls, ..Self::new(url)? })
     }
 }
 
@@ -167,7 +185,7 @@ impl From<MqttCheck> for MqttDef {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{Check, parse_check as check};
+    use crate::check::{Check, parse_check as check, refused_check as refused};
 
     #[test]
     fn mqtt_checks_round_trip_with_their_defaults() {
@@ -200,12 +218,12 @@ mod tests {
             r#"mqtt = { url = "mqtt://broker", topic = "/" }"#,
             r#"mqtt = { url = "mqtts://broker", topic = "a/b", tls = "insecure" }"#,
         ] {
-            assert_eq!(check(ok).check_rules(), Ok(()), "{ok}");
+            assert!(toml::from_str::<Check>(ok).is_ok(), "{ok}");
         }
-        let err = check(r#"mqtt = { url = "ws://u:pw@broker" }"#).check_rules().unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "URL `ws://u:***@broker` must start with `mqtt://` or `mqtts://`"
+        let err = refused(r#"mqtt = { url = "ws://u:pw@broker" }"#);
+        assert!(
+            err.contains("URL `ws://u:***@broker` must start with `mqtt://` or `mqtts://`"),
+            "{err}"
         );
         for (bad, error) in [
             (

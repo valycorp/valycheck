@@ -440,7 +440,7 @@ mod tests {
 
     /// A stored TCP monitor called `api`.
     async fn api(store: &Store) -> Monitor {
-        let monitor = Monitor {
+        let monitor = Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new("api"),
             name: "api".to_owned(),
             interval: "1h".parse().unwrap(),
@@ -449,7 +449,8 @@ mod tests {
             source: Source::File,
             badges: false,
             check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
-        };
+        })
+        .unwrap();
         store.insert_monitor(&monitor).await.unwrap();
         monitor
     }

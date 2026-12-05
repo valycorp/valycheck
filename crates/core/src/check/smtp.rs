@@ -186,8 +186,10 @@ mod tests {
 
     #[test]
     fn smtp_certificate_expiry_needs_tls() {
-        let parsed = check(r#"smtp = { host = "h", min_cert_days = 7 }"#);
-        assert_eq!(parsed.check_rules(), Ok(()));
+        let Check::Smtp(smtp) = check(r#"smtp = { host = "h", min_cert_days = 7 }"#) else {
+            panic!("not smtp");
+        };
+        assert_eq!(smtp.security.min_cert_days(), Some(7));
         let err =
             toml::from_str::<Check>(r#"smtp = { host = "h", tls = "none", min_cert_days = 7 }"#)
                 .unwrap_err()
@@ -195,6 +197,6 @@ mod tests {
         assert!(err.contains("a certificate expiry check (min_cert_days) needs TLS"), "{err}");
         let err = SmtpSecurity::new(SmtpTls::None, TlsPolicy::Verify, Some(7)).unwrap_err();
         assert_eq!(err.to_string(), "a certificate expiry check (min_cert_days) needs TLS");
-        assert_eq!(check(r#"smtp = { host = "h", tls = "none" }"#).check_rules(), Ok(()));
+        assert_eq!(check(r#"smtp = { host = "h", tls = "none" }"#).kind(), "smtp");
     }
 }

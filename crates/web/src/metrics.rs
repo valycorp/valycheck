@@ -48,7 +48,7 @@ use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use valycheck_core::{Beat, Check, Health, Monitor, RESERVED_LABELS, Verdict, label_name};
+use valycheck_core::{Beat, Check, Health, Monitor, Verdict, label_name};
 use valycheck_store::{Scope, Store};
 
 use crate::api::{HEALTHS, health_name};
@@ -317,6 +317,28 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
     }
 }
 
+/// The bearer token the metrics endpoints take (`--metrics-token`). Its
+/// `Debug` never shows it; [`Token::expose`] is the one way to read it.
+#[derive(Clone)]
+pub(crate) struct Token(Arc<str>);
+
+impl Token {
+    pub(crate) fn new(token: &str) -> Self {
+        Self(token.into())
+    }
+
+    /// The token itself, to compare a request's against.
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token([redacted])")
+    }
+}
+
 /// `None` to serve a metrics request, or the response refusing it.
 ///
 /// The endpoints are guarded once the state has a metrics token or any API
@@ -325,7 +347,7 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
 /// token sent anyway is not checked.
 async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let given = tokens::bearer(headers);
-    if let (Some(expected), Some(given)) = (state.metrics_token.as_deref(), given)
+    if let (Some(expected), Some(given)) = (state.metrics_token.as_ref().map(Token::expose), given)
         && same_token(expected, given)
     {
         return None;
@@ -424,23 +446,19 @@ fn states() -> impl Iterator<Item = &'static str> {
 }
 
 /// A monitor's labels: `monitor`, `kind`, then its own under their
-/// Prometheus names. A label whose name is reserved or already taken is left
-/// out (the config rejects those), so a scrape never has duplicate names.
+/// Prometheus names. A monitor's labels pass
+/// [`valycheck_core::check_labels`], so none is reserved and no two share a
+/// Prometheus name: a scrape never has duplicate names.
 fn series_labels(monitor: &Monitor) -> SeriesLabels {
-    let mut labels = vec![
-        ("monitor".to_owned(), monitor.name.clone()),
+    let own =
+        monitor.labels().iter().map(|(name, value)| (label_name(name).into_owned(), value.clone()));
+    [
+        ("monitor".to_owned(), monitor.name().to_owned()),
         ("kind".to_owned(), monitor.check.kind().to_owned()),
-    ];
-    for (name, value) in &monitor.labels {
-        let name = label_name(name);
-        let taken = RESERVED_LABELS.contains(&name.as_ref())
-            || name.starts_with("__")
-            || labels.iter().any(|(n, _)| *n == name);
-        if !taken {
-            labels.push((name.into_owned(), value.clone()));
-        }
-    }
-    labels
+    ]
+    .into_iter()
+    .chain(own)
+    .collect()
 }
 
 fn seconds_since_epoch(at: jiff::Timestamp) -> f64 {

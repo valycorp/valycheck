@@ -4,14 +4,12 @@
 //! The forms post as plain HTML forms (same-origin, so they pass the CSRF
 //! check); htmx adds an assertion row in place and asks before a delete.
 
-use std::fmt::Write as _;
-
 use maud::{Markup, html};
 use valycheck_core::{
     Cmp, FollowRedirects, Method, MonitorId, RecordType, SmtpTls, Source, TlsPolicy,
 };
 
-use super::{Flash, page};
+use super::{Flash, encode, page};
 use crate::manage::form::{ASSERTION_KINDS, AssertionRow, Kind, MonitorForm, variant_name};
 
 /// Where the fragment with one more assertion row is served.
@@ -20,15 +18,7 @@ pub(crate) const ASSERTION_ROW_PATH: &str = "/monitors/new/assertion";
 /// The path of the monitor `id`, its id percent-encoded as one segment
 /// (a file monitor's id is its name, which may hold any character).
 pub(crate) fn monitor_path(id: &MonitorId) -> String {
-    let mut path = String::from("/monitors/");
-    for byte in id.as_str().bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            path.push(char::from(byte));
-        } else {
-            let _ = write!(path, "%{byte:02X}");
-        }
-    }
-    path
+    format!("/monitors/{}", encode(id.as_str()))
 }
 
 /// Where the badges of monitor `id` are: `/badge/<id>`, the id encoded as

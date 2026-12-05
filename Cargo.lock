@@ -3508,6 +3508,7 @@ dependencies = [
  "valycheck-core",
  "valycheck-notify",
  "valycheck-store",
+ "zeroize",
 ]
 
 [[package]]

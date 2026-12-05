@@ -14,6 +14,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// The issuer shown in authenticator apps.
 const ISSUER: &str = "valycheck";
@@ -28,9 +29,10 @@ pub const RECOVERY_CODES: usize = 10;
 /// Random bytes per recovery code: 80 bits, 16 base32 characters.
 const RECOVERY_BYTES: usize = 10;
 
-/// A TOTP shared key. Its `Debug` never shows the key.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(Vec<u8>);
+/// A TOTP shared key. Its `Debug` never shows the key, it is not
+/// `Clone`, and its bytes are wiped when it drops.
+#[derive(PartialEq, Eq)]
+pub struct Secret(Zeroizing<Vec<u8>>);
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -41,19 +43,19 @@ impl fmt::Debug for Secret {
 impl Secret {
     /// A new random key.
     pub fn generate() -> Result<Self, getrandom::Error> {
-        let mut key = vec![0_u8; SECRET_BYTES];
+        let mut key = Zeroizing::new(vec![0_u8; SECRET_BYTES]);
         getrandom::fill(&mut key)?;
         Ok(Self(key))
     }
 
     /// The key `bytes`, as stored.
-    pub const fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self(bytes)
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
     }
 
     /// The key in unpadded base32, as authenticator apps take it.
     pub fn from_base32(text: &str) -> Option<Self> {
-        BASE32_NOPAD.decode(text.as_bytes()).ok().map(Self)
+        BASE32_NOPAD.decode(text.as_bytes()).ok().map(Self::from_bytes)
     }
 
     /// The raw key.
@@ -211,7 +213,8 @@ mod tests {
     fn keys_round_trip_through_base32_and_the_uri() {
         let secret = Secret::generate().unwrap();
         assert_eq!(secret.as_bytes().len(), 20);
-        assert_eq!(Secret::from_base32(&secret.to_base32()), Some(secret.clone()));
+        let decoded = Secret::from_base32(&secret.to_base32()).unwrap();
+        assert_eq!(decoded.as_bytes(), secret.as_bytes());
         assert_ne!(Secret::generate().unwrap(), secret);
         assert_eq!(Secret::from_base32("not base32!"), None);
 

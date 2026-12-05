@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 
-use crate::codec::{Columns, time_from_db, time_to_db};
+use crate::codec::{Columns, decode_row, int_key, time_from_db, time_to_db};
 use crate::{Error, Result, Store};
 
 /// A one-off maintenance window as stored: its matchers are kept as the
@@ -20,14 +20,22 @@ pub struct StoredWindow {
 }
 
 fn decode(row: &impl Columns) -> Result<(i64, StoredWindow)> {
-    let matchers: String = row.col("matchers")?;
-    let window = StoredWindow {
-        name: row.col("name")?,
-        matchers: serde_json::from_str(&matchers).map_err(|e| Error::corrupt("matchers", e))?,
-        starts_at: time_from_db("starts_at", row.col("starts_at")?)?,
-        ends_at: time_from_db("ends_at", row.col("ends_at")?)?,
-    };
-    Ok((row.col("id")?, window))
+    decode_row(
+        row,
+        "maintenance_windows",
+        |row| int_key(row, "id"),
+        |row| {
+            let matchers: String = row.col("matchers")?;
+            let window = StoredWindow {
+                name: row.col("name")?,
+                matchers: serde_json::from_str(&matchers)
+                    .map_err(|e| Error::corrupt("matchers", e))?,
+                starts_at: time_from_db("starts_at", row.col("starts_at")?)?,
+                ends_at: time_from_db("ends_at", row.col("ends_at")?)?,
+            };
+            Ok((row.col("id")?, window))
+        },
+    )
 }
 
 impl Store {

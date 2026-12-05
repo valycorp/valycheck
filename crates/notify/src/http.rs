@@ -6,7 +6,7 @@
 //! receiver that answers with one is misconfigured, and the 3xx is reported
 //! as a failed send like any other non-2xx status.
 
-use std::{error::Error, sync::LazyLock, time::Duration};
+use std::{error::Error, fmt, sync::LazyLock, time::Duration};
 
 use reqwest::{Client, RequestBuilder, Response, redirect};
 use serde::Deserialize;
@@ -63,15 +63,33 @@ impl Default for Retries {
 }
 
 impl TryFrom<u8> for Retries {
-    type Error = String;
+    type Error = TooManyRetries;
 
     fn try_from(retries: u8) -> Result<Self, Self::Error> {
         if retries > Self::MAX {
-            return Err(format!("retries {retries} is more than the maximum {}", Self::MAX));
+            return Err(TooManyRetries { retries, max: Self::MAX });
         }
         Ok(Self(retries))
     }
 }
+
+/// A retry count above [`Retries::MAX`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TooManyRetries {
+    /// The rejected count.
+    pub retries: u8,
+    /// The most allowed, [`Retries::MAX`].
+    pub max: u8,
+}
+
+impl fmt::Display for TooManyRetries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "retries {} is more than the maximum {}", self.retries, self.max)
+    }
+}
+
+impl Error for TooManyRetries {}
 
 /// Sends the request `request` builds, trying again up to `retries` times
 /// after a transient failure, waiting `backoff` and then twice as long
@@ -265,7 +283,7 @@ mod tests {
     fn retries_are_bounded() {
         assert_eq!(Retries::default().get(), 2);
         assert_eq!(Retries::try_from(5).unwrap().get(), 5);
-        assert!(Retries::try_from(6).unwrap_err().contains("maximum 5"));
+        assert_eq!(Retries::try_from(6), Err(TooManyRetries { retries: 6, max: Retries::MAX }));
     }
 
     async fn post_to(url: &str, retries: u8) -> Result<(), SendError> {
