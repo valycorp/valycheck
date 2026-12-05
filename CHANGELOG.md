@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.3.0](https://github.com/valycorp/valycheck/compare/2e5ae218325628d802997a50e0fd1bd73f2fce94..v0.3.0) - 2026-12-05
+#### Features
+- (**web**) style the UI with Basecoat and add light and dark themes - ([364ebe2](https://github.com/valycorp/valycheck/commit/364ebe25f6b56654de98ca19e9519f3b2350b4df)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) close TASK-0008.05, forge and ops release abstractions adopted - ([5edf3f3](https://github.com/valycorp/valycheck/commit/5edf3f3e76fa68601a8655cb38b4bd1e004accc5)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) vendor Basecoat CSS 1.3.0 - ([2e5ae21](https://github.com/valycorp/valycheck/commit/2e5ae218325628d802997a50e0fd1bd73f2fce94)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.2.3](https://github.com/valycorp/valycheck/compare/c3c79d6151415e9fa37309e274d0b7701a08c396..v0.2.3) - 2026-12-05
 #### Bug Fixes
 - (**checks**) cap the SNMP OID quoted for an answer about another object - ([6ca3897](https://github.com/valycorp/valycheck/commit/6ca38975bb457ac60d735039f8f2eee08b85b01f)) - [@rsvalerio](https://github.com/rsvalerio)

@@ -58,18 +58,18 @@ repository = "https://github.com/valycorp/valycheck"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100.0"
-version = "0.2.3"
+version = "0.3.0"
 
 [workspace.dependencies]
 # Workspace members. Each is declared once, here, and inherited with
 # `<crate>.workspace = true`; a member's manifest never spells a sibling's path.
 # `default-features = false` so a default feature added to a member later is
 # something each consumer opts into, not something every consumer inherits.
-valycheck-core = { path = "crates/core", version = "0.2.3", default-features = false }
-valycheck-checks = { path = "crates/checks", version = "0.2.3", default-features = false }
-valycheck-store = { path = "crates/store", version = "0.2.3", default-features = false }
-valycheck-notify = { path = "crates/notify", version = "0.2.3", default-features = false }
-valycheck-web = { path = "crates/web", version = "0.2.3", default-features = false }
+valycheck-core = { path = "crates/core", version = "0.3.0", default-features = false }
+valycheck-checks = { path = "crates/checks", version = "0.3.0", default-features = false }
+valycheck-store = { path = "crates/store", version = "0.3.0", default-features = false }
+valycheck-notify = { path = "crates/notify", version = "0.3.0", default-features = false }
+valycheck-web = { path = "crates/web", version = "0.3.0", default-features = false }
 
 # Third-party dependencies, in alphabetical order. Features are enabled here
 # only when every consumer needs them; a member adds its own on top.
