@@ -89,7 +89,7 @@ use sqlx::{
 pub use admin::Admin;
 pub use alerts::{SendRecord, StoredAlert};
 pub use database::{Database, PostgresUrl, PostgresUrlError};
-pub use error::Error;
+pub use error::{CorruptRow, Error};
 pub use maintenance::StoredWindow;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use sessions::Sessions;

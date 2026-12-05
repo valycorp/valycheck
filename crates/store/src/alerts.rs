@@ -11,7 +11,7 @@ use valycheck_core::{Labels, MonitorId};
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, time_from_db, time_to_db},
+    codec::{Columns, decode_row, int_key, time_from_db, time_to_db},
 };
 
 /// How many fingerprints one [`Store::latest_alerts`] query asks for, well
@@ -69,42 +69,56 @@ macro_rules! select_alerts {
 macro_rules! select_sends {
     ($rest:literal) => {
         concat!(
-            "SELECT receiver, group_key, at, firing, resolved, error FROM notifications ",
+            "SELECT id, receiver, group_key, at, firing, resolved, error FROM notifications ",
             $rest
         )
     };
 }
 
+/// An episode's key: its fingerprint and start, unique together.
+fn alert_key(row: &impl Columns) -> Result<String> {
+    Ok(format!("{} AND {}", int_key(row, "fingerprint")?, int_key(row, "started_at")?))
+}
+
 fn decode_alert(row: &impl Columns) -> Result<StoredAlert> {
-    let labels: String = row.col("labels")?;
-    let annotations: String = row.col("annotations")?;
-    let ended_at: Option<i64> = row.col("ended_at")?;
-    Ok(StoredAlert {
-        monitor: MonitorId::new(row.col::<String>("monitor_id")?),
-        fingerprint: row.col::<i64>("fingerprint")?.cast_unsigned(),
-        labels: serde_json::from_str(&labels).map_err(|e| Error::corrupt("labels", e))?,
-        annotations: serde_json::from_str(&annotations)
-            .map_err(|e| Error::corrupt("annotations", e))?,
-        started_at: time_from_db("started_at", row.col("started_at")?)?,
-        ended_at: ended_at.map(|us| time_from_db("ended_at", us)).transpose()?,
+    decode_row(row, "alerts", alert_key, |row| {
+        let labels: String = row.col("labels")?;
+        let annotations: String = row.col("annotations")?;
+        let ended_at: Option<i64> = row.col("ended_at")?;
+        Ok(StoredAlert {
+            monitor: MonitorId::new(row.col::<String>("monitor_id")?),
+            fingerprint: row.col::<i64>("fingerprint")?.cast_unsigned(),
+            labels: serde_json::from_str(&labels).map_err(|e| Error::corrupt("labels", e))?,
+            annotations: serde_json::from_str(&annotations)
+                .map_err(|e| Error::corrupt("annotations", e))?,
+            started_at: time_from_db("started_at", row.col("started_at")?)?,
+            ended_at: ended_at.map(|us| time_from_db("ended_at", us)).transpose()?,
+        })
     })
 }
 
 fn decode_send(row: &impl Columns) -> Result<SendRecord> {
-    let fingerprints = |column: &'static str| -> Result<Vec<u64>> {
-        let json: String = row.col(column)?;
-        let signed: Vec<i64> =
-            serde_json::from_str(&json).map_err(|e| Error::corrupt(column, e))?;
-        Ok(signed.into_iter().map(i64::cast_unsigned).collect())
-    };
-    Ok(SendRecord {
-        receiver: row.col("receiver")?,
-        group_key: row.col("group_key")?,
-        at: time_from_db("at", row.col("at")?)?,
-        firing: fingerprints("firing")?,
-        resolved: fingerprints("resolved")?,
-        error: row.col("error")?,
-    })
+    decode_row(
+        row,
+        "notifications",
+        |row| int_key(row, "id"),
+        |row| {
+            let fingerprints = |column: &'static str| -> Result<Vec<u64>> {
+                let json: String = row.col(column)?;
+                let signed: Vec<i64> =
+                    serde_json::from_str(&json).map_err(|e| Error::corrupt(column, e))?;
+                Ok(signed.into_iter().map(i64::cast_unsigned).collect())
+            };
+            Ok(SendRecord {
+                receiver: row.col("receiver")?,
+                group_key: row.col("group_key")?,
+                at: time_from_db("at", row.col("at")?)?,
+                firing: fingerprints("firing")?,
+                resolved: fingerprints("resolved")?,
+                error: row.col("error")?,
+            })
+        },
+    )
 }
 
 fn fingerprints_to_db(what: &'static str, fingerprints: &[u64]) -> Result<String> {

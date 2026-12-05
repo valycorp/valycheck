@@ -4,7 +4,7 @@ use valycheck_core::{Check, Interval, JsonPointer, Labels, Monitor, MonitorId, S
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, source_from_db, source_to_db},
+    codec::{Columns, decode_row, source_from_db, source_to_db, text_key},
 };
 
 /// `SELECT <the columns decode reads> FROM monitors`, followed by ` $rest`
@@ -40,21 +40,31 @@ impl Encoded {
 }
 
 fn decode(row: &impl Columns) -> Result<Monitor> {
-    let interval: String = row.col("interval")?;
-    let retries: i64 = row.col("retries")?;
-    let labels: String = row.col("labels")?;
-    let source: String = row.col("source")?;
-    let check: String = row.col("check_json")?;
-    Ok(Monitor {
-        id: MonitorId::new(row.col::<String>("id")?),
-        name: row.col("name")?,
-        interval: interval.parse::<Interval>().map_err(|e| Error::corrupt("interval", e))?,
-        retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
-        labels: serde_json::from_str::<Labels>(&labels).map_err(|e| Error::corrupt("labels", e))?,
-        source: source_from_db(&source)?,
-        badges: row.col("badges")?,
-        check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
-    })
+    decode_row(
+        row,
+        "monitors",
+        |row| text_key(row, "id"),
+        |row| {
+            let interval: String = row.col("interval")?;
+            let retries: i64 = row.col("retries")?;
+            let labels: String = row.col("labels")?;
+            let source: String = row.col("source")?;
+            let check: String = row.col("check_json")?;
+            Ok(Monitor {
+                id: MonitorId::new(row.col::<String>("id")?),
+                name: row.col("name")?,
+                interval: interval
+                    .parse::<Interval>()
+                    .map_err(|e| Error::corrupt("interval", e))?,
+                retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
+                labels: serde_json::from_str::<Labels>(&labels)
+                    .map_err(|e| Error::corrupt("labels", e))?,
+                source: source_from_db(&source)?,
+                badges: row.col("badges")?,
+                check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
+            })
+        },
+    )
 }
 
 /// The stored `check_json` `json`, repaired and encoded again, when it no
@@ -462,6 +472,24 @@ pub(crate) mod tests {
             assert_eq!(store.rewrite_legacy_pointers().await.unwrap(), 0);
             let err = store.monitor(&monitor.id).await.unwrap_err();
             assert_matches!(err, Error::Corrupt { column: "check_json", .. });
+        }
+
+        async fn a_corrupt_monitor_is_named_by_the_list_that_fails_on_it(db) {
+            let store = db.fresh().await;
+            store.insert_monitor(&tcp("fine")).await.unwrap();
+            let broken = tcp("it's-broken");
+            store.insert_monitor(&broken).await.unwrap();
+            set_check_json(&store, &broken.id, r#"{"carrier-pigeon":{}}"#).await;
+
+            let err = store.monitors().await.unwrap_err();
+            let Error::Corrupt { row: Some(row), column, .. } = &err else {
+                panic!("not a corrupt row: {err}");
+            };
+            assert_eq!(
+                (row.table, row.key.as_str(), *column),
+                ("monitors", "id = 'it''s-broken'", "check_json")
+            );
+            assert!(err.to_string().contains("of the row where id = 'it''s-broken'"), "{err}");
         }
 
         async fn names_are_unique(db) {
