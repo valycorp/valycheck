@@ -1,10 +1,10 @@
 ---
 id: TASK-0202
 title: 'TEST-29: SNMP response tests assert error variants with assert!(matches!(..)) instead of assert_matches!'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,7 @@ dedup_key: 'TEST-29:crates/checks/src/snmp.rs:tests::unusable_responses_say_why'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The four assertions use `std::assert_matches!` (imported explicitly with `use std::assert_matches;`), keeping the `{len}` message on the truncation loop
-- [ ] #2 No `assert!(matches!(..))` remains in `crates/checks/src/snmp.rs`
+- [x] #1 The four assertions use `std::assert_matches!` (imported explicitly with `use std::assert_matches;`), keeping the `{len}` message on the truncation loop
+- [x] #2 No `assert!(matches!(..))` remains in `crates/checks/src/snmp.rs`
+
 <!-- AC:END -->

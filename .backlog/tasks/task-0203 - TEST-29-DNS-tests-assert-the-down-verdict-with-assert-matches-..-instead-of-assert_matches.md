@@ -1,10 +1,10 @@
 ---
 id: TASK-0203
 title: 'TEST-29: DNS tests assert the down verdict with assert!(matches!(..)) instead of assert_matches!'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,7 @@ dedup_key: 'TEST-29:crates/checks/src/dns.rs:tests'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both assertions use `std::assert_matches!(outcome.verdict, Verdict::Down { .. })` (imported explicitly with `use std::assert_matches;`)
-- [ ] #2 No `assert!(matches!(..))` remains in `crates/checks/src/dns.rs`
+- [x] #1 Both assertions use `std::assert_matches!(outcome.verdict, Verdict::Down { .. })` (imported explicitly with `use std::assert_matches;`)
+- [x] #2 No `assert!(matches!(..))` remains in `crates/checks/src/dns.rs`
+
 <!-- AC:END -->

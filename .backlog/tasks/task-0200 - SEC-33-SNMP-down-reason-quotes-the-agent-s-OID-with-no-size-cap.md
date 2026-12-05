@@ -1,10 +1,10 @@
 ---
 id: TASK-0200
 title: 'SEC-33: SNMP down reason quotes the agent''s OID with no size cap'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - sec
@@ -29,6 +29,7 @@ dedup_key: 'SEC-33:crates/checks/src/snmp.rs:response'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The OID quoted by `Error::OtherObject` is cut to a named maximum (arcs or bytes), or an oversized OID is rejected as `Error::Malformed` before it is rendered
-- [ ] #2 A test feeds `response` a datagram whose varbind OID is far longer than the cap and asserts the error text is bounded
+- [x] #1 The OID quoted by `Error::OtherObject` is cut to a named maximum (arcs or bytes), or an oversized OID is rejected as `Error::Malformed` before it is rendered
+- [x] #2 A test feeds `response` a datagram whose varbind OID is far longer than the cap and asserts the error text is bounded
+
 <!-- AC:END -->

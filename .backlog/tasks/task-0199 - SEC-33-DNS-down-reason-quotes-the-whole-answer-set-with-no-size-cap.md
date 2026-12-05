@@ -1,10 +1,10 @@
 ---
 id: TASK-0199
 title: 'SEC-33: DNS down reason quotes the whole answer set with no size cap'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - sec
@@ -29,6 +29,7 @@ dedup_key: 'SEC-33:crates/checks/src/dns.rs:failure'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The answers quoted in the DNS down reason are cut to a named maximum (count and/or bytes, at a character boundary), marked as cut when they are
-- [ ] #2 A test with an answer set larger than the cap asserts the reason's length is bounded and still names the missing expected values
+- [x] #1 The answers quoted in the DNS down reason are cut to a named maximum (count and/or bytes, at a character boundary), marked as cut when they are
+- [x] #2 A test with an answer set larger than the cap asserts the reason's length is bounded and still names the missing expected values
+
 <!-- AC:END -->

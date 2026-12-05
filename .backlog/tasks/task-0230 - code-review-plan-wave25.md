@@ -1,10 +1,10 @@
 ---
 id: TASK-0230
 title: 'code-review-plan-wave25'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 10:16'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:31'
 labels:
   - code-review-wave
 dependencies:
@@ -43,4 +43,8 @@ checks hygiene: capped down reasons in dns/snmp, encode_oid readability, assert_
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0230
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0230
+
 <!-- SECTION:NOTES:END -->

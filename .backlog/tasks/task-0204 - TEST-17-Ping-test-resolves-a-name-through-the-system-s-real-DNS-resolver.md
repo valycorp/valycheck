@@ -1,10 +1,10 @@
 ---
 id: TASK-0204
 title: 'TEST-17: Ping test resolves a name through the system''s real DNS resolver'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,7 @@ dedup_key: 'TEST-17:crates/checks/src/ping.rs:tests::an_unresolvable_host_is_dow
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The `cannot resolve ..` and `.. resolves to no address` reasons are asserted through `resolve_with` with an injected lookup (an `Err(io::Error)` and an empty iterator), each with an exact expected reason
-- [ ] #2 No test in `crates/checks/src/ping.rs` depends on the system resolver's answer for a non-IP host name
+- [x] #1 The `cannot resolve ..` and `.. resolves to no address` reasons are asserted through `resolve_with` with an injected lookup (an `Err(io::Error)` and an empty iterator), each with an exact expected reason
+- [x] #2 No test in `crates/checks/src/ping.rs` depends on the system resolver's answer for a non-IP host name
+
 <!-- AC:END -->

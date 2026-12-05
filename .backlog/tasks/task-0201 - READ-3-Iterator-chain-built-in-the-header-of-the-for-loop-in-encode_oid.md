@@ -1,10 +1,10 @@
 ---
 id: TASK-0201
 title: 'READ-3: Iterator chain built in the header of the for loop in encode_oid'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - read
@@ -29,6 +29,7 @@ dedup_key: 'READ-3:crates/checks/src/snmp.rs:encode_oid'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The chain is bound to a named `let` (for example `subidentifiers`) before the loop, and the `for` header iterates that binding
-- [ ] #2 `oids_round_trip_through_ber` and `any_oid_round_trips` are unchanged
+- [x] #1 The chain is bound to a named `let` (for example `subidentifiers`) before the loop, and the `for` header iterates that binding
+- [x] #2 `oids_round_trip_through_ber` and `any_oid_round_trips` are unchanged
+
 <!-- AC:END -->
