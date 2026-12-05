@@ -398,7 +398,7 @@ impl FileConfig {
 
     /// Parses and validates the text of a `valycheck.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let def: FileDef = toml::from_str(text).map_err(|e| e.to_string())?;
+        let def: FileDef = toml::from_str(text).map_err(|e| toml_error(text, &e))?;
         let alerting = Alerting::new(def.receiver, def.route).map_err(|e| e.to_string())?;
         let config = Self {
             monitors: def.monitor,
@@ -531,6 +531,29 @@ pub async fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, Confi
     let changes = diff(&current.monitors, &next.monitors);
     *current = next;
     Ok(changes)
+}
+
+/// `e` as its line, column, the key it points at and its message. toml's own
+/// rendering quotes the whole source line, which can hold a URL's password or
+/// token; this keeps the pointer and leaves the values out.
+fn toml_error(text: &str, e: &toml::de::Error) -> String {
+    let Some(start) = e.span().map(|span| span.start) else {
+        return e.message().to_owned();
+    };
+    let before = text.get(..start).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i.saturating_add(1));
+    let line = before.matches('\n').count().saturating_add(1);
+    let column = before.get(line_start..).map_or(0, |s| s.chars().count()).saturating_add(1);
+    // The key whose value the error points at: what precedes `=` just before it.
+    let key = before
+        .get(line_start..)
+        .and_then(|l| l.trim_end().strip_suffix('='))
+        .and_then(|l| l.trim_end().rsplit([' ', '\t', '{', ',']).next())
+        .filter(|key| !key.is_empty());
+    match key {
+        Some(key) => format!("line {line}, column {column}, at `{key}`: {}", e.message()),
+        None => format!("line {line}, column {column}: {}", e.message()),
+    }
 }
 
 #[cfg(test)]

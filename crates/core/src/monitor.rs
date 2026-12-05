@@ -109,7 +109,9 @@ pub enum Source {
 ///
 /// Deserializing builds a [`Source::File`] monitor whose id is its name, so
 /// neither `id` nor `source` may appear in the file. Unknown fields are
-/// rejected, and a rule broken is reported with the monitor's name.
+/// rejected. A broken rule of the monitor's own (name, interval, labels) is
+/// reported with its name; a broken check rule is reported by the check, at
+/// its place in the file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "MonitorDef")]
 pub struct Monitor {

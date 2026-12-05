@@ -200,13 +200,14 @@ impl EntriesCache {
     }
 
     /// `slug`'s entries: those kept if they were read less than
-    /// [`ENTRIES_TTL`] before `now`, else the result of `read`, kept as read
-    /// at `now`. Concurrent calls for one slug run `read` once; the others
+    /// [`ENTRIES_TTL`] before `now()`, else the result of `read`, kept as
+    /// read at `now()` once it completes. `now()` is asked after the lock is
+    /// held, so a caller that waited out another's read is served its result. Concurrent calls for one slug run `read` once; the others
     /// wait for it. A failed read keeps nothing, so the next caller reads.
     async fn get_or_read<E, F>(
         &self,
         slug: &Slug,
-        now: Instant,
+        now: impl Fn() -> Instant,
         read: impl FnOnce() -> F,
     ) -> Result<Arc<[Entry]>, E>
     where
@@ -215,12 +216,12 @@ impl EntriesCache {
         let slot = self.slot(slug);
         let mut cached = slot.lock().await;
         if let Some((read_at, entries)) = cached.as_ref()
-            && now.saturating_duration_since(*read_at) < ENTRIES_TTL
+            && now().saturating_duration_since(*read_at) < ENTRIES_TTL
         {
             return Ok(Arc::clone(entries));
         }
         let entries: Arc<[Entry]> = read().await?.into();
-        *cached = Some((now, Arc::clone(&entries)));
+        *cached = Some((now(), Arc::clone(&entries)));
         drop(cached);
         Ok(entries)
     }
@@ -233,7 +234,7 @@ async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) ->
         return views::status::not_found().into_response();
     };
     let read = || entries(&state.store, page, Timestamp::now());
-    match state.status_cache.get_or_read(&page.slug, Instant::now(), read).await {
+    match state.status_cache.get_or_read(&page.slug, Instant::now, read).await {
         Ok(entries) => views::status::page(page, &entries).into_response(),
         Err(e) => {
             tracing::error!(slug = %page.slug, error = %e, "cannot render a status page");
@@ -395,7 +396,7 @@ matchers = ["env = prod"]"#,
             tokio::task::yield_now().await;
             Ok::<_, std::convert::Infallible>(Vec::new())
         };
-        let Ok(entries) = cache.get_or_read(slug, now, read).await;
+        let Ok(entries) = cache.get_or_read(slug, || now, read).await;
         entries
     }
 
@@ -439,7 +440,8 @@ matchers = ["env = prod"]"#,
         let cache = EntriesCache::default();
         let slug: Slug = "a".parse().unwrap();
         let now = Instant::now();
-        let failed = cache.get_or_read(&slug, now, || async { Err::<Vec<Entry>, _>("down") }).await;
+        let failed =
+            cache.get_or_read(&slug, || now, || async { Err::<Vec<Entry>, _>("down") }).await;
         assert_eq!(failed.err(), Some("down"));
         let reads = AtomicUsize::new(0);
         read_counting(&cache, &slug, now, &reads).await;

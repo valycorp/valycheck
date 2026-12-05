@@ -411,3 +411,18 @@ fn maintenance_windows_parse_and_names_are_unique() {
     let err = FileConfig::parse("[[maintenance]]\nname = \"x\"\n").unwrap_err();
     assert!(err.contains("exactly one of"), "{err}");
 }
+
+#[test]
+fn a_rejected_value_is_not_quoted_in_the_error() {
+    let db = "[[monitor]]\nname = \"db\"\ninterval = \"30s\"\n\
+              check = { postgres = { url = \"mysql://u:hunter2@db/app\" } }\n";
+    let hook =
+        "[[receiver]]\nname = \"r\"\nwebhook = { url = \"https://bot:s3cret@/T0K3N?key=k3y\" }\n";
+    for (toml, secrets) in [(db, &["hunter2"][..]), (hook, &["s3cret", "T0K3N", "k3y"][..])] {
+        let err = FileConfig::parse(toml).unwrap_err();
+        assert!(err.contains("line "), "{err}");
+        for secret in secrets {
+            assert!(!err.contains(secret), "{err}");
+        }
+    }
+}
