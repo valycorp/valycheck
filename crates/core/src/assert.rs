@@ -149,15 +149,33 @@ fn json_pointer(
 
 /// Whether `actual op expected` holds; the error is why not, naming the value
 /// `subject`: `/status is "down", expected == "ok"`.
+/// The most of a received value a down reason quotes, in bytes. The server
+/// or agent chooses the value's size, and the reason is stored with every
+/// result and sent in notifications.
+const MAX_SHOWN: usize = 256;
+
+/// `value` as JSON, cut at a character boundary to [`MAX_SHOWN`] bytes and
+/// ended with `…` when it is longer.
+fn shown(value: &Value) -> String {
+    let mut text = value.to_string();
+    if text.len() > MAX_SHOWN {
+        let end = (0..=MAX_SHOWN).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
 fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), DownReason> {
     let symbol = symbol(op);
+    let quoted = shown(actual);
     match holds(op, actual, expected) {
         Some(true) => Ok(()),
         Some(false) => {
-            Err(DownReason::new(format!("{subject} is {actual}, expected {symbol} {expected}")))
+            Err(DownReason::new(format!("{subject} is {quoted}, expected {symbol} {expected}")))
         }
         None => Err(DownReason::new(format!(
-            "{subject} is {actual}, which cannot be compared with {symbol} {expected}"
+            "{subject} is {quoted}, which cannot be compared with {symbol} {expected}"
         ))),
     }
 }
@@ -479,6 +497,25 @@ mod tests {
         assert_eq!(failure.assertion, &assertions[1]);
         assert_eq!(failure.to_string(), r#"body does not contain "ok""#);
         assert_eq!(first_failure(&[], &response(""), now()), None);
+    }
+
+    #[test]
+    fn a_received_value_is_quoted_up_to_a_bound() {
+        let huge = "é".repeat(100_000);
+        let oid: Oid = "1.3.6.1.2.1.1.1.0".parse().unwrap();
+        let snmp = SnmpExpect { op: Cmp::Eq, value: json!("up") }
+            .evaluate(&oid, &json!(huge))
+            .unwrap_err()
+            .to_string();
+        let body = response(&json!({ "status": huge }).to_string());
+        let http = check(&pointer("/status", Cmp::Eq, json!("up")), &body).unwrap_err();
+        for reason in [snmp, http] {
+            assert!(reason.len() < MAX_SHOWN + 100, "{} bytes", reason.len());
+            assert!(reason.contains("…, expected == \"up\""), "{reason}");
+        }
+        // A short value is quoted whole.
+        let short = SnmpExpect { op: Cmp::Eq, value: json!(1) }.evaluate(&oid, &json!(2));
+        assert_eq!(short.unwrap_err().to_string(), "1.3.6.1.2.1.1.1.0 is 2, expected == 1");
     }
 
     #[test]
