@@ -576,8 +576,10 @@ impl Store {
                 .await?
                 .iter()
                 .map(|row| {
-                    let (_, start, rollup) = decode_rollup(row, level)?;
-                    Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+                    decode_row(row, level.table(), bucket_key, |row| {
+                        let (_, start, rollup) = decode_rollup(row, level)?;
+                        Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+                    })
                 })
                 .collect()
         })
