@@ -290,16 +290,37 @@ fn subscribe(topic: &str) -> Result<Vec<u8>, Error> {
     packet(0x82, &body)
 }
 
+/// The most bytes of a client id that MQTT 3.1.1 makes every server accept
+/// (MQTT-3.1.3-5); a server may refuse a longer one.
+const MAX_ID_BYTES: usize = 23;
+
+/// What every client id starts with.
+const ID_PREFIX: &str = "valycheck";
+
+/// The hex digits a client id ends with, and the bits of the mixed reading
+/// they print, four per digit. [`ID_PREFIX`] plus that many digits must stay
+/// within [`MAX_ID_BYTES`], which the next line checks: wider, and a
+/// conforming broker refuses the connection.
+const ID_HEX_DIGITS: usize = 12;
+const ID_MASK: u64 = (1 << (4 * ID_HEX_DIGITS)) - 1;
+const _: () = assert!(ID_PREFIX.len() + ID_HEX_DIGITS <= MAX_ID_BYTES);
+
+/// The 64-bit golden-ratio constant (2^64 / φ), a well-known multiplier for
+/// spreading consecutive integers over the whole range; here it keeps the
+/// ids of successive runs apart.
+const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+
 /// A client id unique enough that two checks of one broker never share one,
-/// which would make the broker drop the older connection. At most 23
-/// letters and digits, which every MQTT 3.1.1 broker must accept.
+/// which would make the broker drop the older connection: ASCII letters and
+/// digits, no longer than [`MAX_ID_BYTES`].
 fn client_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    // The reading's low 64 bits; the id keeps only the bits of [`ID_MASK`].
     let nanos = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or_default();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let mixed = nanos ^ count.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(std::process::id());
-    format!("valycheck{:012x}", mixed & 0xFFFF_FFFF_FFFF)
+    let mixed = nanos ^ count.wrapping_mul(MIX) ^ u64::from(std::process::id());
+    format!("{ID_PREFIX}{:0width$x}", mixed & ID_MASK, width = ID_HEX_DIGITS)
 }
 
 /// Appends `text` with its two-byte length.
@@ -513,9 +534,11 @@ mod tests {
         assert_eq!(*first, 0x10);
         // "MQTT", level 4, a clean session, a keep-alive of 1s.
         assert_eq!(connect[..12], *b"\0\x04MQTT\x04\x02\0\x01\0\x15");
-        assert!(connect[12..].starts_with(b"valycheck"), "{connect:?}");
-        assert_eq!(connect.len(), 33, "{connect:?}");
-        assert!(connect[12..].iter().all(u8::is_ascii_alphanumeric), "{connect:?}");
+        let id = &connect[12..];
+        assert!(id.starts_with(ID_PREFIX.as_bytes()), "{connect:?}");
+        assert_eq!(id.len(), ID_PREFIX.len() + ID_HEX_DIGITS, "{connect:?}");
+        assert!(id.len() <= MAX_ID_BYTES, "{connect:?}");
+        assert!(id.iter().all(u8::is_ascii_alphanumeric), "{connect:?}");
         assert_eq!(received[1], (0xE0, vec![]));
     }
 
