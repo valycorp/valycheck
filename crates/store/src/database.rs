@@ -44,7 +44,13 @@ impl PostgresUrl {
     /// The connection options the URL describes, with the TLS default above
     /// and the store's statement and lock timeouts.
     pub(crate) fn options(&self) -> Result<PgConnectOptions> {
-        let explicit = self.names_sslmode() || std::env::var_os("PGSSLMODE").is_some();
+        self.options_given(std::env::var_os("PGSSLMODE").is_some())
+    }
+
+    /// [`Self::options`], given whether `PGSSLMODE` is set (`env_sslmode`),
+    /// so the decision can be tested without touching the environment.
+    fn options_given(&self, env_sslmode: bool) -> Result<PgConnectOptions> {
+        let explicit = self.names_sslmode() || env_sslmode;
         Ok(with_timeouts(with_tls_default(self.0.parse()?, explicit)))
     }
 
@@ -176,10 +182,9 @@ mod tests {
         assert!(!shown.contains("s3cret"), "{shown}");
     }
 
-    fn ssl_mode(url: &str, explicit_env: bool) -> PgSslMode {
+    fn ssl_mode(url: &str, env_sslmode: bool) -> PgSslMode {
         let url: PostgresUrl = url.parse().unwrap();
-        let explicit = url.names_sslmode() || explicit_env;
-        with_tls_default(url.0.parse().unwrap(), explicit).get_ssl_mode()
+        url.options_given(env_sslmode).unwrap().get_ssl_mode()
     }
 
     #[test]
@@ -193,8 +198,11 @@ mod tests {
             ssl_mode("postgres://u:p@db.example/v?sslmode=disable", false),
             PgSslMode::Disable
         );
-        // `PGSSLMODE` names the mode for the whole process.
+        // `PGSSLMODE` names the mode for the whole process, for a remote
+        // server too.
         assert!(!matches!(ssl_mode("postgres://u:p@db.example/v", true), PgSslMode::VerifyFull));
+        assert!(!matches!(ssl_mode("postgres://u:p@10.0.0.5:5432/v", true), PgSslMode::VerifyFull));
+        assert_matches!(ssl_mode("postgres://u:p@10.0.0.5:5432/v", false), PgSslMode::VerifyFull);
     }
 
     #[test]
