@@ -1,10 +1,10 @@
 ---
 id: TASK-0218
 title: 'PERF-16: Status page cache lets every concurrent miss read the store'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - perf
@@ -29,7 +29,8 @@ dedup_key: 'PERF-16:crates/web/src/status.rs:status_page'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Concurrent requests for one slug with a stale or missing entry cause one store read; the others wait for it or are served the previous entries
-- [ ] #2 A test sends several concurrent requests for an expired slug and asserts the store was read once (for example via a counting wrapper or by observing identical `Arc<[Entry]>` instances)
-- [ ] #3 The `ENTRIES_TTL` doc comment matches the behaviour that ships
+- [x] #1 Concurrent requests for one slug with a stale or missing entry cause one store read; the others wait for it or are served the previous entries
+- [x] #2 A test sends several concurrent requests for an expired slug and asserts the store was read once (for example via a counting wrapper or by observing identical `Arc<[Entry]>` instances)
+- [x] #3 The `ENTRIES_TTL` doc comment matches the behaviour that ships
+
 <!-- AC:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0219
 title: 'DUP-1: Percent-encoding loop is written twice in the views, beside an unused-here percent-encoding dependency'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - dup
@@ -30,6 +30,7 @@ dedup_key: 'DUP-1:crates/web/src/views/monitors.rs:monitor_path'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One helper (or one `percent_encoding::AsciiSet` constant used with `utf8_percent_encode`) encodes a path segment or query value; `monitor_path` and `ListView::url` both call it
-- [ ] #2 Existing tests for `monitor_path`, `badge_path` and `ListView::url` round-tripping pass unchanged
+- [x] #1 One helper (or one `percent_encoding::AsciiSet` constant used with `utf8_percent_encode`) encodes a path segment or query value; `monitor_path` and `ListView::url` both call it
+- [x] #2 Existing tests for `monitor_path`, `badge_path` and `ListView::url` round-tripping pass unchanged
+
 <!-- AC:END -->

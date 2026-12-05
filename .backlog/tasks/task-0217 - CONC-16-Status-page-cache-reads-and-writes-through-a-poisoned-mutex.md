@@ -1,10 +1,10 @@
 ---
 id: TASK-0217
 title: 'CONC-16: Status page cache reads and writes through a poisoned mutex'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - conc
@@ -29,6 +29,7 @@ dedup_key: 'CONC-16:crates/web/src/status.rs:EntriesCache'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `EntriesCache::fresh` and `EntriesCache::keep` propagate poison (`.lock().expect("...")` with a call-site `#[expect(clippy::expect_used, reason = "...")]`, as `Limiter::lock` does) or the cache moves to a primitive without poisoning
-- [ ] #2 No `PoisonError::into_inner` remains in crates/web/src
+- [x] #1 `EntriesCache::fresh` and `EntriesCache::keep` propagate poison (`.lock().expect("...")` with a call-site `#[expect(clippy::expect_used, reason = "...")]`, as `Limiter::lock` does) or the cache moves to a primitive without poisoning
+- [x] #2 No `PoisonError::into_inner` remains in crates/web/src
+
 <!-- AC:END -->
