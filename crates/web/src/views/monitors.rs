@@ -160,8 +160,8 @@ pub fn list(rows: &[Row], view: &ListView, names: &[&str]) -> Markup {
                             tr {
                                 th scope="col" { "Monitor" }
                                 th scope="col" { "Status" }
-                                th scope="col" { "Latency" }
-                                th scope="col" { "Uptime 24h" }
+                                th scope="col" class="num" { "Latency" }
+                                th scope="col" class="num" { "Uptime 24h" }
                                 th scope="col" { "Last 24 hours" }
                             }
                         }

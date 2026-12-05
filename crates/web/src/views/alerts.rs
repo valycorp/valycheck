@@ -77,7 +77,7 @@ fn section(title: &str, empty: &str, alerts: &[StoredAlert], now: Timestamp) -> 
                         th scope="col" { "Summary" }
                         th scope="col" { "Started" }
                         th scope="col" { "Resolved" }
-                        th scope="col" { "Duration" }
+                        th scope="col" class="num" { "Duration" }
                     }
                 }
                 tbody {

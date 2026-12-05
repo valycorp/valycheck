@@ -124,7 +124,7 @@ pub fn page(page: &StatusPage, entries: &[Entry]) -> Markup {
                         tr {
                             th scope="col" { "Service" }
                             th scope="col" { "Status" }
-                            th scope="col" { "Uptime 24h" }
+                            th scope="col" class="num" { "Uptime 24h" }
                             th scope="col" { "Last 24 hours" }
                         }
                     }

@@ -18,16 +18,17 @@ use valycheck_core::Rollup;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
-/// Width of one uptime bar, in SVG user units.
-const BAR_WIDTH: u32 = 6;
+/// Width of one uptime bar, in SVG user units. A hairline gap between bars
+/// keeps the hours apart while the day reads as one band.
+const BAR_WIDTH: u32 = 5;
 /// Space between two uptime bars.
-const BAR_GAP: u32 = 2;
+const BAR_GAP: u32 = 1;
 /// Height of the uptime bar strip.
-const BAR_HEIGHT: u32 = 24;
+const BAR_HEIGHT: u32 = 28;
 /// Horizontal distance between two sparkline points.
 const SPARK_STEP: u32 = 8;
 /// Height of the sparkline.
-const SPARK_HEIGHT: u32 = 32;
+const SPARK_HEIGHT: u32 = 40;
 /// Vertical padding inside the sparkline, so the line's stroke is not cut.
 const SPARK_PAD: f64 = 2.0;
 

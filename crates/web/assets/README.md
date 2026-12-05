@@ -8,12 +8,14 @@ under `/assets/`. Only `.css` and `.js` files are served; this README is not.
 | `app.css` | valycheck's stylesheet: theme and layout, loaded after Basecoat's | Written for valycheck |
 | `theme.js` | Applies the dark or light theme before the page paints, and switches it | Written for valycheck |
 | `basecoat.cdn.min.css` | Basecoat CSS 1.3.0 (the default style, vega), unchanged | Vendored, see below |
+| `fonts/b612-400-latin.woff2`, `fonts/b612-700-latin.woff2` | The B612 typeface, regular and bold, latin subset | Vendored, see below |
 | `htmx.min.js` | htmx 2.0.11, plus one trailing newline | Vendored, see below |
 | `htmx-ext-sse.min.js` | The htmx SSE extension 2.2.4, plus one trailing newline | Vendored, see below |
 
 Every page's head loads, in this order: `theme.js`, which must run before the page
 paints; the two stylesheets, `basecoat.cdn.min.css` then `app.css`, since
-`app.css` overrides Basecoat; and, on the pages with navigation, the two htmx
+`app.css` overrides Basecoat; the two font files, which `app.css` loads. Files
+in `fonts/` other than the two (its licence) are not served. and, on the pages with navigation, the two htmx
 files, deferred.
 
 - Version: 2.0.11 (the npm `latest` tag of the 2.x line on 2026-11-28)
@@ -84,6 +86,28 @@ bundle first (grep it for `.name`); `plot` and `wrap` were named that way.
 Basecoat's JavaScript is not vendored. It is one bundle that initialises the
 components needing script, none of which is used, and switches the theme,
 which `theme.js` does in a few lines.
+
+## B612
+
+- Version: `@fontsource/b612` 5.3.0, its `latin` subset of B612 400 and 700
+- Source: <https://unpkg.com/@fontsource/b612@5.3.0/files/b612-latin-{400,700}-normal.woff2>
+- Upstream sha256, 400: `a96e47feaec40f5b53b6c8e941e87ba7732d7935d47f2a554223585f36c6785d`
+- Upstream sha256, 700: `95f39db174588831100e7e32a0329d4f91952a6c28f2fd91f207951e3a8c6788`
+- Embedded sha256: the same
+- Licence: SIL Open Font License 1.1, Copyright (c) 2012 The B612 Project Authors
+  (`fonts/b612-LICENSE.txt`)
+
+Checked the same way as htmx: jsDelivr, unpkg, and `package/files/` inside the
+npm tarball <https://registry.npmjs.org/@fontsource/b612/-/b612-5.3.0.tgz>,
+whose sha512 matched the registry's `dist.integrity`. The files are unchanged.
+
+The face is the interface's: B612 was drawn for aircraft instrument panels,
+and its digits are all one width, so the columns of latencies and uptimes do
+not shift. `app.css` loads each file with its content hash in the URL, the
+same `?v=` the other assets carry, so the browser caches it for a year. A
+test fails if that hash in `app.css` no longer matches the embedded file: to
+upgrade the font, replace the files, then update the two `?v=` in `app.css`
+(the first 16 hex characters of each sha256), this file and the test's table.
 
 ## theme.js
 
