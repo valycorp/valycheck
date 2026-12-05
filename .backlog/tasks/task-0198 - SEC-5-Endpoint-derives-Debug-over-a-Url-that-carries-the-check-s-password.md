@@ -1,10 +1,10 @@
 ---
 id: TASK-0198
 title: 'SEC-5: Endpoint derives Debug over a Url that carries the check''s password'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - sec
@@ -29,6 +29,13 @@ dedup_key: 'SEC-5:crates/checks/src/endpoint.rs:Endpoint'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Endpoint` either has no `Debug` impl or one that never prints the URL's password (destructuring `self`, showing the URL redacted as core's `redact_url` does)
-- [ ] #2 A test formats an `Endpoint` parsed from a URL with a password with `{:?}` (if a `Debug` impl is kept) and asserts the password is absent
+- [x] #1 `Endpoint` either has no `Debug` impl or one that never prints the URL's password (destructuring `self`, showing the URL redacted as core's `redact_url` does)
+- [x] #2 A test formats an `Endpoint` parsed from a URL with a password with `{:?}` (if a `Debug` impl is kept) and asserts the password is absent
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Removed the derived Debug from Endpoint (nothing used it). AC #2 applies only if a Debug impl is kept; with none, the substitute check is that the workspace builds without Endpoint: Debug (ops verify / ops test pass), so no {:?} of an Endpoint can compile.
+<!-- SECTION:NOTES:END -->

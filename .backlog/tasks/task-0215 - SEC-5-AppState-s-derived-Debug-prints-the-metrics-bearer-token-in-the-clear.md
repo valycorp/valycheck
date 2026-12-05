@@ -1,10 +1,10 @@
 ---
 id: TASK-0215
 title: 'SEC-5: AppState''s derived Debug prints the metrics bearer token in the clear'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - sec
@@ -29,7 +29,14 @@ dedup_key: 'SEC-5:crates/web/src/lib.rs:AppState'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `metrics_token` is stored in a secret newtype whose `Debug` writes a redaction marker (as `tokens::Plain` and `auth::totp::Secret` already do), so `format!("{:?}", state)` never contains the token
-- [ ] #2 A test formats an `AppState` built `with_metrics_token("s3cret")` with `{:?}` and asserts the token text is absent
-- [ ] #3 `metrics::refuse` still compares the token in constant time through an explicit expose accessor
+- [x] #1 `metrics_token` is stored in a secret newtype whose `Debug` writes a redaction marker (as `tokens::Plain` and `auth::totp::Secret` already do), so `format!("{:?}", state)` never contains the token
+- [x] #2 A test formats an `AppState` built `with_metrics_token("s3cret")` with `{:?}` and asserts the token text is absent
+- [x] #3 `metrics::refuse` still compares the token in constant time through an explicit expose accessor
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AppState.metrics_token is now metrics::Token (redacted Debug, explicit expose()); refuse compares through Token::expose with same_token. Test lib::tests::debug_keeps_the_metrics_token_out.
+<!-- SECTION:NOTES:END -->

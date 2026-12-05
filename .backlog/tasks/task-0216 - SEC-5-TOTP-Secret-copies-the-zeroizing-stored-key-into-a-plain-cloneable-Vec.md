@@ -1,10 +1,10 @@
 ---
 id: TASK-0216
 title: 'SEC-5: TOTP Secret copies the zeroizing stored key into a plain cloneable Vec'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - sec
@@ -30,7 +30,14 @@ dedup_key: 'SEC-5:crates/web/src/auth/totp.rs:Secret'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Secret` holds its bytes in `Zeroizing<Vec<u8>>` (or borrows the store's `TotpKey` bytes instead of copying them), so the key is wiped when the value drops
-- [ ] #2 `Secret` no longer derives `Clone`; the test that clones it compares another way
-- [ ] #3 `matching_step`/`code` behaviour and the existing TOTP tests are unchanged
+- [x] #1 `Secret` holds its bytes in `Zeroizing<Vec<u8>>` (or borrows the store's `TotpKey` bytes instead of copying them), so the key is wiped when the value drops
+- [x] #2 `Secret` no longer derives `Clone`; the test that clones it compares another way
+- [x] #3 `matching_step`/`code` behaviour and the existing TOTP tests are unchanged
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Secret now wraps Zeroizing<Vec<u8>> (zeroize added to the web crate) and no longer derives Clone; the round-trip test compares as_bytes(). TOTP tests unchanged and passing.
+<!-- SECTION:NOTES:END -->

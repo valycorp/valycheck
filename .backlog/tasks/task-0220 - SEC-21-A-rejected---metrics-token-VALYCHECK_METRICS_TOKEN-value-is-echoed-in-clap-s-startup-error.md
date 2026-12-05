@@ -1,10 +1,10 @@
 ---
 id: TASK-0220
 title: 'SEC-21: A rejected --metrics-token / VALYCHECK_METRICS_TOKEN value is echoed in clap''s startup error'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-rust
   - sec
@@ -29,6 +29,13 @@ dedup_key: 'SEC-21:src/config.rs:Secret'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An invalid `--metrics-token` or `VALYCHECK_METRICS_TOKEN` value fails argument parsing with a message that names the flag and the reason but does not contain the value (a `TypedValueParser` like `PostgresUrlParser`, or one shared redacting parser for both)
-- [ ] #2 A test asserts that the clap error text for a rejected token (for example `a b`) does not contain the token
+- [x] #1 An invalid `--metrics-token` or `VALYCHECK_METRICS_TOKEN` value fails argument parsing with a message that names the flag and the reason but does not contain the value (a `TypedValueParser` like `PostgresUrlParser`, or one shared redacting parser for both)
+- [x] #2 A test asserts that the clap error text for a rejected token (for example `a b`) does not contain the token
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Added SecretParser (TypedValueParser) on --metrics-token; error names the flag and reason only. Test config::tests::a_rejected_metrics_token_is_not_repeated_in_the_error.
+<!-- SECTION:NOTES:END -->

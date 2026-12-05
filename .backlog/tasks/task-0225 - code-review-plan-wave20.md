@@ -1,10 +1,10 @@
 ---
 id: TASK-0225
 title: 'code-review-plan-wave20'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 10:16'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:23'
 labels:
   - code-review-wave
 dependencies:
@@ -43,4 +43,8 @@ secret hygiene: tokens, passwords and TOTP keys kept out of Debug output, error 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0225
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0225
+
 <!-- SECTION:NOTES:END -->
