@@ -1,9 +1,10 @@
 ---
 id: TASK-0231
 title: 'SEC-33: Expectation down reasons quote the remote value with no size cap'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-05 10:30'
+updated_date: '2026-12-05 13:41'
 labels:
   - code-review-rust
   - sec
@@ -28,6 +29,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The actual value quoted by compare's down reason is cut to a named maximum at a character boundary, marked as cut when it is
-- [ ] #2 A test with an oversized actual value (SNMP and JSON pointer) asserts the reason's length is bounded
+- [x] #1 The actual value quoted by compare's down reason is cut to a named maximum at a character boundary, marked as cut when it is
+- [x] #2 A test with an oversized actual value (SNMP and JSON pointer) asserts the reason's length is bounded
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in 5d74e22: compare() quotes the received value through shown(), cut at a character boundary to MAX_SHOWN = 256 bytes and ended with an ellipsis. Test a_received_value_is_quoted_up_to_a_bound covers an SNMP expectation and an HTTP JSON pointer with a 200 kB value.
+<!-- SECTION:NOTES:END -->
