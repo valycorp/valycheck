@@ -217,6 +217,25 @@ fn the_password_comes_from_the_environment_when_the_mailer_is_built() {
     }
 }
 
+#[test]
+fn a_tls_error_appears_once_in_the_chain() {
+    // lettre's error type has no public constructor; a malformed SMTP URL
+    // is the simplest way to get one.
+    let Err(lettre) = AsyncSmtpTransport::<Tokio1Executor>::from_url("not a url") else {
+        panic!("a malformed SMTP URL should be refused");
+    };
+    let cause = lettre.to_string();
+    let err = MailerError::Tls(lettre);
+    let mut printed = err.to_string();
+    let mut source = err.source();
+    while let Some(next) = source {
+        printed.push_str(": ");
+        printed.push_str(&next.to_string());
+        source = next.source();
+    }
+    assert_eq!(printed.matches(cause.as_str()).count(), 1, "{printed}");
+}
+
 #[tokio::test]
 async fn sends_text_and_html_to_every_recipient() {
     let (port, server) = fake_smtp(false).await;

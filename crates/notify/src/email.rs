@@ -152,7 +152,8 @@ impl TryFrom<SmtpDef> for Smtp {
 pub enum MailerError {
     /// The environment variable `password_env` names is not set.
     PasswordEnvUnset(String),
-    /// The TLS configuration for the server could not be built.
+    /// The TLS configuration for the server could not be built. The message
+    /// carries lettre's error, which is not returned again as the source.
     Tls(lettre::transport::smtp::Error),
 }
 
@@ -167,14 +168,11 @@ impl fmt::Display for MailerError {
     }
 }
 
-impl Error for MailerError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::PasswordEnvUnset(_) => None,
-            Self::Tls(e) => Some(e),
-        }
-    }
-}
+/// No variant has a source: the binary prints these with `Display` only, so
+/// [`MailerError::Tls`] keeps lettre's error in its message rather than
+/// returning it again from `source`, where a chain-walking printer would
+/// show it twice.
+impl Error for MailerError {}
 
 /// An SMTP client for one server and sender.
 #[derive(Clone)]
