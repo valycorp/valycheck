@@ -34,50 +34,75 @@ pub fn page_for(flash: Option<&Flash>, username: &str, totp: &TotpView<'_>) -> M
             h1 { "Account" }
             p { "Logged in as " strong { (username) } "." }
             h2 { "Two-factor authentication" }
+            (totp_card(totp))
+        }
+    };
+    page("Account", flash, &content)
+}
+
+/// The card of the second factor: where it stands, and what to do about it.
+fn totp_card(totp: &TotpView<'_>) -> Markup {
+    html! {
+        div.card {
             @match totp {
                 TotpView::Off => {
                     p { "Off. With it on, logging in also takes a six-digit code from an \
                          authenticator app." }
                     form method="post" action="/account/totp/enrol" {
-                        button type="submit" { "Set up two-factor authentication" }
+                        button.btn type="submit" { "Set up two-factor authentication" }
                     }
                 }
-                TotpView::Enrolling { uri, secret } => {
-                    p { "Scan this code with an authenticator app, or enter the key by hand." }
-                    @if let Some(qr) = qr_svg(uri) {
-                        div.qr { (qr) }
-                    }
-                    p { "Key: " code.totp-secret { (secret) } }
-                    details {
-                        summary { "Setup URI" }
-                        code.totp-uri { (uri) }
-                    }
-                    form method="post" action="/account/totp/confirm" {
-                        label for="code" { "Code from the app" }
-                        input #code type="text" name="code" inputmode="numeric"
-                            autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required autofocus;
-                        button type="submit" { "Turn on" }
-                    }
-                }
-                TotpView::On { recovery_left } => {
-                    p { "On. " (recovery_left) " recovery codes left." }
-                    form method="post" action="/account/totp/disable" {
-                        label for="code" { "Code or recovery code" }
-                        input #code type="text" name="code" autocomplete="one-time-code" required;
-                        button type="submit" { "Turn off" }
-                    }
-                    p { "New recovery codes replace every unused one." }
-                    form method="post" action="/account/totp/recovery" {
-                        label for="recovery-code" { "Code or recovery code" }
-                        input #recovery-code type="text" name="code" autocomplete="one-time-code"
-                            required;
-                        button type="submit" { "Regenerate recovery codes" }
-                    }
-                }
+                TotpView::Enrolling { uri, secret } => (enrolling(uri, secret)),
+                TotpView::On { recovery_left } => (turned_on(*recovery_left)),
             }
         }
-    };
-    page("Account", flash, &content)
+    }
+}
+
+/// The second factor waiting for a first code: the key to scan or to type,
+/// and the field for the code.
+fn enrolling(uri: &str, secret: &str) -> Markup {
+    html! {
+        p { "Scan this code with an authenticator app, or enter the key by hand." }
+        @if let Some(qr) = qr_svg(uri) {
+            div.qr { (qr) }
+        }
+        p { "Key: " code.totp-secret { (secret) } }
+        details {
+            summary { "Setup URI" }
+            code.totp-uri { (uri) }
+        }
+        form method="post" action="/account/totp/confirm" {
+            div.field {
+                label for="code" { "Code from the app" }
+                input #code type="text" name="code" inputmode="numeric"
+                    autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required autofocus;
+            }
+            button.btn type="submit" { "Turn on" }
+        }
+    }
+}
+
+/// The second factor on: turn it off, or make new recovery codes.
+fn turned_on(recovery_left: u64) -> Markup {
+    html! {
+        p { "On. " (recovery_left) " recovery codes left." }
+        form method="post" action="/account/totp/disable" {
+            div.field {
+                label for="code" { "Code or recovery code" }
+                input #code type="text" name="code" autocomplete="one-time-code" required;
+            }
+            button.btn type="submit" data-variant="destructive" { "Turn off" }
+        }
+        p { "New recovery codes replace every unused one." }
+        form method="post" action="/account/totp/recovery" {
+            div.field {
+                label for="recovery-code" { "Code or recovery code" }
+                input #recovery-code type="text" name="code" autocomplete="one-time-code" required;
+            }
+            button.btn type="submit" data-variant="outline" { "Regenerate recovery codes" }
+        }
+    }
 }
 
 /// The recovery codes, shown once after the second factor is turned on.
@@ -88,9 +113,11 @@ pub fn recovery_codes(codes: &[String]) -> Markup {
             h1 { "Two-factor authentication is on" }
             p { "Keep these recovery codes somewhere safe. Each logs in once in place of a \
                  code, should the app be lost. They are not shown again." }
-            ul.recovery-codes {
-                @for code in codes {
-                    li { code.recovery { (code) } }
+            div.card {
+                ul.recovery-codes {
+                    @for code in codes {
+                        li { code.recovery { (code) } }
+                    }
                 }
             }
             p { a href="/account" { "Back to the account" } }

@@ -1,6 +1,7 @@
 ---
 source: crates/web/src/views/layout.rs
-expression: "render(\"Monitors\", None)"
+assertion_line: 182
+expression: reviewable(html)
 ---
 <!DOCTYPE html>
 <html lang="en">
@@ -9,6 +10,9 @@ expression: "render(\"Monitors\", None)"
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitors · valycheck</title>
 <meta name="htmx-config" content="{&quot;includeIndicatorStyles&quot;:false}">
+<script src="/assets/theme.js?v=[version]">
+</script>
+<link rel="stylesheet" href="/assets/basecoat.cdn.min.css?v=[version]">
 <link rel="stylesheet" href="/assets/app.css?v=[version]">
 <script src="/assets/htmx.min.js?v=[version]" defer>
 </script>
@@ -36,8 +40,24 @@ expression: "render(\"Monitors\", None)"
 <a href="/account">Account</a>
 </li>
 </ul>
+<button class="btn theme-toggle" type="button" data-variant="outline" data-size="icon" aria-label="Dark theme on or off">
+<span class="icon-sun">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<circle cx="12" cy="12" r="4">
+</circle>
+<path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1">
+</path>
+</svg>
+</span>
+<span class="icon-moon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z">
+</path>
+</svg>
+</span>
+</button>
 <form class="logout" method="post" action="/logout">
-<button type="submit">Log out</button>
+<button class="btn" type="submit" data-variant="outline">Log out</button>
 </form>
 </nav>
 </header>

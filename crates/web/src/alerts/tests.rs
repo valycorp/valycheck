@@ -151,7 +151,10 @@ async fn alerts_page_lists_firing_resolved_and_history() {
     assert!(firing.contains("Firing (1)"), "{firing}");
     assert!(firing.contains(r#"<a href="/monitors/api">api</a>"#), "{firing}");
     assert!(firing.contains("api is &lt;down&gt;"), "escaped summary: {firing}");
-    assert!(firing.contains(r#"<span class="label">team=core</span>"#), "{firing}");
+    assert!(
+        firing.contains(r#"<span class="badge" data-variant="outline">team=core</span>"#),
+        "{firing}"
+    );
     assert!(!firing.contains("alertname="), "alertname is not repeated: {firing}");
     assert!(!firing.contains(">db<"), "{firing}");
 
@@ -201,7 +204,7 @@ async fn receivers_page_lists_receivers_without_secrets_and_their_history() {
     );
     assert!(html.contains("1 firing, 0 resolved"), "{html}");
     assert!(html.contains("HTTP 500"), "{html}");
-    assert!(html.find("pill-down") < html.find("pill-up"), "latest send first: {html}");
+    assert!(html.find("badge-down") < html.find("badge-up"), "latest send first: {html}");
     assert!(html.contains("Nothing sent yet."), "the mail receiver has no sends: {html}");
 }
 
@@ -215,7 +218,7 @@ async fn a_test_send_goes_through_the_sender_and_is_logged() {
     let (status, html) = test_send(state, "oncall mail").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(*sender.asked.lock().unwrap(), ["oncall mail"]);
-    assert!(html.starts_with(r#"<section class="receiver">"#), "a card fragment: {html}");
+    assert!(html.starts_with(r#"<section class="card receiver">"#), "a card fragment: {html}");
     assert!(html.contains("Test notification sent."), "{html}");
     assert!(html.contains("<td>Test</td>"), "the card's history has it: {html}");
 

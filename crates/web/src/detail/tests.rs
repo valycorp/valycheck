@@ -90,13 +90,13 @@ async fn detail_shows_health_cert_charts_and_beats() {
     assert!(html.contains(r#"href="/monitors/my%20api/edit""#), "{html}");
     // Status: the latest beat's.
     assert!(html.contains(r#"sse-swap="status""#), "{html}");
-    assert!(html.contains(r#"<span class="pill pill-up">Up</span>"#), "{html}");
+    assert!(html.contains(r#"<span class="badge badge-up">Up</span>"#), "{html}");
     assert!(html.contains("(in 30 days)"), "{html}");
     // Charts: the default range, from the minutely rollups.
     assert!(html.contains(r#"aria-current="page">24h</a>"#), "{html}");
     assert!(html.contains(r#"hx-get="/monitors/my%20api/charts?range=7d""#), "{html}");
     assert!(html.contains("50.00%"), "{html}");
-    assert!(html.contains("chart uptime-bars"), "{html}");
+    assert!(html.contains("uptime-bars"), "{html}");
     assert!(html.contains("bar bar-degraded"), "{html}");
     assert!(html.contains("spark-"), "{html}");
     // Beats, newest first, on the live first page.
@@ -115,7 +115,7 @@ async fn a_tcp_monitor_shows_no_certificate() {
     let (status, html) = get(&state, "/monitors/db").await;
     assert_eq!(status, StatusCode::OK);
     assert!(!html.contains("Certificate"), "{html}");
-    assert!(html.contains("pill pill-none"), "{html}");
+    assert!(html.contains("badge-none"), "{html}");
     assert!(html.contains("No checks on this page."), "{html}");
 }
 
@@ -192,7 +192,9 @@ async fn beats_are_paginated() {
     assert_eq!(rows(&first), 25, "{first}");
     assert!(first.contains(">1 ms<"), "newest first: {first}");
     assert!(
-        first.contains(r#"href="/monitors/api?page=2" hx-get="/monitors/api/beats?page=2""#),
+        first.contains(
+            r#"<a class="btn" href="/monitors/api?page=2" data-variant="outline" data-size="sm" hx-get="/monitors/api/beats?page=2""#,
+        ),
         "{first}"
     );
     assert!(!first.contains("Newer"), "{first}");

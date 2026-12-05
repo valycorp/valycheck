@@ -32,16 +32,18 @@ pub(crate) fn page(tokens: &[ApiToken], page: &Page<'_>) -> Markup {
                 "metrics endpoints answer only requests that carry a token."
             }
             @if let Some(plain) = page.created {
-                div.new-token {
-                    label for="new-token" { "Your new token" }
-                    input #new-token type="text" readonly value=(plain.expose());
+                div.alert.new-token {
+                    section {
+                        label.label for="new-token" { "Your new token" }
+                        input #new-token type="text" readonly value=(plain.expose());
+                    }
                 }
             }
             h2 { "Tokens (" (tokens.len()) ")" }
             @if tokens.is_empty() {
-                p.empty { "No tokens yet." }
+                p.hint { "No tokens yet." }
             } @else {
-                table.monitor-table {
+                table.table {
                     thead { tr {
                         th scope="col" { "Name" }
                         th scope="col" { "Scopes" }
@@ -68,7 +70,7 @@ fn row(token: &ApiToken) -> Markup {
             td.name { (token.name) }
             td {
                 @for scope in &token.scopes {
-                    span.label { (scope) }
+                    span.badge data-variant="outline" { (scope) }
                     " "
                 }
             }
@@ -81,7 +83,9 @@ fn row(token: &ApiToken) -> Markup {
             }
             td {
                 form method="post" action={ (PATH) "/" (token.id) "/revoke" } {
-                    button type="submit" { "Revoke" }
+                    button.btn type="submit" data-variant="destructive" data-size="sm" {
+                        "Revoke"
+                    }
                 }
             }
         }
@@ -94,21 +98,24 @@ fn create_form(form: &TokenForm) -> Markup {
             h2 { "Create a token" }
             form method="post" action=(PATH) {
                 fieldset {
-                    label for="name" { "Name" }
-                    input #name type="text" name="name" required maxlength="64" value=(form.name);
-                    p.hint { "What uses it, such as prometheus or ci." }
-                }
-                fieldset {
-                    legend { "Scopes" }
-                    @for scope in Scope::ALL {
-                        label.checkbox {
-                            input type="checkbox" name="scope" value=(scope) checked[form.scopes.contains(&scope)];
-                            " " (scope) " "
-                            span.hint { (scope_hint(scope)) }
+                    div.field {
+                        label for="name" { "Name" }
+                        input #name type="text" name="name" required maxlength="64" value=(form.name);
+                        p { "What uses it, such as prometheus or ci." }
+                    }
+                    fieldset {
+                        legend { "Scopes" }
+                        @for scope in Scope::ALL {
+                            label.field data-orientation="horizontal" {
+                                input type="checkbox" name="scope" value=(scope)
+                                    checked[form.scopes.contains(&scope)];
+                                span.label { (scope) }
+                                span.hint { (scope_hint(scope)) }
+                            }
                         }
                     }
                 }
-                button type="submit" { "Create token" }
+                button.btn type="submit" { "Create token" }
             }
         }
     }

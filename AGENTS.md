@@ -6,7 +6,8 @@ project overview and `plans/PLAN.md` for the plan and its decisions.
 ## Principles
 
 1. **One language.** Rust end to end: no Node toolchain, no SPA build, no WASM. Views
-   are maud functions; the only JavaScript is the vendored htmx file.
+   are maud functions, styled with the vendored Basecoat CSS; the only JavaScript is
+   the vendored htmx file and `crates/web/assets/theme.js`.
 2. **Low cognitive load.** Few crates, few concepts, boring dependencies. When unsure,
    pick the idiomatic Rust construct over a feature.
 3. **Types carry the rules.** Check kinds and health states are enums, not strings plus

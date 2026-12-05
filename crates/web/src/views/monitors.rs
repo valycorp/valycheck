@@ -1,10 +1,10 @@
 //! The monitor list: monitors grouped by their labels, one row each with a
-//! status pill, the last latency, the last 24 hours' uptime and uptime bars.
+//! status badge, the last latency, the last 24 hours' uptime and uptime bars.
 //!
 //! A [`ListView`] narrows the list to the monitors whose labels match its
 //! filters and picks the grouping: one group per label set, or one per value
 //! of a chosen label. Each group heading rolls its monitors' health up into
-//! one pill ([`Overall`]).
+//! one badge ([`Overall`]).
 //!
 //! Every row has an `id` and an `sse-swap` event name from [`dom_id`], so the
 //! live stream (`/monitors/events`) can replace a single row with a fresh
@@ -155,21 +155,21 @@ pub fn list(rows: &[Row], view: &ListView, names: &[&str]) -> Markup {
     let content = html! {
         section.monitors hx-ext="sse" sse-connect=(EVENTS_URL) {
             h1 { "Monitors" }
-            p { a href=(NEW_MONITOR_URL) { "New monitor" } }
+            a.btn href=(NEW_MONITOR_URL) { "New monitor" }
             @if !rows.is_empty() { (controls(view, names)) }
             @if rows.is_empty() {
-                p.empty {
+                p.hint {
                     "No monitors yet. "
                     a href=(NEW_MONITOR_URL) { "Add one" }
                     " here, or as code in valycheck.toml."
                 }
             } @else if shown.is_empty() {
-                p.empty { "No monitors match these filters." }
+                p.hint { "No monitors match these filters." }
             }
             @for group in groups(&shown, &view.grouping) {
                 section.monitor-group {
                     h2 { (group_heading(view, &group)) " " (rollup(&group.rows)) }
-                    table.monitor-table {
+                    table.table {
                         thead {
                             tr {
                                 th scope="col" { "Monitor" }
@@ -203,22 +203,22 @@ fn controls(view: &ListView, names: &[&str]) -> Markup {
             @for matcher in &view.filters {
                 input type="hidden" name="label" value=(filter_text(matcher));
             }
-            label {
-                "Filter "
-                input type="text" name="label" placeholder="env=prod or team!=core";
+            label.filter {
+                span { "Filter" }
+                input.input type="text" name="label" placeholder="env=prod or team!=core";
             }
-            label {
-                "Group by "
-                select name="group" {
+            label.filter {
+                span { "Group by" }
+                select.select name="group" {
                     option value="" selected[grouped_by.is_none()] { "label set" }
                     @for name in names.iter().copied().chain(unlisted) {
                         option value=(name) selected[grouped_by == Some(name)] { (name) }
                     }
                 }
             }
-            button type="submit" { "Apply" }
+            button.btn type="submit" data-variant="outline" { "Apply" }
             @if *view != ListView::default() {
-                " " a href="/" { "Reset" }
+                " " a.btn href="/" data-variant="ghost" { "Reset" }
             }
         }
         @if !view.filters.is_empty() {
@@ -226,7 +226,7 @@ fn controls(view: &ListView, names: &[&str]) -> Markup {
                 "Only monitors with "
                 @for (index, matcher) in view.filters.iter().enumerate() {
                     @let text = filter_text(matcher);
-                    span.label {
+                    span.badge data-variant="outline" {
                         (text) " "
                         a href=(view.without_filter(index).url()) aria-label={ "Remove " (text) } { "×" }
                     }
@@ -283,16 +283,17 @@ fn group_heading(view: &ListView, group: &Group<'_>) -> Markup {
         @if group.labels.is_empty() {
             @match group.by {
                 None => "No labels",
-                Some(name) => { "No " span.label { (name) } " label" },
+                Some(name) => { "No " span.badge data-variant="outline" { (name) } " label" },
             }
         } @else {
             @for &(name, value) in &group.labels {
                 @if let Ok(matcher) = Matcher::new(name, MatchOp::Equal, value) {
-                    a.label href=(view.with_filter(matcher).url()) title="Show only this label" {
+                    a.badge data-variant="outline" href=(view.with_filter(matcher).url())
+                        title="Show only this label" {
                         (name) "=" (value)
                     }
                 } @else {
-                    span.label { (name) "=" (value) }
+                    span.badge data-variant="outline" { (name) "=" (value) }
                 }
                 " "
             }
@@ -300,15 +301,15 @@ fn group_heading(view: &ListView, group: &Group<'_>) -> Markup {
     }
 }
 
-/// A group's health in one pill, and how many of its monitors are up.
+/// A group's health in one badge, and how many of its monitors are up.
 fn rollup(rows: &[&Row]) -> Markup {
     let (class, text) = match Overall::of_healths(rows.iter().map(|row| row.health)) {
-        Overall::Operational => ("pill pill-up", "All up"),
-        Overall::Degraded => ("pill pill-pending", "Degraded"),
-        Overall::PartialOutage => ("pill pill-down", "Partial outage"),
-        Overall::MajorOutage => ("pill pill-down", "All down"),
-        Overall::Maintenance => ("pill pill-maintenance", "Maintenance"),
-        Overall::NoData => ("pill pill-none", "No data"),
+        Overall::Operational => ("badge badge-up", "All up"),
+        Overall::Degraded => ("badge badge-pending", "Degraded"),
+        Overall::PartialOutage => ("badge badge-down", "Partial outage"),
+        Overall::MajorOutage => ("badge badge-down", "All down"),
+        Overall::Maintenance => ("badge badge-maintenance", "Maintenance"),
+        Overall::NoData => ("badge badge-none", "No data"),
     };
     let up = rows.iter().filter(|row| row.health == Some(Health::Up)).count();
     html! {
@@ -337,15 +338,18 @@ pub fn row(row: &Row) -> Markup {
     }
 }
 
-/// The pill's class and text for a health.
+/// The status badge's class and text for a health: a solid Basecoat badge in
+/// the colour of the health.
 pub(crate) fn pill(health: Option<Health>) -> (&'static str, String) {
     match health {
-        None => ("pill pill-none", "No data".to_owned()),
-        Some(Health::Up) => ("pill pill-up", "Up".to_owned()),
-        Some(Health::Down) => ("pill pill-down", "Down".to_owned()),
-        Some(Health::Pending { attempt }) => ("pill pill-pending", format!("Pending ({attempt})")),
-        Some(Health::Maintenance) => ("pill pill-maintenance", "Maintenance".to_owned()),
-        Some(Health::Paused) => ("pill pill-paused", "Paused".to_owned()),
+        None => ("badge badge-none", "No data".to_owned()),
+        Some(Health::Up) => ("badge badge-up", "Up".to_owned()),
+        Some(Health::Down) => ("badge badge-down", "Down".to_owned()),
+        Some(Health::Pending { attempt }) => {
+            ("badge badge-pending", format!("Pending ({attempt})"))
+        }
+        Some(Health::Maintenance) => ("badge badge-maintenance", "Maintenance".to_owned()),
+        Some(Health::Paused) => ("badge badge-paused", "Paused".to_owned()),
     }
 }
 
@@ -462,14 +466,14 @@ mod tests {
             rollup(&rows).into_string()
         };
         let html = rollup(&[with(Some(Health::Up)), with(Some(Health::Down))]);
-        assert!(html.contains(r#"<span class="pill pill-down">Partial outage</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-down">Partial outage</span>"#), "{html}");
         assert!(html.contains("1/2 up"), "{html}");
         let html = rollup(&[with(Some(Health::Up)), with(Some(Health::Pending { attempt: 1 }))]);
-        assert!(html.contains(r#"<span class="pill pill-pending">Degraded</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-pending">Degraded</span>"#), "{html}");
         let html = rollup(&[with(Some(Health::Up)), with(Some(Health::Paused))]);
-        assert!(html.contains(r#"<span class="pill pill-up">All up</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-up">All up</span>"#), "{html}");
         let html = rollup(&[with(None)]);
-        assert!(html.contains(r#"<span class="pill pill-none">No data</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="badge badge-none">No data</span>"#), "{html}");
         assert!(html.contains("0/1 up"), "{html}");
     }
 
@@ -478,9 +482,9 @@ mod tests {
         assert_eq!(pill(None).1, "No data");
         assert_eq!(
             pill(Some(Health::Pending { attempt: 2 })),
-            ("pill pill-pending", "Pending (2)".to_owned())
+            ("badge badge-pending", "Pending (2)".to_owned())
         );
-        assert_eq!(pill(Some(Health::Down)).0, "pill pill-down");
+        assert_eq!(pill(Some(Health::Down)).0, "badge badge-down");
     }
 
     #[test]
@@ -495,7 +499,7 @@ mod tests {
     #[test]
     fn list_links_to_the_new_monitor_form() {
         let html = list(&[], &ListView::default(), &[]).into_string();
-        assert!(html.contains(r#"<a href="/monitors/new">New monitor</a>"#), "{html}");
+        assert!(html.contains(r#"<a class="btn" href="/monitors/new">New monitor</a>"#), "{html}");
     }
 
     #[test]

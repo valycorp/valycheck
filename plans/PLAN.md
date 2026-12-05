@@ -38,8 +38,9 @@ and the README credits it as inspiration.
 Server-rendered HTML with **maud**: a compile-checked Rust `html!` macro, so templates are
 ordinary Rust functions taking typed values. Add **htmx** for forms and partial updates, and
 **Server-Sent Events** (axum `Sse`) for live heartbeats. Charts (uptime bars, response-time
-sparklines) are SVG rendered on the server. Static assets (htmx.min.js, one CSS file) are embedded
-in the binary with `rust-embed`. The JavaScript is limited to the vendored htmx file.
+sparklines) are SVG rendered on the server. Static assets (htmx.min.js, theme.js, Basecoat's
+stylesheet and valycheck's own) are embedded in the binary with `rust-embed`. The JavaScript
+is limited to the vendored htmx file and the theme script (decision of 2026-12-05).
 
 Why not Leptos/Dioxus: they're full-Rust too, but they bring a WASM build, hydration and a
 reactive model. That's more to hold in your head than an uptime dashboard needs. If it ever
@@ -584,6 +585,16 @@ own random token.
   show a status page links to it, or shows the monitor's SVG badge as an image. One policy for every page leaves no
   per-route exception to keep correct beside the admin pages, which must never be framed, and embedding status pages
   was never a stated need.
+- 2026-12-05: the UI is styled with Basecoat CSS and has a light and a dark theme. The pages load the prebuilt
+  `basecoat.cdn.min.css` (the default style, vega), vendored like htmx and checked the same way, then `app.css`,
+  which holds valycheck's theme and layout; nothing of Basecoat's is edited and no other style is stacked on it.
+  There is still no Node toolchain and no build step. The components used are the CSS-only ones (buttons, badges,
+  cards, tables, fields, alerts); tabs stay links and confirmations stay `hx-confirm`. Basecoat's JavaScript is not
+  vendored: with no component that needs it, the only thing left to use it for is the theme switch, so `theme.js`
+  (some thirty lines, ours) applies the saved choice or the system's before the page paints and switches it. It keeps
+  the choice where Basecoat's own switcher keeps it (`themeMode`) and darkens the same way (the `dark` class on
+  `<html>`), so the public status pages darken too and the runtime can be vendored later without a change. The policy
+  gains `img-src 'self' data:`: Basecoat's stylesheet carries its select chevrons as `data:` images.
 - 2026-12-02: lettre's copy of the SMTP password is accepted (TASK-0177). `Secret` zeroizes on drop, but `Mailer`
   hands lettre a plain `String` in `Credentials`, which the transport keeps for the Mailer's life and frees unwiped.
   Building the transport per send would not help: lettre formats the password into new, unzeroized strings for every
