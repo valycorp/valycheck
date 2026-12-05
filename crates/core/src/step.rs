@@ -222,11 +222,32 @@ mod tests {
             retries in any::<u8>(),
         ) {
             let (next, transition) = step(prev, &outcome, retries, AT);
-            let changed = discriminant(&prev) != discriminant(&next);
-            prop_assert_eq!(transition, changed.then_some(Transition { from: prev, to: next, at: AT }));
+            // The kind changes `Transition` documents, spelled out pair by
+            // pair: Up, Pending and Down to each other, Pending{n} to
+            // Pending{m} not among them, Maintenance and Paused never.
+            let moves_kind = matches!(
+                (prev, next),
+                (Health::Up, Health::Pending { .. } | Health::Down)
+                    | (Health::Pending { .. }, Health::Up | Health::Down)
+                    | (Health::Down, Health::Up | Health::Pending { .. })
+            );
+            prop_assert_eq!(transition.is_some(), moves_kind, "{:?} -> {:?}", prev, next);
             if let Some(t) = transition {
-                prop_assert_ne!(t.from, t.to);
+                prop_assert_eq!(t.from, prev);
+                prop_assert_eq!(t.to, next);
+                prop_assert_eq!(t.at, AT);
             }
+        }
+
+        #[test]
+        fn a_raised_pending_attempt_is_no_transition(
+            attempt in 1u8..u8::MAX,
+            retries in any::<u8>(),
+        ) {
+            prop_assume!(attempt < retries);
+            let (next, transition) = step(pending(attempt), &down(), retries, AT);
+            prop_assert_eq!(next, pending(attempt.saturating_add(1)));
+            prop_assert_eq!(transition, None);
         }
 
         #[test]
