@@ -1,10 +1,10 @@
 ---
 id: TASK-0223
 title: 'VER-8: NonZeroUsize alias used where the generic NonZero<usize> is preferred'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - ver
@@ -29,6 +29,13 @@ dedup_key: 'VER-8:src/backup.rs:BackupSettings'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `src/backup.rs` spells the type `NonZero<usize>` (import `std::num::NonZero`) in `BackupSettings` and the functions that take the count, test helper included
-- [ ] #2 clap still parses `--backup-keep` / `VALYCHECK_BACKUP_KEEP` and rejects `0`
+- [x] #1 `src/backup.rs` spells the type `NonZero<usize>` (import `std::num::NonZero`) in `BackupSettings` and the functions that take the count, test helper included
+- [x] #2 clap still parses `--backup-keep` / `VALYCHECK_BACKUP_KEEP` and rejects `0`
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+src/backup.rs uses NonZero<usize>; added the_backup_count_is_parsed_and_zero_is_refused for AC2.
+<!-- SECTION:NOTES:END -->

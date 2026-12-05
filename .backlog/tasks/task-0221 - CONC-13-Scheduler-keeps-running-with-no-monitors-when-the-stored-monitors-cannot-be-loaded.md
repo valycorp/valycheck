@@ -1,10 +1,10 @@
 ---
 id: TASK-0221
 title: 'CONC-13: Scheduler keeps running with no monitors when the stored monitors cannot be loaded'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - conc
@@ -29,6 +29,13 @@ dedup_key: 'CONC-13:src/scheduler.rs:Scheduler::run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A failure to load the stored monitors at scheduler start reaches the supervisor: `Scheduler::run` returns an error that `app::run` spawns with `Tasks::spawn` so the process stops with a named reason, or the load is retried with backoff until it succeeds or shutdown
-- [ ] #2 A scheduler test with a `Repo` whose `monitors()` fails asserts the chosen behaviour (error returned, or monitors started once the repo recovers)
+- [x] #1 A failure to load the stored monitors at scheduler start reaches the supervisor: `Scheduler::run` returns an error that `app::run` spawns with `Tasks::spawn` so the process stops with a named reason, or the load is retried with backoff until it succeeds or shutdown
+- [x] #2 A scheduler test with a `Repo` whose `monitors()` fails asserts the chosen behaviour (error returned, or monitors started once the repo recovers)
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Scheduler::run now returns valycheck_store::Result<()> and fails when the stored monitors cannot be loaded; app::run spawns it with Tasks::spawn so the supervisor stops the process with "scheduler failed: cannot load monitors: ...". Test: monitors_that_cannot_be_loaded_end_the_scheduler_with_the_error.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0222
 title: 'SEC-25: Existence check on the SQLite file is separate from the open that creates it'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 23:48'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:30'
 labels:
   - code-review-rust
   - sec
@@ -30,7 +30,14 @@ dedup_key: 'SEC-25:src/main.rs:disable_totp'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both commands open the SQLite store through a path that fails when the file is missing (a store open that does not set `create_if_missing`), instead of a separate `exists()` / `try_exists()` check before a creating open
-- [ ] #2 `valycheck admin disable-totp` no longer reports `no database` when the path cannot be inspected: the underlying I/O error is named
-- [ ] #3 The existing tests that a missing database fails and creates nothing still pass for both commands
+- [x] #1 Both commands open the SQLite store through a path that fails when the file is missing (a store open that does not set `create_if_missing`), instead of a separate `exists()` / `try_exists()` check before a creating open
+- [x] #2 `valycheck admin disable-totp` no longer reports `no database` when the path cannot be inspected: the underlying I/O error is named
+- [x] #3 The existing tests that a missing database fails and creates nothing still pass for both commands
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Added Store::open_existing (create_if_missing(false)) and app::open_existing_sqlite, used by disable_totp and backup::once; the existence check now only explains a failed open (try_exists, naming the I/O error). Test: an_existing_database_open_creates_nothing_and_names_why_it_failed; the e2e and backup missing-db tests still pass.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0229
 title: 'code-review-plan-wave24'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 10:16'
-updated_date: '2026-12-05 10:16'
+updated_date: '2026-12-05 10:31'
 labels:
   - code-review-wave
 dependencies:
@@ -40,4 +40,8 @@ root binary: scheduler startup load failure, SQLite file existence race, NonZero
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0229
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0229
+
 <!-- SECTION:NOTES:END -->
