@@ -317,6 +317,28 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
     }
 }
 
+/// The bearer token the metrics endpoints take (`--metrics-token`). Its
+/// `Debug` never shows it; [`Token::expose`] is the one way to read it.
+#[derive(Clone)]
+pub(crate) struct Token(Arc<str>);
+
+impl Token {
+    pub(crate) fn new(token: &str) -> Self {
+        Self(token.into())
+    }
+
+    /// The token itself, to compare a request's against.
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token([redacted])")
+    }
+}
+
 /// `None` to serve a metrics request, or the response refusing it.
 ///
 /// The endpoints are guarded once the state has a metrics token or any API
@@ -325,7 +347,7 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
 /// token sent anyway is not checked.
 async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let given = tokens::bearer(headers);
-    if let (Some(expected), Some(given)) = (state.metrics_token.as_deref(), given)
+    if let (Some(expected), Some(given)) = (state.metrics_token.as_ref().map(Token::expose), given)
         && same_token(expected, given)
     {
         return None;
