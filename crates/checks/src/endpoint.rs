@@ -26,7 +26,9 @@ pub(crate) struct Schemes {
 }
 
 /// Where a check's URL points.
-#[derive(Debug)]
+///
+/// It has no `Debug` on purpose: `url::Url`'s own prints the URL's password
+/// in the clear, and nothing needs to print an endpoint.
 pub(crate) struct Endpoint {
     /// The URL as parsed, so a Unicode host name is in its Punycode form.
     pub(crate) url: Url,
