@@ -286,20 +286,43 @@ impl Store {
         })
     }
 
-    /// Every monitor, by name.
+    /// Every monitor that decodes, by name. A stored row that does not
+    /// (written by hand, restored, or saved by an older version under looser
+    /// rules) is logged with its row key and left out, so one bad row does
+    /// not take every other monitor down with it. [`Self::monitor`] still
+    /// reports it, and a file monitor's row is rewritten from the config at
+    /// the next sync.
     ///
     /// # Errors
     ///
-    /// When the query fails or a stored monitor no longer decodes.
+    /// When the query fails.
     pub async fn monitors(&self) -> Result<Vec<Monitor>> {
+        let (monitors, skipped) = self.decoded_monitors().await?;
+        for e in skipped {
+            tracing::error!(error = %e, "skipping a stored monitor that does not decode");
+        }
+        Ok(monitors)
+    }
+
+    /// Every monitor that decodes, by name, and the [`Error::Corrupt`] of
+    /// each row that does not.
+    async fn decoded_monitors(&self) -> Result<(Vec<Monitor>, Vec<Error>)> {
         let sql = select_monitors!();
-        let mut monitors = with_pool!(self, pool => {
-            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect::<Result<Vec<_>>>()
-        })?;
+        let decoded: Vec<Result<Monitor>> = with_pool!(self, pool => {
+            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+        });
+        let (mut monitors, mut skipped) = (Vec::new(), Vec::new());
+        for monitor in decoded {
+            match monitor {
+                Ok(monitor) => monitors.push(monitor),
+                Err(e @ Error::Corrupt { .. }) => skipped.push(e),
+                Err(e) => return Err(e),
+            }
+        }
         // Sorted here rather than by the database, whose text order depends
         // on the backend and, on Postgres, the collation.
         monitors.sort_unstable_by(|a, b| a.name().cmp(b.name()));
-        Ok(monitors)
+        Ok((monitors, skipped))
     }
 
     /// Deletes the monitor with `id` together with its beats, state and
@@ -481,15 +504,19 @@ pub(crate) mod tests {
             assert_matches!(err, Error::Corrupt { column: "check_json", .. });
         }
 
-        async fn a_corrupt_monitor_is_named_by_the_list_that_fails_on_it(db) {
+        async fn a_corrupt_monitor_is_left_out_of_the_list_and_named(db) {
             let store = db.fresh().await;
-            store.insert_monitor(&tcp("fine")).await.unwrap();
+            let fine = tcp("fine");
+            store.insert_monitor(&fine).await.unwrap();
             let broken = tcp("it's-broken");
             store.insert_monitor(&broken).await.unwrap();
             set_check_json(&store, &broken.id, r#"{"carrier-pigeon":{}}"#).await;
 
-            let err = store.monitors().await.unwrap_err();
-            let Error::Corrupt { row: Some(row), column, .. } = &err else {
+            assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
+            let (monitors, skipped) = store.decoded_monitors().await.unwrap();
+            assert_eq!(monitors, [fine]);
+            let [err] = skipped.as_slice() else { panic!("not one skipped row: {skipped:?}") };
+            let Error::Corrupt { row: Some(row), column, .. } = err else {
                 panic!("not a corrupt row: {err}");
             };
             assert_eq!(
@@ -497,6 +524,25 @@ pub(crate) mod tests {
                 ("monitors", "id = 'it''s-broken'", "check_json")
             );
             assert!(err.to_string().contains("of the row where id = 'it''s-broken'"), "{err}");
+        }
+
+        async fn a_rule_breaking_row_does_not_hide_the_others(db) {
+            let store = db.fresh().await;
+            let fine = tcp("fine");
+            store.insert_monitor(&fine).await.unwrap();
+            let fast = tcp("fast");
+            store.insert_monitor(&fast).await.unwrap();
+            // Below the 1s minimum, as an older version or a hand edit could store.
+            with_pool!(store, pool => {
+                sqlx::query("UPDATE monitors SET interval = '500ms' WHERE id = $1")
+                    .bind(fast.id.as_str())
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+
+            assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
+            assert_matches!(store.monitor(&fast.id).await, Err(Error::Corrupt { .. }));
         }
 
         async fn names_are_unique(db) {
