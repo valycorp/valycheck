@@ -43,10 +43,11 @@ pub use email::{
 };
 pub use error::SendError;
 pub use group::{GroupKey, Notification, SendLog, TEST_ALERTNAME, TEST_GROUP_KEY, needs_update};
-pub use http::Retries;
+pub use http::{Retries, TooManyRetries};
 pub use maintenance::{Recurrence, Schedule, Window, WindowError, Windows};
 pub use receiver::{
-    AlertmanagerReceiver, EmailReceiver, HttpUrl, NamedReceiver, Receiver, WebhookReceiver,
+    AlertmanagerReceiver, EmailReceiver, HttpUrl, HttpUrlError, NamedReceiver, Receiver,
+    WebhookReceiver,
 };
 pub use route::{
     AlertingError, LabelNameError, MatchOp, Matcher, MatcherError, Route, RouteDef, RouteTree,
@@ -57,7 +58,7 @@ pub use template::{
     Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_HTML, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template,
     TemplateError,
 };
-pub use webhook::{BasicAuth, Headers, WebhookNotifier};
+pub use webhook::{BasicAuth, HeaderError, Headers, WebhookNotifier};
 
 /// The alerting configuration: receivers by name and the routes to them.
 ///

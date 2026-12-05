@@ -192,17 +192,69 @@ impl fmt::Debug for HttpUrl {
 }
 
 impl TryFrom<String> for HttpUrl {
-    type Error = String;
+    type Error = HttpUrlError;
 
     fn try_from(url: String) -> Result<Self, Self::Error> {
-        let valid = scheme_and_host(&url)
-            .is_some_and(|(scheme, host)| matches!(scheme, "http" | "https") && !host.is_empty());
-        if !valid || url.chars().any(char::is_whitespace) {
-            return Err(format!("invalid URL `{url}`: expected http:// or https:// and a host"));
+        let Some((scheme, host)) = scheme_and_host(&url) else {
+            return Err(HttpUrlError::NotAUrl);
+        };
+        if !matches!(scheme, "http" | "https") {
+            return Err(if is_scheme(scheme) {
+                HttpUrlError::Scheme(scheme.to_owned())
+            } else {
+                HttpUrlError::NotAUrl
+            });
+        }
+        if host.is_empty() {
+            return Err(HttpUrlError::NoHost);
+        }
+        if url.chars().any(char::is_whitespace) {
+            return Err(HttpUrlError::Whitespace);
         }
         Ok(Self(url))
     }
 }
+
+/// Whether `scheme` has the syntax of a URL scheme (RFC 3986): a letter, then
+/// letters, digits, `+`, `-` or `.`. Anything else may be part of a secret
+/// written before a stray `://`, so it is not shown.
+fn is_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Why a string is not an [`HttpUrl`].
+///
+/// A receiver URL often carries a token, so the message never shows the
+/// input's userinfo, path, query or fragment: at most a well-formed scheme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HttpUrlError {
+    /// Not of the shape `scheme://host`.
+    NotAUrl,
+    /// A scheme other than `http` or `https`.
+    Scheme(String),
+    /// Nothing between `://` and the path, or only `user:pass@`.
+    NoHost,
+    /// The URL contains whitespace.
+    Whitespace,
+}
+
+impl fmt::Display for HttpUrlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAUrl => f.write_str("invalid URL: expected http:// or https:// and a host"),
+            Self::Scheme(scheme) => {
+                write!(f, "invalid URL scheme `{scheme}`: expected http:// or https://")
+            }
+            Self::NoHost => f.write_str("invalid URL: no host after the scheme"),
+            Self::Whitespace => f.write_str("invalid URL: it contains whitespace"),
+        }
+    }
+}
+
+impl std::error::Error for HttpUrlError {}
 
 /// An [`HttpUrl`] that a path can be appended to: no query, no fragment.
 /// The error does not show the URL, whose query may carry a token.
@@ -308,14 +360,35 @@ alertmanager = { url = "http://alertmanager:9093" }
             ("name = \"x\"\nemail = { to = [] }", "at least one address"),
             ("name = \"x\"\nemail = { to = [\"ops\"] }", "`ops` is not an email address"),
             ("name = \"x\"\nemail = { to = [\"a@b\"], cc = [] }", "unknown field `cc`"),
-            ("name = \"x\"\nwebhook = { url = \"ftp://h\" }", "invalid URL `ftp://h`"),
-            ("name = \"x\"\nwebhook = { url = \"https:///path\" }", "invalid URL"),
-            ("name = \"x\"\nwebhook = { url = \"https://user:pw@/path\" }", "invalid URL"),
+            ("name = \"x\"\nwebhook = { url = \"ftp://h\" }", "invalid URL scheme `ftp`"),
+            ("name = \"x\"\nwebhook = { url = \"https:///path\" }", "no host"),
+            ("name = \"x\"\nwebhook = { url = \"https://user:pw@/path\" }", "no host"),
+            ("name = \"x\"\nwebhook = { url = \"https://h/a b\" }", "contains whitespace"),
+            ("name = \"x\"\nwebhook = { url = \"hooks.example.com\" }", "invalid URL"),
             ("name = \"x\"\nslack = { url = \"https://h\" }", "unknown field `slack`"),
         ] {
             let err = parse(&format!("[[receiver]]\n{toml}")).unwrap_err();
             assert!(err.contains(needle), "{toml}: {err}");
         }
+    }
+
+    #[test]
+    fn a_rejected_url_is_not_echoed_in_the_error() {
+        for url in [
+            "https://bot:hunter2@/T0K3N?key=s3cret#frag",
+            "https://bot:hunter2@hooks.example.com/T0K3N?key=s3cret#frag x",
+            "bot:hunter2@ftp://hooks.example.com/T0K3N?key=s3cret",
+            "ftp://bot:hunter2@hooks.example.com/T0K3N?key=s3cret#frag",
+        ] {
+            let message = HttpUrl::try_from(url.to_owned()).unwrap_err().to_string();
+            for secret in ["bot", "hunter2", "T0K3N", "s3cret", "frag"] {
+                assert!(!message.contains(secret), "{secret} in {message}");
+            }
+        }
+        assert_eq!(
+            HttpUrl::try_from("ftp://h".to_owned()),
+            Err(HttpUrlError::Scheme("ftp".to_owned()))
+        );
     }
 
     #[test]
