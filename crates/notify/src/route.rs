@@ -322,6 +322,18 @@ pub enum AlertingError {
         /// Its `group_interval`.
         group_interval: Duration,
     },
+    /// The route's `repeat` is not shorter than the `ends_after` of the
+    /// Alertmanager receiver it reaches.
+    RepeatNotBelowEndsAfter {
+        /// The route.
+        route: String,
+        /// The receiver it reaches.
+        receiver: String,
+        /// The route's `repeat`.
+        repeat: Duration,
+        /// The receiver's `ends_after`.
+        ends_after: Duration,
+    },
 }
 
 impl fmt::Display for AlertingError {
@@ -346,6 +358,12 @@ impl fmt::Display for AlertingError {
             Self::RepeatBelowInterval { route, repeat, group_interval } => write!(
                 f,
                 "route {route}: repeat {repeat:?} is shorter than group_interval {group_interval:?}"
+            ),
+            Self::RepeatNotBelowEndsAfter { route, receiver, repeat, ends_after } => write!(
+                f,
+                "route {route}: repeat {repeat:?} is not shorter than the ends_after {ends_after:?} of \
+                 Alertmanager receiver `{receiver}`, which would resolve its alerts between repeats; \
+                 lower `repeat` or raise the receiver's `ends_after`"
             ),
         }
     }

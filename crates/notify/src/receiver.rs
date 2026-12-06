@@ -148,8 +148,10 @@ pub struct AlertmanagerReceiver {
     #[serde(deserialize_with = "base_url")]
     pub url: HttpUrl,
     /// How long after a send a firing alert ends unless sent again
-    /// (`endsAt`); 5h when unset. Keep it above the route's `repeat`, or
-    /// Alertmanager resolves the alert between repeats.
+    /// (`endsAt`); 5h when unset. Every route that reaches this receiver
+    /// must repeat more often than that, which
+    /// [`Alerting::new`](crate::Alerting::new) checks: Alertmanager would
+    /// resolve the alert between repeats otherwise.
     pub ends_after: Option<Interval>,
     /// How long one attempt may take; 10s when unset.
     pub timeout: Option<Interval>,
