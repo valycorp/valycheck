@@ -22,20 +22,25 @@ use crate::{Alert, AlertState, Annotations, Fingerprint, Route, RouteTree};
 
 /// The group key of a test notification ([`Notification::test`]).
 ///
-/// It is sent and logged under it. A real group key is `<route path>:{...}`, so it never
-/// reads `test`, and a log row with nothing firing never counts as a
-/// group's last send.
+/// It is sent and logged under it. A real group key ends in `:{...}`, so
+/// it never reads `test`, and a log row with nothing firing never counts as
+/// a group's last send.
 pub const TEST_GROUP_KEY: &str = "test";
 
 /// The `alertname` of a test notification's one alert.
 pub const TEST_ALERTNAME: &str = "TestNotification";
 
-/// Which group an alert is in: the route's path and the alert's values of
-/// the route's `group_by` labels, such as `1:{alertname="MonitorDown"}`.
+/// Which group an alert is in: its route and the alert's values of the
+/// route's `group_by` labels.
 ///
-/// Stable across restarts while the routes are: values are quoted by the
-/// crate's own escaping (`route::write_quoted`), never by `{:?}`, whose
-/// output follows the toolchain's Unicode tables.
+/// The route's part is what it matches (its matchers and each ancestor's,
+/// joined with `/`) then `>` and its receiver, so the key reads
+/// `team="core">pager:{alertname="MonitorDown"}`, or `>pager:{...}` for a
+/// route with no matchers above it. It stays the same across restarts and
+/// reloads and when routes are inserted or reordered, since it depends on
+/// no route's position. Values are quoted by the crate's own escaping
+/// (`route::write_quoted`), never by `{:?}`, whose output follows the
+/// toolchain's Unicode tables.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupKey(String);
 
@@ -47,7 +52,7 @@ impl GroupKey {
             .iter()
             .filter_map(|name| labels.get(name).map(|value| (name.clone(), value.clone())))
             .collect();
-        let mut key = format!("{}:{{", route.path());
+        let mut key = format!("{}:{{", route.id());
         for (n, (name, value)) in grouped.iter().enumerate() {
             if n > 0 {
                 key.push(',');
@@ -407,7 +412,7 @@ mod tests {
         let mut groups = Groups::default();
         groups.insert(&tree, &Alert::firing(&monitor("api", "core"), at(0)), at(0));
         let keys: Vec<String> = groups.groups.keys().map(ToString::to_string).collect();
-        assert_eq!(keys, [r#"1:{team="core"}"#, r#"2:{alertname="MonitorDown",monitor="api"}"#]);
+        assert_eq!(keys, [r#">a:{team="core"}"#, r#">b:{alertname="MonitorDown",monitor="api"}"#,]);
         let batch = groups.batch(&groups.due(at(30))[0]).unwrap();
         assert_eq!(batch.notification.receiver, "a");
         assert_eq!(batch.notification.group_labels, Labels::from([("team".into(), "core".into())]));
@@ -418,13 +423,13 @@ mod tests {
         let tree = routes("[[route]]\nreceiver = \"a\"\ngroup_by = [\"team\"]");
         let route = &tree.routes()[0];
         for (value, key) in [
-            ("core", r#"1:{team="core"}"#),
-            (r#"a"b"#, r#"1:{team="a\"b"}"#),
-            (r"c\d", r#"1:{team="c\\d"}"#),
-            ("caf\u{e9}", "1:{team=\"caf\u{e9}\"}"),
+            ("core", r#">a:{team="core"}"#),
+            (r#"a"b"#, r#">a:{team="a\"b"}"#),
+            (r"c\d", r#">a:{team="c\\d"}"#),
+            ("caf\u{e9}", ">a:{team=\"caf\u{e9}\"}"),
             // A combining accent, which `{:?}` escapes or not by toolchain.
-            ("e\u{301}", "1:{team=\"e\u{301}\"}"),
-            ("tab\there", r#"1:{team="tab\there"}"#),
+            ("e\u{301}", ">a:{team=\"e\u{301}\"}"),
+            ("tab\there", r#">a:{team="tab\there"}"#),
         ] {
             let labels = Labels::from([("team".to_owned(), value.to_owned())]);
             assert_eq!(GroupKey::of(route, &labels).0.as_str(), key, "{value:?}");

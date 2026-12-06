@@ -962,3 +962,80 @@ async fn new_routes_drop_the_log_of_groups_they_no_longer_give() {
     d.regroup(to("chat"));
     assert_eq!(d.logged(), Vec::<String>::new());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_route_inserted_above_keeps_the_groups_log() {
+    let two = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n\
+               [[receiver]]\nname = \"chat\"\nwebhook = { url = \"http://chat\" }\n";
+    let timing = "group_wait = \"10s\"\ngroup_interval = \"1m\"";
+    let tree =
+        |above: &str| routes(&format!("{two}{above}[[route]]\nreceiver = \"pager\"\n{timing}"));
+    let h = Harness::start(tree(""), Arc::default(), origin());
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    // A route for another team above pager's: api still goes to pager,
+    // which is not told again, and keeps telling its resolutions once.
+    let above = format!("[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"chat\"\n{timing}\n");
+    h.handle.set_routes(tree(&above)).await.unwrap();
+    h.until(100).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    h.up(&api).await;
+    h.until(200).await;
+    // The regrouped group flushes at once, since its alert is older than
+    // `group_wait`, and then every minute: at 20s, 80s, 140s.
+    assert_eq!(h.sent()[1..], [(140, Resolved, names(&["api"]))]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reordered_sibling_routes_keep_the_groups_log() {
+    let two = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n\
+               [[receiver]]\nname = \"chat\"\nwebhook = { url = \"http://chat\" }\n";
+    let timing = "group_wait = \"10s\"\ngroup_interval = \"1m\"\n";
+    let core = format!("[[route]]\nmatch = {{ team = \"core\" }}\nreceiver = \"pager\"\n{timing}");
+    let db = format!("[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"chat\"\n{timing}");
+    let h = Harness::start(routes(&format!("{two}{core}{db}")), Arc::default(), origin());
+    h.down(&monitor("api", "core")).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    // pager's route moves from first to second: the group it gives api is
+    // the same, and is not told again.
+    h.handle.set_routes(routes(&format!("{two}{db}{core}"))).await.unwrap();
+    h.until(200).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_log_stored_under_route_positions_still_suppresses_a_repeat() {
+    let tree = route("group_wait = \"10s\"\ngroup_interval = \"1m\"\nrepeat = \"1h\"");
+    let api = monitor("api", "core");
+    let alert = Alert::firing(&api, origin());
+    // Written by a build that keyed groups by the route's position.
+    let sent = SendLog {
+        receiver: "pager".into(),
+        group_key: GroupKey::from_stored(r#"1:{alertname="MonitorDown",monitor="api"}"#.into()),
+        at: later(origin(), Duration::from_secs(10)),
+        firing: BTreeSet::from([alert.fingerprint()]),
+        resolved: BTreeSet::new(),
+        error: None,
+    };
+    let store = Arc::new(Memory {
+        alerts: Mutex::new(vec![(api.id.clone(), alert)]),
+        sends: Mutex::new(vec![sent]),
+    });
+    // Back half an hour later: the alert is open and was told, so nothing
+    // is sent until its repeat is due, half an hour after that.
+    let origin = later(origin(), Duration::from_secs(30 * 60 + 10));
+    let h = Harness::start(tree, Arc::clone(&store), origin);
+    h.until(29 * 60).await;
+    assert_eq!(h.sent(), []);
+    h.until(30 * 60 + 1).await;
+    assert_eq!(h.sent(), [(30 * 60, Firing, names(&["api"]))]);
+    // The repeat is logged under the key the route has now.
+    let sends = store.sends.lock().unwrap();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[1].group_key.as_str(), ">pager:{alertname=\"MonitorDown\",monitor=\"api\"}");
+}

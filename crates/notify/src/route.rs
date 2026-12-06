@@ -30,8 +30,9 @@ const MIN_TIMING: Duration = Duration::from_secs(1);
 /// notification thread per monitor and alert.
 const DEFAULT_GROUP_BY: [&str; 2] = ["alertname", "monitor"];
 
-/// How a [`Matcher`] compares a label with its value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How a [`Matcher`] compares a label with its value; ordered, so that
+/// [`Matcher`]s can be sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchOp {
     /// `=`: the label equals the value.
     Equal,
@@ -51,7 +52,7 @@ pub enum MatchOp {
 /// quoted value may hold any text, operators included. `Display` always
 /// quotes the value and escapes it so, and parsing what it writes gives the
 /// same matcher back: stored matchers keep their meaning.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Matcher {
     name: String,
@@ -424,6 +425,8 @@ pub struct RouteDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     path: String,
+    /// What identifies the route in group keys: see [`Route::id`].
+    id: String,
     matchers: Vec<Matcher>,
     receiver: String,
     group_by: Vec<String>,
@@ -434,11 +437,23 @@ pub struct Route {
 
 impl Route {
     /// Where the route sits: its 1-based position among its siblings,
-    /// prefixed by its parent's, such as `2` or `2.1`. Stable while the
-    /// file's routes are.
+    /// prefixed by its parent's, such as `2` or `2.1`. It names the route in
+    /// errors; it moves when the file's routes are reordered, so nothing
+    /// stored is keyed by it.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// What the route matches and where it sends, all the way down: the
+    /// [`Matcher`]s of each ancestor and its own, sorted, from the root to
+    /// the route and joined with `/`, then `>` and the receiver; a route
+    /// under none with matchers reads `>receiver`. It stays the same when
+    /// routes are inserted or reordered around this one, and changes when
+    /// the route's matchers or receiver do, so it, not [`Route::path`],
+    /// identifies a route's groups and their notification log.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
     }
 
     /// The conditions; empty matches every alert.
@@ -487,6 +502,9 @@ struct Inherited<'a> {
     receiver: Option<&'a str>,
     group_by: Vec<String>,
     timing: Timing,
+    /// The matchers of every ancestor so far, as [`Route::id`] joins them
+    /// after its own.
+    matchers: String,
 }
 
 /// The validated routes, under an implicit root that matches everything and
@@ -510,6 +528,7 @@ impl RouteTree {
             receiver: None,
             group_by: DEFAULT_GROUP_BY.map(str::to_owned).to_vec(),
             timing: Timing::default(),
+            matchers: String::new(),
         };
         Ok(Self { routes: build(defs, "", &root, names)? })
     }
@@ -528,6 +547,24 @@ impl RouteTree {
         walk(&self.routes, labels, &mut out);
         out
     }
+
+    /// The route whose [`Route::path`] is `path`, at any depth.
+    pub(crate) fn by_path(&self, path: &str) -> Option<&Route> {
+        find(&self.routes, path)
+    }
+}
+
+/// [`RouteTree::by_path`] over `routes`.
+fn find<'a>(routes: &'a [Route], path: &str) -> Option<&'a Route> {
+    for route in routes {
+        if route.path() == path {
+            return Some(route);
+        }
+        if let Some(found) = find(&route.routes, path) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Adds the routes under `routes` that handle `labels` to `out`; whether
@@ -587,6 +624,8 @@ fn build_one(
         matchers.push(matcher.map_err(|LabelNameError(name)| bad_name(&name, false))?);
     }
     matchers.extend(def.matchers);
+    let chain = chain(&inherited.matchers, &matchers);
+    let id = format!("{chain}>{receiver}");
     let group_by = def.group_by.unwrap_or_else(|| inherited.group_by.clone());
     if let Some(name) = group_by.iter().find(|name| !is_label_name(name)) {
         return Err(bad_name(name, true));
@@ -598,9 +637,39 @@ fn build_one(
         repeat: pick(def.repeat, inherited.timing.repeat),
     };
     check_timing(&timing, &path)?;
-    let child = Inherited { receiver: Some(&receiver), group_by: group_by.clone(), timing };
+    let child = Inherited {
+        receiver: Some(&receiver),
+        group_by: group_by.clone(),
+        timing,
+        matchers: chain,
+    };
     let routes = build(def.routes, &path, &child, names)?;
-    Ok(Route { path, matchers, receiver, group_by, timing, continues: def.continues, routes })
+    Ok(Route { path, id, matchers, receiver, group_by, timing, continues: def.continues, routes })
+}
+
+/// The matchers that identify a route: `ancestors`, the chain so far, then
+/// `own` sorted and without repeats, joined with `/`; empty when there are
+/// none. A route thus reads the same however its matchers are written or
+/// ordered.
+fn chain(ancestors: &str, own: &[Matcher]) -> String {
+    let mut own: Vec<&Matcher> = own.iter().collect();
+    own.sort();
+    own.dedup();
+    let mut chain = ancestors.to_owned();
+    if own.is_empty() {
+        return chain;
+    }
+    if !chain.is_empty() {
+        chain.push('/');
+    }
+    for (n, matcher) in own.iter().enumerate() {
+        if n > 0 {
+            chain.push(',');
+        }
+        // Writing to a String cannot fail.
+        let _ = write!(chain, "{matcher}");
+    }
+    chain
 }
 
 fn check_timing(timing: &Timing, route: &str) -> Result<(), AlertingError> {
@@ -697,6 +766,61 @@ receiver = \"pager\"",
         .unwrap();
         assert_eq!(tree.matches(&labels(&[("env", "dev")])), Vec::<&Route>::new());
         assert_eq!(RouteTree::default().matches(&labels(&[])), Vec::<&Route>::new());
+    }
+
+    #[test]
+    fn a_route_is_identified_by_what_it_matches_and_where_it_sends() {
+        fn ids(routes: &[Route], out: &mut Vec<String>) {
+            for route in routes {
+                out.push(route.id().to_owned());
+                ids(&route.routes, out);
+            }
+        }
+        let ids = |tree: &RouteTree| {
+            let mut out = Vec::new();
+            ids(&tree.routes, &mut out);
+            out
+        };
+        // In tree order: 1, 2, 2.1, 3. A child's own matchers come sorted
+        // after its parent's.
+        assert_eq!(
+            ids(&tree(TREE).unwrap()),
+            [
+                "env=\"prod\">pager",
+                "team=\"core\">team-core",
+                "team=\"core\"/env!=\"prod\",kind=\"tcp\">db",
+                ">default",
+            ]
+        );
+        // The same routes below one inserted above them, and with the two
+        // top ones swapped, keep their identities.
+        let above = TREE.replace("[[route]]\nmatch = { env = \"prod\" }", "[[route]]\nmatch = { env = \"staging\" }\nreceiver = \"default\"\ncontinue = true\n\n[[route]]\nmatch = { env = \"prod\" }");
+        assert_eq!(
+            ids(&tree(&above).unwrap())[1..],
+            [
+                "env=\"prod\">pager",
+                "team=\"core\">team-core",
+                "team=\"core\"/env!=\"prod\",kind=\"tcp\">db",
+                ">default",
+            ]
+        );
+        // However its matchers are written or ordered.
+        let table =
+            tree("[[route]]\nmatch = { a = \"1\", b = \"2\" }\nreceiver = \"pager\"").unwrap();
+        let list = tree(
+            "[[route]]\nmatchers = [\"b = \\\"2\\\"\", \"a = \\\"1\\\"\"]\nreceiver = \"pager\"",
+        )
+        .unwrap();
+        assert_eq!(table.routes()[0].id(), list.routes()[0].id());
+        // But not when it matches or sends differently.
+        let elsewhere =
+            tree("[[route]]\nmatch = { a = \"1\", b = \"2\" }\nreceiver = \"db\"").unwrap();
+        assert_ne!(table.routes()[0].id(), elsewhere.routes()[0].id());
+        assert_eq!(
+            tree(TREE).unwrap().by_path("2.1").unwrap().id(),
+            "team=\"core\"/env!=\"prod\",kind=\"tcp\">db"
+        );
+        assert_eq!(tree(TREE).unwrap().by_path("2.2"), None);
     }
 
     #[test]

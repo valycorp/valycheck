@@ -335,11 +335,12 @@ impl DispatchHandle {
 
     /// Routes every alert by `routes` from now on: the open alerts, and
     /// the resolved ones not yet notified, are regrouped at once. A group
-    /// whose key and receiver stay the same keeps its notification log, so
-    /// it is not notified again; a receiver that gains a group hears about
-    /// it after the group's `group_wait`, counted from each alert's start. A
-    /// receiver that loses a group is not told about it again, as
-    /// Alertmanager does on a reload.
+    /// whose route keeps what it matches and where it sends keeps its
+    /// notification log, so it is not notified again, whatever position the
+    /// route moves to; a receiver that gains a group hears about it after
+    /// the group's `group_wait`, counted from each alert's start. A receiver
+    /// that loses a group is not told about it again, as Alertmanager does
+    /// on a reload.
     ///
     /// # Errors
     ///
@@ -510,7 +511,12 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         let now = self.clock.now();
         match self.store.last_sends().await {
             Ok(sends) => {
-                for send in sends {
+                for mut send in sends {
+                    // A key read under another identity is that of no group.
+                    let Some(key) = self.current_key(&send) else {
+                        continue;
+                    };
+                    send.group_key = key;
                     self.last.insert((send.receiver.clone(), send.group_key.clone()), send);
                 }
             }
@@ -542,6 +548,26 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         for (_, alert) in resolved.into_iter().filter(|(_, a)| a.state() == AlertState::Resolved) {
             self.group(&alert, now);
         }
+    }
+
+    /// The key `send`'s group has under the routes now. A key written before
+    /// a route's matchers and receiver identified it holds the route's
+    /// position, as `<position>:{...}`: it is read as the key of the route
+    /// at that position when the route still sends to `send`'s receiver, and
+    /// as none when no route does or it sends elsewhere, so that the group
+    /// is notified again, like any group without a log. The stored rows are
+    /// left as they are.
+    fn current_key(&self, send: &SendLog) -> Option<GroupKey> {
+        let stored = send.group_key.as_str();
+        let Some((position, labels)) = stored.split_once(':') else {
+            return Some(send.group_key.clone());
+        };
+        if position.is_empty() || !position.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return Some(send.group_key.clone());
+        }
+        let route = self.routes.by_path(position)?;
+        (route.receiver() == send.receiver)
+            .then(|| GroupKey::from_stored(format!("{}:{labels}", route.id())))
     }
 
     async fn handle(&mut self, input: Input) {

@@ -621,6 +621,17 @@ own random token.
   panics is logged as a failed send. Cancelling abandons every send in flight unlogged, as before. Why: one
   unreachable receiver (33s a send by default) held back every other receiver's notifications and, once 256 inputs
   were queued, every transition and resolve behind it, during an incident.
+- 2026-12-06: a group is identified by what its route matches and where it sends, not by the route's position
+  (code-review wave 33; it replaces the key format of the 2026-11-29 alert-dispatch decision). The key is
+  `<chain>><receiver>:{label="value",...}`, where the chain is the matchers of each ancestor, from the root, and
+  the route's own, sorted and joined with `/`: `team="core">pager:{...}`, or `>pager:{...}` for a route with no
+  matchers above it. Why: a route's position moved whenever one was inserted above it or siblings were reordered,
+  which dropped the notification log of every group after it and re-sent every firing alert, on a reload and again
+  on a restart. Now a route keeps its groups' logs through such edits and loses them when its matchers or its
+  receiver change. `Route::path` stays what names a route in errors. Stored `notifications` rows are not rewritten:
+  on start the dispatcher reads a key of the old form `<position>:{...}` as the key of the route now at that
+  position when it still sends to the row's receiver, and drops it otherwise, so that group is notified again like
+  any group without a log.
 
 ## Handoff: next session
 
