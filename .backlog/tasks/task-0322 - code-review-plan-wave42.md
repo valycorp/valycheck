@@ -1,10 +1,10 @@
 ---
 id: TASK-0322
 title: 'code-review-plan-wave42'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 15:05'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:19'
 labels:
   - code-review-wave
 dependencies:
@@ -48,4 +48,8 @@ Test-coverage gaps left by earlier waves: unreachable Clock::instant fallbacks (
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0322
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0322
+
 <!-- SECTION:NOTES:END -->

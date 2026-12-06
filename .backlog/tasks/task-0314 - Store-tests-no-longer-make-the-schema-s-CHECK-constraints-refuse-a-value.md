@@ -1,10 +1,10 @@
 ---
 id: TASK-0314
 title: 'Store tests no longer make the schema''s CHECK constraints refuse a value'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 08:57'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:18'
 labels:
   - code-review-rust
   - test-quality
@@ -34,6 +34,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A store test, run on both backends, writes a row that breaks each table's `CHECK` with plain SQL, past the store's own checks, and asserts the database refuses it
-- [ ] #2 A test shows the Rust check and the schema's check agree on where the boundary is, such as a name of spaces alone for a maintenance window (allowed) and for a token (refused)
+- [x] #1 A store test, run on both backends, writes a row that breaks each table's `CHECK` with plain SQL, past the store's own checks, and asserts the database refuses it
+- [x] #2 A test shows the Rust check and the schema's check agree on where the boundary is, such as a name of spaces alone for a maintenance window (allowed) and for a token (refused)
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Store suite cases in crates/store/src/lib.rs (run on SQLite under ops test and on Postgres by the_store_suite_passes_on_postgres under ops test-ignored, both run and passing): the_schema_refuses_rows_that_break_its_checks inserts with plain SQL, per table (admin, admin_totp, totp_recovery_codes, alerts, notifications, maintenance_windows, api_tokens), one row per CHECK that differs from an accepted row in one value and asserts a CheckViolation, then writes the accepted row. Two boundary cases show the Rust check and the schema agree: a window name of spaces is allowed by both and an empty one refused by both; a token name of spaces is refused by both, ' x ' allowed by both, and an uppercase-hex hash refused by both. Helpers execute, assert_check_refuses and blob are in test_support.rs. Checked by hand that dropping the last_step check from 0008_totp.sql fails the test. One disagreement found and filed as TASK-0324: SQLite LIKE makes the admin password-hash check case-insensitive.
+<!-- SECTION:NOTES:END -->
