@@ -1,10 +1,10 @@
 ---
 id: TASK-0318
 title: 'SEC-5: the web crate''s metrics::Token copies the metrics token into an Arc<str> that is never zeroized'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 10:08'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:14'
 labels:
   - code-review-rust
   - security
@@ -32,6 +32,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 metrics::Token holds its text in a zeroizing buffer (for example Arc<Zeroizing<String>>, or takes the config Secret's shared buffer), so no copy of the metrics token outlives its last handle unzeroed
-- [ ] #2 The metrics token tests in crates/web/src/metrics/tests.rs still pass
+- [x] #1 metrics::Token holds its text in a zeroizing buffer (for example Arc<Zeroizing<String>>, or takes the config Secret's shared buffer), so no copy of the metrics token outlives its last handle unzeroed
+- [x] #2 The metrics token tests in crates/web/src/metrics/tests.rs still pass
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0323: `metrics::Token` now holds `Arc<Zeroizing<String>>` (crates/web/src/metrics.rs); `Token::new(&str)` copies the text straight into the zeroizing buffer, so the web state's long-lived copy is zeroed when its last handle drops. `with_metrics_token(&str)` and src/app.rs are unchanged (the config Secret's buffer is borrowed only for the copy). zeroize was already a dependency of crates/web. metrics token tests pass under `ops test`.
+<!-- SECTION:NOTES:END -->
