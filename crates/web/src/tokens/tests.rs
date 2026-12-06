@@ -4,8 +4,14 @@ use axum::response::Response;
 use tower::ServiceExt;
 use valycheck_store::Scope;
 
-use super::{Denied, PREFIX, Plain, authorize, bearer, hash, issue, routes, well_formed};
-use crate::test_support::state;
+use jiff::Timestamp;
+use valycheck_store::Store;
+
+use super::{
+    Denied, PREFIX, Plain, TOUCH_INTERVAL_S, authorize, authorize_at, bearer, hash, issue, record,
+    routes, well_formed,
+};
+use crate::test_support::{capture_logs, state};
 use crate::{AppState, router};
 
 async fn send(state: &AppState, request: Request<Body>) -> Response {
@@ -138,6 +144,57 @@ async fn authorize_checks_the_scope_and_records_the_last_use() {
     let used = authorize(store, Some(&token), Scope::Metrics).await.unwrap();
     assert_eq!(used.name, "prom");
     assert!(store.tokens().await.unwrap()[0].last_used_at.is_some());
+}
+
+/// A time in 2027, `secs` after the epoch second `1_800_000_000`.
+fn at(secs: i64) -> Timestamp {
+    Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
+}
+
+async fn last_used(store: &Store, id: i64) -> Option<Timestamp> {
+    store.tokens().await.unwrap().iter().find(|t| t.id == id).unwrap().last_used_at
+}
+
+#[tokio::test]
+async fn the_last_use_is_written_once_a_minute_not_once_a_request() {
+    let (state, _dir) = state().await;
+    let store = &state.store;
+    let (token, id) = issue(store, "ci", &[Scope::Read]).await;
+
+    // Five requests in the first minute: only the first writes the use.
+    authorize_at(store, Some(&token), Scope::Read, at(0)).await.unwrap();
+    assert_eq!(last_used(store, id).await, Some(at(0)));
+    for secs in [1, 20, 59] {
+        authorize_at(store, Some(&token), Scope::Read, at(secs)).await.unwrap();
+        assert_eq!(last_used(store, id).await, Some(at(0)), "written again at {secs}s");
+    }
+
+    // A minute after the recorded use, the next request writes its own.
+    authorize_at(store, Some(&token), Scope::Read, at(TOUCH_INTERVAL_S)).await.unwrap();
+    assert_eq!(last_used(store, id).await, Some(at(TOUCH_INTERVAL_S)));
+    authorize_at(store, Some(&token), Scope::Read, at(TOUCH_INTERVAL_S + 30)).await.unwrap();
+    assert_eq!(last_used(store, id).await, Some(at(TOUCH_INTERVAL_S)));
+}
+
+#[tokio::test]
+async fn a_failed_write_of_the_last_use_is_logged_and_changes_nothing() {
+    let (state, _dir) = state().await;
+    let (plain, _) = issue(&state.store, "ci", &[Scope::Read]).await;
+    let token = state.store.token_by_hash(&hash(&plain)).await.unwrap().unwrap();
+    // A store that answers nothing: every query fails.
+    let (closed, _closed_dir) = crate::test_support::state().await;
+    closed.store.close().await;
+    let (_guard, logs) = capture_logs();
+
+    record(&closed.store, &token, at(0)).await;
+
+    let logs = logs.text();
+    assert!(
+        logs.lines().any(|line| {
+            line.contains("WARN") && line.contains("cannot record the last use of an API token")
+        }),
+        "{logs}"
+    );
 }
 
 #[test]

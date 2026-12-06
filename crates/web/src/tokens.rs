@@ -9,7 +9,16 @@
 //!   token is high-entropy, so a fast hash is enough and no argon2 runs per
 //!   request.
 //! - [`authorize`] checks `Authorization: Bearer <token>` against the stored
-//!   tokens and a [`Scope`], and records the token's last use.
+//!   tokens and a [`Scope`], and records the token's last use. That is a
+//!   write per token, not per request: the first use writes it, and then
+//!   only a request a minute or more after the time recorded
+//!   ([`TOUCH_INTERVAL_S`]). The tokens page shows the time to the minute,
+//!   so nothing visible is lost. Only the hash and the scopes decide whether
+//!   a token is accepted; a failed write of the last use is logged and
+//!   changes nothing. The rule is read from the token row itself, so
+//!   requests in flight at once, each having read the row before the first
+//!   of them writes, each write it: at most as many writes per minute as
+//!   concurrent requests, and never one per request.
 
 use std::fmt;
 
@@ -35,6 +44,9 @@ const PREFIX: &str = "vct_";
 const TOKEN_BYTES: usize = 32;
 /// The longest token name, in characters.
 const MAX_NAME_CHARS: usize = 64;
+/// How long, in seconds, after the last recorded use of a token before
+/// another request with it records its own time.
+const TOUCH_INTERVAL_S: i64 = 60;
 
 /// A token in the clear, as shown once after it is made. Its `Debug` hides
 /// it.
@@ -104,7 +116,7 @@ impl From<valycheck_store::Error> for Denied {
 }
 
 /// The stored token `given` is, when it may be used for `scope`; its last
-/// use becomes now.
+/// use is recorded as of now (see [`authorize_at`]).
 ///
 /// # Errors
 ///
@@ -114,13 +126,44 @@ pub(crate) async fn authorize(
     given: Option<&str>,
     scope: Scope,
 ) -> Result<ApiToken, Denied> {
+    authorize_at(store, given, scope, Timestamp::now()).await
+}
+
+/// [`authorize`] at `now`. The scope is checked first, so a refusal records
+/// nothing; then the token's last use is written as `now`, unless one is
+/// recorded less than [`TOUCH_INTERVAL_S`] before it. A token that is
+/// accepted is returned whether or not that write succeeded.
+///
+/// # Errors
+///
+/// [`Denied`] says why not.
+pub(crate) async fn authorize_at(
+    store: &Store,
+    given: Option<&str>,
+    scope: Scope,
+    now: Timestamp,
+) -> Result<ApiToken, Denied> {
     let given = given.filter(|token| well_formed(token)).ok_or(Denied::Unauthenticated)?;
     let token = store.token_by_hash(&hash(given)).await?.ok_or(Denied::Unauthenticated)?;
     if !token.allows(scope) {
         return Err(Denied::Forbidden);
     }
-    store.touch_token(token.id, Timestamp::now()).await?;
+    let due = token
+        .last_used_at
+        .is_none_or(|at| now.as_second().saturating_sub(at.as_second()) >= TOUCH_INTERVAL_S);
+    if due {
+        record(store, &token, now).await;
+    }
     Ok(token)
+}
+
+/// Records `token`'s last use as `now`. A failed write is logged, not
+/// returned: the last use is shown on a page and decides nothing, so it
+/// must not fail the request that caused it.
+async fn record(store: &Store, token: &ApiToken, now: Timestamp) {
+    if let Err(e) = store.touch_token(token.id, now).await {
+        tracing::warn!(token = token.id, error = %e, "cannot record the last use of an API token");
+    }
 }
 
 /// The token routes.
