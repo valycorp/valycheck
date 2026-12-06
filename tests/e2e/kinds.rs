@@ -107,9 +107,10 @@ async fn dns_monitors() {
     app.stop().await;
 }
 
-/// Pings the loopback address. Where the environment permits no ICMP socket
-/// the test is skipped at run time, saying so, as the ping check's own test
-/// is. Ping has no fixture to make it fail, flap or slow down on cue.
+/// Pings the loopback address. Ping has no fixture to make it fail, flap or
+/// slow down on cue. Where the environment permits no ICMP socket, the
+/// check is down with the capability error: there the ping path is verified
+/// down to the stored beat, and the output says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn ping_monitor() {
     let config = monitor("ping-up", 0, "{ ping = { host = \"127.0.0.1\" } }");
@@ -119,8 +120,12 @@ async fn ping_monitor() {
         crate::harness::beats(&store, "ping-up").await.into_iter().next()
     })
     .await;
-    if reason(&first).starts_with("not permitted") {
-        eprintln!("skipped: this environment permits no ICMP socket: {}", reason(&first));
+    let reason = reason(&first);
+    if reason.starts_with("not permitted") {
+        // The capability error, with how to fix it: not another failure.
+        assert!(reason.contains("ping_group_range") && reason.contains("CAP_NET_RAW"), "{first:?}");
+        eprintln!("no ICMP socket here: the ping path is verified down, not up: {reason}");
+        app.expect(&store, "ping-up", DOWN, TO_DOWN).await;
     } else {
         app.expect(&store, "ping-up", UP, &[]).await;
     }
