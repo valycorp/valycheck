@@ -82,19 +82,19 @@ const CLASSES: [(&str, u16, u16); 5] =
 
 impl StatusRange {
     /// The lowest code in the range.
-    #[must_use]
+    #[must_use = "reading the lower bound has no effect on its own"]
     pub const fn lo(self) -> u16 {
         self.lo
     }
 
     /// The highest code in the range.
-    #[must_use]
+    #[must_use = "reading the upper bound has no effect on its own"]
     pub const fn hi(self) -> u16 {
         self.hi
     }
 
     /// Whether `code` is in the range.
-    #[must_use]
+    #[must_use = "a status code never compared with the range is never judged"]
     pub const fn contains(self, code: u16) -> bool {
         self.lo <= code && code <= self.hi
     }
@@ -164,7 +164,7 @@ const EXPECTED_POINTER: &str = "expected a JSON pointer such as \"/data/status\"
 
 impl JsonPointer {
     /// The pointer as written.
-    #[must_use]
+    #[must_use = "reading the pointer has no effect on its own"]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -174,7 +174,7 @@ impl JsonPointer {
     /// is added (`status` becomes `/status`, the key it evidently meant), and
     /// a `~` that is not `~0` or `~1` becomes `~0`, the literal `~` it was
     /// looked up as then. A valid pointer comes back unchanged.
-    #[must_use]
+    #[must_use = "the converted pointer is returned; `s` itself is not changed"]
     pub fn from_legacy(s: &str) -> Self {
         let mut out = String::with_capacity(s.len().saturating_add(1));
         if !s.is_empty() && !s.starts_with('/') {

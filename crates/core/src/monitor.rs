@@ -15,7 +15,7 @@ pub const RESERVED_LABELS: [&str; 4] = ["alertname", "kind", "monitor", "state"]
 /// `name` as a Prometheus label name: every character but ASCII letters,
 /// digits and `_` becomes `_`, and a leading digit (or an empty name) gets a
 /// `_` in front.
-#[must_use]
+#[must_use = "the sanitized name is returned; `name` itself is not changed"]
 pub fn label_name(name: &str) -> Cow<'_, str> {
     let valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let starts_well = name.chars().next().is_some_and(|c| !c.is_ascii_digit());
@@ -73,13 +73,13 @@ pub struct MonitorId(String);
 
 impl MonitorId {
     /// Wraps `id`.
-    #[must_use]
+    #[must_use = "the new id is lost if it is dropped"]
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
     }
 
     /// The identifier as text.
-    #[must_use]
+    #[must_use = "reading the id has no effect on its own"]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -184,26 +184,26 @@ impl Monitor {
     }
 
     /// The monitor's fields, to change and build a monitor from again.
-    #[must_use]
+    #[must_use = "the monitor is consumed: dropping its parts drops it"]
     pub fn into_parts(self) -> MonitorParts {
         let Self { id, name, interval, retries, labels, source, badges, check } = self;
         MonitorParts { id, name, interval, retries, labels, source, badges, check }
     }
 
     /// The name shown in the UI and in alerts; never blank.
-    #[must_use]
+    #[must_use = "reading the name has no effect on its own"]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// How often the check runs; at least [`MIN_INTERVAL`].
-    #[must_use]
+    #[must_use = "reading the interval has no effect on its own"]
     pub const fn interval(&self) -> Interval {
         self.interval
     }
 
     /// Labels for routing and metrics; they pass [`check_labels`].
-    #[must_use]
+    #[must_use = "reading the labels has no effect on its own"]
     pub const fn labels(&self) -> &Labels {
         &self.labels
     }

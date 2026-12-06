@@ -22,7 +22,7 @@ pub struct Interval(Duration);
 impl Interval {
     /// Wraps `duration`, or `None` when it is zero or too long to print
     /// (more than `i64::MAX` seconds).
-    #[must_use]
+    #[must_use = "the interval is lost if dropped; `None` means the duration was zero or too long"]
     pub fn new(duration: Duration) -> Option<Self> {
         let printable = SignedDuration::try_from(duration).is_ok();
         (printable && !duration.is_zero()).then_some(Self(duration))
@@ -34,7 +34,7 @@ impl Interval {
     }
 
     /// The length of time as a [`Duration`].
-    #[must_use]
+    #[must_use = "converting the interval does not change it"]
     pub const fn as_duration(self) -> Duration {
         self.0
     }

@@ -65,20 +65,20 @@ impl LatencyHistogram {
     }
 
     /// How many latencies were counted.
-    #[must_use]
+    #[must_use = "counting the samples does not change the histogram"]
     pub fn len(&self) -> u64 {
         self.counts.iter().map(|&count| u64::from(count)).sum()
     }
 
     /// Whether no latency was counted.
-    #[must_use]
+    #[must_use = "checking for samples does not change the histogram"]
     pub fn is_empty(&self) -> bool {
         self.counts.iter().all(|&count| count == 0)
     }
 
     /// The 95th percentile, as the upper bound of its bucket; `None` when
     /// empty.
-    #[must_use]
+    #[must_use = "computing the percentile does not record it"]
     pub fn p95(&self) -> Option<Duration> {
         let rank = self.len().saturating_mul(95).div_ceil(100);
         if rank == 0 {
@@ -95,13 +95,13 @@ impl LatencyHistogram {
 
     /// The count in each bucket, lowest bound first, overflow last; for
     /// storage.
-    #[must_use]
+    #[must_use = "reading the bucket counts has no effect on its own"]
     pub const fn counts(&self) -> &[u32; BUCKETS] {
         &self.counts
     }
 
     /// A histogram from counts that [`Self::counts`] returned.
-    #[must_use]
+    #[must_use = "the rebuilt histogram is lost if it is dropped"]
     pub const fn from_counts(counts: [u32; BUCKETS]) -> Self {
         Self { counts }
     }
@@ -166,14 +166,14 @@ impl Rollup {
     }
 
     /// Uptime as a percentage, 0 to 100; `None` when no beat counts.
-    #[must_use]
+    #[must_use = "computing the uptime does not record it"]
     pub fn uptime_percent(&self) -> Option<f64> {
         let counted = f64::from(self.up) + f64::from(self.down);
         (counted > 0.0).then(|| 100.0 * f64::from(self.up) / counted)
     }
 
     /// The mean latency of the up beats; `None` when none measured one.
-    #[must_use]
+    #[must_use = "computing the average latency does not record it"]
     pub fn avg_latency(&self) -> Option<Duration> {
         let nanos = self.latency_total.as_nanos().checked_div(u128::from(self.latency.len()))?;
         let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
@@ -183,7 +183,7 @@ impl Rollup {
 
     /// The 95th-percentile latency of the up beats; see
     /// [`LatencyHistogram::p95`].
-    #[must_use]
+    #[must_use = "computing the percentile latency does not record it"]
     pub fn p95_latency(&self) -> Option<Duration> {
         self.latency.p95()
     }

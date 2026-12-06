@@ -41,7 +41,7 @@ pub struct Transition {
 /// it sets the health directly, and a monitor leaving either state (like a new
 /// one) starts again from [`Health::Up`], so its first failing check is a
 /// transition like any other.
-#[must_use]
+#[must_use = "the new health and the transition are lost if the result is dropped"]
 pub fn step(
     prev: Health,
     outcome: &Outcome,

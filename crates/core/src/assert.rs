@@ -58,7 +58,7 @@ impl fmt::Display for AssertionFailure<'_> {
 /// The first of `assertions`, in order, that `response` fails, or `None`
 /// when it meets them all. `now` is the time certificate expiry is measured
 /// from.
-#[must_use]
+#[must_use = "a failure left unread lets a failing response count as up"]
 pub fn first_failure<'a>(
     assertions: &'a [Assertion],
     response: &HttpResponse,

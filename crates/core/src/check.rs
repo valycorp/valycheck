@@ -80,7 +80,7 @@ impl Check {
     /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
     /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"`, `"smtp"`,
     /// `"snmp"`, `"mqtt"` or `"websocket"`.
-    #[must_use]
+    #[must_use = "reading the kind has no effect on its own"]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Http(_) => "http",

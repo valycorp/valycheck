@@ -26,7 +26,7 @@ pub const SECRET_QUERY_KEYS: [&str; 8] =
 /// and `postgres:/app:s3cret@db?next=https://example.com` do. An `@`
 /// after the authority makes it ambiguous where the userinfo ends, as in
 /// `mysql://app:sec/ret@db`, so all of it after the scheme is shown as `***`.
-#[must_use]
+#[must_use = "the redacted URL is returned; showing `url` itself leaks its secrets"]
 pub fn redact_url(url: &str) -> Cow<'_, str> {
     let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed("***") };
     if !is_scheme(scheme) {

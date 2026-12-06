@@ -81,7 +81,7 @@ impl<K: DatabaseKind> DatabaseCheck<K> {
     }
 
     /// The connection URL, TLS options (`sslmode`, `ssl-mode`) included.
-    #[must_use]
+    #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -165,7 +165,7 @@ impl RedisCheck {
     }
 
     /// The connection URL.
-    #[must_use]
+    #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
     }

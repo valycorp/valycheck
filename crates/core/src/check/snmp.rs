@@ -85,7 +85,7 @@ impl Oid {
     pub const MAX_ARCS: usize = 128;
 
     /// The arcs, in order.
-    #[must_use]
+    #[must_use = "reading the arcs has no effect on its own"]
     pub fn arcs(&self) -> &[u32] {
         &self.0
     }

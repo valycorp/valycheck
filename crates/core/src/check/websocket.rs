@@ -68,14 +68,14 @@ impl WebSocketCheck {
     }
 
     /// The URL to connect to, `ws://` or `wss://`.
-    #[must_use]
+    #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
     }
 
     /// Extra headers sent with the upgrade request; none of
     /// [`Self::HANDSHAKE_HEADERS`].
-    #[must_use]
+    #[must_use = "reading the headers has no effect on its own"]
     pub const fn headers(&self) -> &BTreeMap<String, String> {
         &self.headers
     }

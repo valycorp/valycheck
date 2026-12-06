@@ -33,7 +33,7 @@ impl SmtpCheck {
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
 
     /// The port to connect to: `port`, or the default of the TLS mode.
-    #[must_use]
+    #[must_use = "reading the port has no effect on its own"]
     pub fn port(&self) -> u16 {
         self.port.unwrap_or_else(|| self.security.tls().default_port())
     }
@@ -72,20 +72,20 @@ impl SmtpSecurity {
     }
 
     /// How the connection is secured.
-    #[must_use]
+    #[must_use = "reading the TLS mode has no effect on its own"]
     pub const fn tls(self) -> SmtpTls {
         self.tls
     }
 
     /// Whether the server's certificate is verified.
-    #[must_use]
+    #[must_use = "reading the certificate policy has no effect on its own"]
     pub const fn certificate(self) -> TlsPolicy {
         self.certificate
     }
 
     /// The fewest days the certificate must still be valid for; `None` when
     /// that is not checked.
-    #[must_use]
+    #[must_use = "reading the expiry threshold has no effect on its own"]
     pub const fn min_cert_days(self) -> Option<u16> {
         self.min_cert_days
     }
@@ -106,7 +106,7 @@ pub enum SmtpTls {
 
 impl SmtpTls {
     /// The port of a check that does not set one: 587, 465 or 25.
-    #[must_use]
+    #[must_use = "reading the default port has no effect on its own"]
     pub const fn default_port(self) -> u16 {
         match self {
             Self::Starttls => 587,

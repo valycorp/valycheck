@@ -33,7 +33,7 @@ pub struct ContainerName(String);
 
 impl ContainerName {
     /// The name as written.
-    #[must_use]
+    #[must_use = "reading the container name has no effect on its own"]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -90,7 +90,7 @@ pub struct UnixSocket(PathBuf);
 
 impl UnixSocket {
     /// The socket's path.
-    #[must_use]
+    #[must_use = "reading the socket path has no effect on its own"]
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -103,7 +103,7 @@ pub struct TcpAddress(String);
 
 impl TcpAddress {
     /// The address as written, `host:port`.
-    #[must_use]
+    #[must_use = "reading the address has no effect on its own"]
     pub fn as_str(&self) -> &str {
         &self.0
     }

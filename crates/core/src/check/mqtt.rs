@@ -48,7 +48,7 @@ impl MqttCheck {
     }
 
     /// The broker's URL.
-    #[must_use]
+    #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -112,13 +112,13 @@ impl MqttSubscription {
     }
 
     /// The topic filter subscribed to.
-    #[must_use]
+    #[must_use = "reading the topic filter has no effect on its own"]
     pub fn topic(&self) -> &str {
         &self.topic
     }
 
     /// Text the message's payload must contain; `None` when any will do.
-    #[must_use]
+    #[must_use = "reading the expected text has no effect on its own"]
     pub fn contains(&self) -> Option<&str> {
         self.contains.as_deref()
     }
