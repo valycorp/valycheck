@@ -162,9 +162,11 @@ pub struct AlertmanagerReceiver {
 
 /// An `http://` or `https://` URL with a host.
 ///
-/// Only the shape is checked; the HTTP client parses it fully when it sends.
-/// A receiver URL often carries a token, in its path, its query or as
-/// `user:pass@`, so `Debug` prints only the scheme and the host.
+/// Checked when it loads, as the HTTP client would check it when it sends:
+/// a URL the client cannot parse is rejected here, with the configuration,
+/// instead of failing every send to the receiver. A receiver URL often
+/// carries a token, in its path, its query or as `user:pass@`, so `Debug`
+/// prints only the scheme and the host.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct HttpUrl(String);
@@ -213,6 +215,9 @@ impl TryFrom<String> for HttpUrl {
         if url.chars().any(char::is_whitespace) {
             return Err(HttpUrlError::Whitespace);
         }
+        // The client's own parse: what it refuses here it would refuse on
+        // every send. Its reasons are fixed texts, none quoting the URL.
+        reqwest::Url::parse(&url).map_err(|e| HttpUrlError::Unparsable(e.to_string()))?;
         Ok(Self(url))
     }
 }
@@ -241,6 +246,8 @@ pub enum HttpUrlError {
     NoHost,
     /// The URL contains whitespace.
     Whitespace,
+    /// The HTTP client cannot parse the URL; why.
+    Unparsable(String),
 }
 
 impl fmt::Display for HttpUrlError {
@@ -252,6 +259,7 @@ impl fmt::Display for HttpUrlError {
             }
             Self::NoHost => f.write_str("invalid URL: no host after the scheme"),
             Self::Whitespace => f.write_str("invalid URL: it contains whitespace"),
+            Self::Unparsable(why) => write!(f, "invalid URL: {why}"),
         }
     }
 }
@@ -383,6 +391,26 @@ alertmanager = { url = "http://alertmanager:9093" }
             HttpUrl::try_from("ftp://h".to_owned()),
             Err(HttpUrlError::Scheme("ftp".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_url_the_http_client_cannot_parse_is_rejected_as_it_loads() {
+        for (url, needle) in [
+            ("https://hooks.example.com:99999/T0K3N", "invalid port number"),
+            ("http://[::1/T0K3N", "invalid IPv6 address"),
+            ("http://exa|mple.com/T0K3N", "invalid international domain name"),
+            ("http://bot:hunter2@:8080/T0K3N?key=s3cret", "empty host"),
+        ] {
+            let message = HttpUrl::try_from(url.to_owned()).unwrap_err().to_string();
+            assert!(message.contains(needle), "{url}: {message}");
+            for secret in ["bot", "hunter2", "T0K3N", "s3cret"] {
+                assert!(!message.contains(secret), "{secret} in {message}");
+            }
+        }
+        // So through a receiver's table, where the error is first seen.
+        let err = parse("[[receiver]]\nname = \"h\"\nwebhook = { url = \"http://[::1/hook\" }")
+            .unwrap_err();
+        assert!(err.contains("invalid URL: invalid IPv6 address"), "{err}");
     }
 
     #[test]
