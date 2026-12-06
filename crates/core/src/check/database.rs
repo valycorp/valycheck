@@ -49,6 +49,10 @@ pub type MysqlCheck = DatabaseCheck<Mysql>;
 /// `mysql://...`), so it may hold a password: [`fmt::Debug`] shows it as
 /// [`redact_url`] does. It is set only through [`DatabaseCheck::new`],
 /// deserializing included, so it always names one of `K`'s schemes.
+///
+/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DatabaseDef", into = "DatabaseDef", bound = "")]
 pub struct DatabaseCheck<K: DatabaseKind> {
@@ -136,6 +140,10 @@ impl<K: DatabaseKind> fmt::Debug for DatabaseCheck<K> {
 /// `rediss://` for TLS, so it may hold a password: [`fmt::Debug`] shows it
 /// as [`redact_url`] does. It is set only through [`RedisCheck::new`],
 /// deserializing included, so it always has one of those schemes.
+///
+/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RedisDef", into = "RedisDef")]
 pub struct RedisCheck {
@@ -283,9 +291,9 @@ mod tests {
 
         let encoded = check(r#"postgres = { url = "postgres://db/app?%70assword=s3cret" }"#);
         let shown = format!("{encoded:?}");
-        assert!(!shown.contains("s3cret") && shown.contains("password=***"), "{shown}");
+        assert!(!shown.contains("s3cret") && shown.contains("app?***=***"), "{shown}");
         let err = refused(r#"mysql = { url = "postgres://db/app?%70assword=s3cret" }"#);
-        assert!(!err.contains("s3cret") && err.contains("password=***"), "{err}");
+        assert!(!err.contains("s3cret") && err.contains("app?***=***"), "{err}");
     }
 
     #[test]

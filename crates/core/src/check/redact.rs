@@ -3,12 +3,18 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-/// The query parameters whose values [`redact_url`] hides.
+/// The words that mark a query parameter as secret: [`redact_url`] hides the
+/// value of every parameter whose key contains one.
 ///
-/// A key matches without regard to ASCII case, after URL parsers' own reading of it: tabs
-/// and newlines dropped, `%XX` escapes decoded and `+` read as a space.
-pub const SECRET_QUERY_KEYS: [&str; 8] =
-    ["password", "token", "access_token", "api_key", "apikey", "key", "secret", "auth"];
+/// A key is read as URL parsers read it (tabs and newlines dropped, `%XX`
+/// escapes decoded, `+` read as a space), then compared without regard to
+/// ASCII case and with everything but ASCII letters and digits left out. So
+/// `X-Api-Key`, `access-token`, `client_secret`, `auth_token`, `sig` and `pwd`
+/// all match. A key that only happens to contain a word (`monkey`, `author`,
+/// `design`) matches too: no list can name every key a credential goes by, so
+/// the match leans towards hiding too much rather than too little.
+pub const SECRET_QUERY_KEYS: [&str; 10] =
+    ["pass", "pwd", "secret", "token", "key", "auth", "sig", "credential", "session", "jwt"];
 
 /// `url` with its credentials replaced by `***`.
 ///
@@ -18,14 +24,34 @@ pub const SECRET_QUERY_KEYS: [&str; 8] =
 ///   `wss://***@host/ws`. The URL cannot tell a user name from a token
 ///   there, so it is taken for a token; `mysql://root@db` shows as
 ///   `mysql://***@db` too.
-/// - The value of every query parameter named in [`SECRET_QUERY_KEYS`]:
-///   `https://h/health?token=s3cret` becomes `https://h/health?token=***`.
+/// - The value of every query parameter whose key contains a word of
+///   [`SECRET_QUERY_KEYS`], matched as that list's docs say:
+///   `https://h/health?x-api-key=s3cret` becomes
+///   `https://h/health?x-api-key=***`. Other values are shown, so `?v=2`
+///   stays apart from `?v=3`. The key is shown as written when it is only
+///   ASCII letters, digits, `-`, `_` and `.`, and as `***` otherwise.
 ///
 /// Text without `://` after a valid scheme is not read as a URL, so all of it
 /// is shown as `***`: it may still hold a password, as `postgres:/app:s3cret@db`
 /// and `postgres:/app:s3cret@db?next=https://example.com` do. An `@`
 /// after the authority makes it ambiguous where the userinfo ends, as in
 /// `mysql://app:sec/ret@db`, so all of it after the scheme is shown as `***`.
+///
+/// # Secrets are redacted when shown, not when serialized
+///
+/// This, the checks' hand-written [`std::fmt::Debug`] and their rule errors
+/// are the whole of the redaction. The secrets themselves (a push token, an
+/// SNMP community, a URL's credentials, header values, a WebSocket's `send`)
+/// stay plain `String`s, and the checks derive `Serialize` and `Clone`, by
+/// decision: their serialized form is the one the store keeps
+/// (`crates/store/src/monitors.rs`), which needs the secret, and the
+/// scheduler keeps its own copy of a push check to match pushes against. A
+/// secret newtype that serialized by default would mark those fields without
+/// stopping any write, and one that did not would need a second serialized
+/// form just for the store. So the boundary is this rule instead: a check, or
+/// a `Monitor` holding one, is serialized for storage only. A response, log
+/// line or event builds its own fields, as the web API does, and shows a
+/// check through `Debug`.
 #[must_use = "the redacted URL is returned; showing `url` itself leaks its secrets"]
 pub fn redact_url(url: &str) -> Cow<'_, str> {
     let Some((scheme, rest)) = url.split_once("://") else { return Cow::Borrowed("***") };
@@ -56,8 +82,8 @@ fn is_scheme(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// The path, query and fragment of a URL with the value of every query
-/// parameter named in [`SECRET_QUERY_KEYS`] replaced by `***`.
+/// The path, query and fragment of a URL with the value of every secret
+/// query parameter (see [`SECRET_QUERY_KEYS`]) replaced by `***`.
 fn redact_query(tail: &str) -> Cow<'_, str> {
     let Some((path, after)) = tail.split_once('?') else { return Cow::Borrowed(tail) };
     let (query, fragment) = after.find('#').map_or((after, ""), |at| after.split_at(at));
@@ -71,14 +97,25 @@ fn redact_query(tail: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{path}?{}{fragment}", query.join("&")))
 }
 
-/// The entry of [`SECRET_QUERY_KEYS`] that the key of `pair` (`key=value`)
-/// names, if any.
-fn secret_key(pair: &str) -> Option<&'static str> {
+/// The key of `pair` (`key=value`) as [`redact_query`] shows it, if the key
+/// contains a word of [`SECRET_QUERY_KEYS`]: as written when it is only ASCII
+/// letters, digits, `-`, `_` and `.`, and `***` otherwise, since an escaped
+/// key may hide text of its own.
+fn secret_key(pair: &str) -> Option<&str> {
     let (key, _) = pair.split_once('=')?;
     // URL parsers drop ASCII tabs and newlines before they read the key.
-    let key: String = key.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-    let key = percent_decoded(&key);
-    SECRET_QUERY_KEYS.into_iter().find(|secret| key.eq_ignore_ascii_case(secret.as_bytes()))
+    let read: String = key.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let folded: String = percent_decoded(&read)
+        .into_iter()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|byte| char::from(byte.to_ascii_lowercase()))
+        .collect();
+    if !SECRET_QUERY_KEYS.iter().any(|word| folded.contains(word)) {
+        return None;
+    }
+    let plain =
+        key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    Some(if plain { key } else { "***" })
 }
 
 /// `text` with its `%XX` escapes decoded and `+` read as a space, as URL
@@ -134,16 +171,13 @@ mod tests {
             redact_url("postgres://app:pw@db/app?password=s3cret"),
             "postgres://app:***@db/app?password=***"
         );
-        assert_eq!(redact_url("postgres://db/app?passwords=x"), "postgres://db/app?passwords=x");
+        assert_eq!(redact_url("postgres://db/app?passwords=x"), "postgres://db/app?passwords=***");
         assert_eq!(
             redact_url("postgres://db/app?x=%41&%70assword=s3cret"),
-            "postgres://db/app?x=%41&password=***"
+            "postgres://db/app?x=%41&***=***"
         );
-        assert_eq!(
-            redact_url("postgres://db/app?pass%2Bword=x"),
-            "postgres://db/app?pass%2Bword=x"
-        );
-        assert_eq!(redact_url("postgres://db/app?pass\tword=x"), "postgres://db/app?password=***");
+        assert_eq!(redact_url("postgres://db/app?pass%2Bword=x"), "postgres://db/app?***=***");
+        assert_eq!(redact_url("postgres://db/app?pass\tword=x"), "postgres://db/app?***=***");
     }
 
     #[test]
@@ -159,11 +193,60 @@ mod tests {
         for key in SECRET_QUERY_KEYS {
             let url = format!("https://h/health?a=1&{key}=s3cret#top");
             assert_eq!(redact_url(&url), format!("https://h/health?a=1&{key}=***#top"), "{key}");
-            let shouted = format!("https://h/health?{}=s3cret", key.to_ascii_uppercase());
-            assert_eq!(redact_url(&shouted), format!("https://h/health?{key}=***"), "{key}");
+            let shouted = key.to_ascii_uppercase();
+            let url = format!("https://h/health?{shouted}=s3cret");
+            assert_eq!(redact_url(&url), format!("https://h/health?{shouted}=***"), "{key}");
         }
-        assert_eq!(redact_url("https://h/?%74oken=s3cret"), "https://h/?token=***");
-        assert_eq!(redact_url("https://h/?api\n_key=s3cret"), "https://h/?api_key=***");
-        assert_eq!(redact_url("https://h/?tokens=x&keys=y"), "https://h/?tokens=x&keys=y");
+        assert_eq!(redact_url("https://h/?%74oken=s3cret"), "https://h/?***=***");
+        assert_eq!(redact_url("https://h/?api\n_key=s3cret"), "https://h/?***=***");
+        assert_eq!(redact_url("https://h/?tokens=x&keys=y"), "https://h/?tokens=***&keys=***");
+        assert_eq!(redact_url("https://h/?v=2&team=a"), "https://h/?v=2&team=a");
+    }
+
+    /// Keys outside a list of exact names: hyphenated, longer names holding a
+    /// listed word, and abbreviations.
+    const MISSED_KEYS: [&str; 15] = [
+        "x-api-key",
+        "access-token",
+        "X-Auth-Token",
+        "auth_token",
+        "private_token",
+        "client_secret",
+        "private_key",
+        "X-Amz-Credential",
+        "sig",
+        "signature",
+        "X-Amz-Signature",
+        "pwd",
+        "passwd",
+        "sessionid",
+        "jwt",
+    ];
+
+    #[test]
+    fn query_secrets_under_hyphenated_suffixed_and_abbreviated_keys_are_redacted() {
+        for key in MISSED_KEYS {
+            let url = format!("https://h/health?v=2&{key}=s3cret");
+            assert_eq!(redact_url(&url), format!("https://h/health?v=2&{key}=***"), "{key}");
+        }
+    }
+
+    #[test]
+    fn query_secrets_under_any_secret_like_key_stay_out_of_debug_and_rule_errors() {
+        use crate::check::{HttpCheck, WebSocketCheck, url_scheme};
+
+        for key in MISSED_KEYS {
+            let http = HttpCheck::new(format!("https://h/health?{key}=s3cret")).unwrap();
+            let shown = format!("{http:?}");
+            assert!(!shown.contains("s3cret") && shown.contains(&format!("{key}=***")), "{shown}");
+
+            let ws = WebSocketCheck::new(format!("wss://h/ws?{key}=s3cret"), BTreeMap::new());
+            let shown = format!("{:?}", ws.unwrap());
+            assert!(!shown.contains("s3cret") && shown.contains(&format!("{key}=***")), "{shown}");
+
+            let err = url_scheme(&format!("ftp://h/x?{key}=s3cret"), &["http"]).unwrap_err();
+            let err = err.to_string();
+            assert!(!err.contains("s3cret") && err.contains(&format!("{key}=***")), "{err}");
+        }
     }
 }
