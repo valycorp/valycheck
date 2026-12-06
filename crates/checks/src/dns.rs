@@ -272,6 +272,14 @@ mod tests {
         assert!(reason(&outcome).contains("nope.example.test"), "{outcome:?}");
     }
 
+    /// A server that never answers ends the check at its deadline, and the
+    /// reason is the lookup's: a resolver that cannot be built, or a lookup
+    /// that fails at once, says something else.
+    ///
+    /// `run` gives the resolver the same 300ms as its own timeout
+    /// ([`resolver`]), so either deadline can report the lookup first. The
+    /// assertion accepts both spellings, and the test takes no longer than
+    /// the one deadline either way.
     #[tokio::test]
     async fn silent_server_times_out() {
         // Bound but never read: queries go unanswered.
@@ -279,7 +287,12 @@ mod tests {
         let server = silent.local_addr().unwrap();
         let dns = check(server, "www.example.test.", RecordType::A, &[]);
         let outcome = run(&dns, Duration::from_millis(300)).await;
-        assert_matches!(outcome.verdict, Verdict::Down { .. });
+        let reason = reason(&outcome);
+        let expected = [
+            "A lookup of www.example.test. timed out after 300ms",
+            "A lookup of www.example.test. failed: request timed out",
+        ];
+        assert!(expected.contains(&reason), "{outcome:?}");
     }
 
     /// A name the system hosts file maps to an IPv4 address, other than the
