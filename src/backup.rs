@@ -105,7 +105,9 @@ pub fn job(
 
 /// Backs up into `dir` every `every`, first one `every` from now, keeping
 /// the newest `keep`, until `shutdown`. A backup cut short by shutdown
-/// leaves only a `.partial` file, which the next run deletes.
+/// leaves nothing: [`Store::backup`] removes its `.partial` file when it is
+/// dropped. Only a process that dies without running that, such as on a
+/// `SIGKILL`, leaves one, and the next run's rotation deletes those.
 async fn scheduled(
     store: Store,
     dir: PathBuf,
