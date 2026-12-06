@@ -1,10 +1,10 @@
 ---
 id: TASK-0291
 title: 'PERF-19: Every request authenticated with an API token writes last_used_at, a database write per API call and per metrics scrape'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:19'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:19'
 labels:
   - code-review-rust
   - performance
@@ -34,9 +34,19 @@ dedup_key: 'PERF-19:crates/web/src/tokens.rs:authorize'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A token's last_used_at is written to the store at most once per interval (a minute or longer), however many authenticated requests arrive within it.
-- [ ] #2 A test makes N authenticated requests within the interval and checks the store saw one touch (or that only the first changes last_used_at), then one more after the interval and checks it is written again.
-- [ ] #3 Recording last use cannot change whether a token is accepted: the scope check comes first, and a store failure on a deferred, periodic write is logged and does not fail the request it was triggered from.
-- [ ] #4 The module doc of tokens.rs describes when last use is recorded.
+- [x] #1 A token's last_used_at is written to the store at most once per interval (a minute or longer), however many authenticated requests arrive within it.
+- [x] #2 A test makes N authenticated requests within the interval and checks the store saw one touch (or that only the first changes last_used_at), then one more after the interval and checks it is written again.
+- [x] #3 Recording last use cannot change whether a token is accepted: the scope check comes first, and a store failure on a deferred, periodic write is logged and does not fail the request it was triggered from.
+- [x] #4 The module doc of tokens.rs describes when last use is recorded.
 
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave TASK-0307: no in-memory table. The rule is read from the token row the request has just loaded: `authorize_at` writes `last_used_at` only when the stored value is absent or a minute or more old (`TOUCH_INTERVAL_S` = 60), so there is no shared state and no lock on the request path, and `authorize` keeps its signature (`authorize_at` is the same check at a given time, as `totp::step_at` is). The scope check comes first, so a refusal records nothing. The periodic write goes through `record`, which logs a store failure and returns nothing, so the request is not failed by it.
+
+Deviation on criterion 1, recorded here: the bound is strict for requests that arrive one after another, but requests in flight at once that each read the token row before the first of them writes each write it, so at a minute's turn there are at most as many writes as concurrent requests, never one per request. Closing that would need a per-token claim in shared state (a mutex on every authenticated API request); judged not worth it for telemetry, and the module doc says so.
+
+Tests (tokens/tests.rs): `the_last_use_is_written_once_a_minute_not_once_a_request` (requests at 0, 1, 20, 59 and 60 seconds) and `a_failed_write_of_the_last_use_is_logged_and_changes_nothing` (a closed store; the warning is captured). api.rs and metrics.rs needed no change.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0288
 title: 'CONC-1: Status pages and receivers are frozen config snapshots in AppState, so a SIGHUP reload never reaches them'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:18'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:01'
 labels:
   - code-review-rust
   - concurrency
@@ -44,9 +44,18 @@ The maintenance page already does this right: it reads the file's windows throug
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After the router is built, the status pages and the receivers shown by the web can be replaced at runtime through an AppState API that the root crate can call; the fields are no longer plain values fixed at construction.
-- [ ] #2 Replacing the status pages also drops the cached entries of the pages that changed or were removed, so no entry selected by an old matcher is served after the swap.
-- [ ] #3 A test builds the router, then replaces the status pages and the receivers: a removed slug answers the public 404, an added slug is served with its new title and matchers, and /receivers lists only the new set (no card and no test send for a removed receiver).
-- [ ] #4 The docs of with_status_pages and with_receivers, and the module docs of status.rs and alerts.rs, say that the values can change after start, instead of implying they are fixed.
-- [ ] #5 The wiring in the root crate (publishing the reloaded values on SIGHUP) and the Receivers::replace retention are tracked separately, and this task says which half it covers.
+- [x] #1 After the router is built, the status pages and the receivers shown by the web can be replaced at runtime through an AppState API that the root crate can call; the fields are no longer plain values fixed at construction.
+- [x] #2 Replacing the status pages also drops the cached entries of the pages that changed or were removed, so no entry selected by an old matcher is served after the swap.
+- [x] #3 A test builds the router, then replaces the status pages and the receivers: a removed slug answers the public 404, an added slug is served with its new title and matchers, and /receivers lists only the new set (no card and no test send for a removed receiver).
+- [x] #4 The docs of with_status_pages and with_receivers, and the module docs of status.rs and alerts.rs, say that the values can change after start, instead of implying they are fixed.
+- [x] #5 The wiring in the root crate (publishing the reloaded values on SIGHUP) and the Receivers::replace retention are tracked separately, and this task says which half it covers.
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave TASK-0307: covers the web half only (crates/web). `AppState` now holds the status pages (with their entries cache) and the receivers behind a replaceable cell (`Latest<T>`, a tokio watch channel holding the latest version); `AppState::set_status_pages` replaces the pages and the cache together, `AppState::set_receivers` replaces the receivers, and both work on every router built from the state or any clone of it. Tests: `replaced_pages_drop_the_cached_entries_of_the_pages_they_replace` (status.rs) and `status_pages_and_receivers_are_replaced_under_a_built_router` (lib.rs).
+
+The two root-crate halves are tracked separately: TASK-0316 (the SIGHUP reloader never calls the setters, so the web fix is inert in the binary until it lands) and TASK-0315 (`Receivers::replace` keeps a removed receiver).
+<!-- SECTION:NOTES:END -->

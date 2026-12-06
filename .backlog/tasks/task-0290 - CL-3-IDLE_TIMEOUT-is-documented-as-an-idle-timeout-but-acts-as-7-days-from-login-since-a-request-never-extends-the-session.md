@@ -1,10 +1,10 @@
 ---
 id: TASK-0290
 title: 'CL-3: IDLE_TIMEOUT is documented as an idle timeout but acts as 7 days from login, since a request never extends the session'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:19'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:11'
 labels:
   - code-review-rust
   - clarity
@@ -37,8 +37,17 @@ So the stored `expiry_date` is the sign-in time plus 7 days, and it moves only w
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The session's lifetime in code matches what the IDLE_TIMEOUT doc says: either an authenticated request extends it (an idle timeout), or the doc and plans/PLAN.md say the session ends a fixed time after sign-in.
-- [ ] #2 A test with a controllable clock signs in, makes requests as time passes, and checks the session is still (or no longer) the admin's according to the chosen rule; today no test covers session expiry at all.
-- [ ] #3 If requests extend the session, the extension is written at most once per configurable interval, not on every request.
-- [ ] #4 The doc of IDLE_TIMEOUT names the tower-sessions behaviour it relies on, so a dependency upgrade that changes it is caught by the test above.
+- [x] #1 The session's lifetime in code matches what the IDLE_TIMEOUT doc says: either an authenticated request extends it (an idle timeout), or the doc and plans/PLAN.md say the session ends a fixed time after sign-in.
+- [x] #2 A test with a controllable clock signs in, makes requests as time passes, and checks the session is still (or no longer) the admin's according to the chosen rule; today no test covers session expiry at all.
+- [x] #3 If requests extend the session, the extension is written at most once per configurable interval, not on every request.
+- [x] #4 The doc of IDLE_TIMEOUT names the tower-sessions behaviour it relies on, so a dependency upgrade that changes it is caught by the test above.
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave TASK-0307: chose the idle timeout, which is what the constant's doc and plans/PLAN.md ("7 idle days") already promised, so the plan text needed no change. `require_admin` now extends an admin session through `touch`: the session keeps the time it was last extended (`touched`, read from the already-loaded record, so no extra query), and a request an hour or more after that (`TOUCH_INTERVAL_SECS`, a constant, not operator-configurable) writes it again. tower-sessions saves the modified session after the response, which is what moves its expiry; the IDLE_TIMEOUT doc names that tower-sessions behaviour.
+
+Tests (auth/tests.rs): `requests_extend_the_session_at_most_once_per_interval` (20 half-hourly requests, 10 saves) and `the_session_lives_a_week_after_the_last_request_not_after_signing_in` (alive 12 days after sign-in with a request every 6 days, ended 8 days after the last one). `pass_time` moves the test clock and pulls the stored expiry back by as much, since tower-sessions' store compares it with the real clock. Both fail with the touch removed.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0307
 title: 'code-review-plan-wave37'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 09:50'
 labels:
   - code-review-wave
 dependencies:
@@ -46,4 +46,8 @@ Status pages and receivers are frozen config snapshots in AppState, so a SIGHUP 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0308 (crates/web/src/alerts.rs, crates/web/src/auth.rs, crates/web/src/lib.rs, crates/web/src/list.rs, crates/web/src/tokens.rs)
+
+Branch: code-review/TASK-0307
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0307
+
 <!-- SECTION:NOTES:END -->
