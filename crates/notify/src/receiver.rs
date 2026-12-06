@@ -315,7 +315,7 @@ impl TryFrom<ReceiverDef> for NamedReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::receivers;
+    use crate::test_support::{parse, receivers};
 
     #[test]
     fn every_receiver_kind_parses() {

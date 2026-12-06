@@ -1025,6 +1025,7 @@ async fn a_log_stored_under_route_positions_still_suppresses_a_repeat() {
     let store = Arc::new(Memory {
         alerts: Mutex::new(vec![(api.id.clone(), alert)]),
         sends: Mutex::new(vec![sent]),
+        ..Memory::default()
     });
     // Back half an hour later: the alert is open and was told, so nothing
     // is sent until its repeat is due, half an hour after that.
