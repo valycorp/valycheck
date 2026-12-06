@@ -1,10 +1,10 @@
 ---
 id: TASK-0247
 title: 'ARCH-5: config, app and backup import each other in cycles'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:28'
 labels:
   - code-review-rust
   - architecture
@@ -31,6 +31,13 @@ dedup_key: 'ARCH-5:src/config.rs:Settings'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The root modules depend on each other one way: `DB_FILE` sits with `Settings::database` in `config` (or in a small paths item that both read), the duration type behind `BackupSettings` does not come from the module that imports `BackupSettings`, and `backup::once` opens its store without going through `app`
-- [ ] #2 No module of the root crate imports a module that, directly or through another, imports it
+- [x] #1 The root modules depend on each other one way: `DB_FILE` sits with `Settings::database` in `config` (or in a small paths item that both read), the duration type behind `BackupSettings` does not come from the module that imports `BackupSettings`, and `backup::once` opens its store without going through `app`
+- [x] #2 No module of the root crate imports a module that, directly or through another, imports it
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+`DB_FILE` moved from app to config, beside `Settings::database`. `BackupSettings` and `Every` moved from backup to config (they are clap flag types, and config owns `Retention`), with their two tests moved to src/config/tests.rs. `open_existing_sqlite` moved from app to backup with its test, and `main` calls `backup::open_existing_sqlite` for disable-totp. The root crate graph is now config -> nothing; backup -> config; scheduler -> config; control -> scheduler; app -> backup, config, control, jobs, maintenance, scheduler. Follow-up on where the two openers belong: TASK-0311.
+<!-- SECTION:NOTES:END -->

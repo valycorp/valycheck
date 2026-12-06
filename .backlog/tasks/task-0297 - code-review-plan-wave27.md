@@ -1,10 +1,10 @@
 ---
 id: TASK-0297
 title: 'code-review-plan-wave27'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 08:34'
 labels:
   - code-review-wave
 dependencies:
@@ -44,4 +44,8 @@ Startup failures go to stderr before the log subscriber is built and to stdout a
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0298 (src/backup.rs, tests/cli.rs); TASK-0299 (src/config.rs)
+
+Branch: code-review/TASK-0297
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0297
+
 <!-- SECTION:NOTES:END -->

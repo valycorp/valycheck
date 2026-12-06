@@ -1,10 +1,10 @@
 ---
 id: TASK-0246
 title: 'ERR-9: ConfigError::Read prints its source in the message and also returns it from source()'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:28'
 labels:
   - code-review-rust
   - error-handling
@@ -30,6 +30,13 @@ dedup_key: 'ERR-9:src/config.rs:ConfigError'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Either `ConfigError::Read`'s message says only what this layer was doing (`cannot read {path}`) with the cause supplied by `source()`, and `fail` prints the chain so the user still sees the I/O error; or `source()` returns `None` for a variant whose message already carries the cause
-- [ ] #2 `load_names_the_file_in_its_errors` and the `tests/cli.rs` startup-error tests still assert the message a user sees
+- [x] #1 Either `ConfigError::Read`'s message says only what this layer was doing (`cannot read {path}`) with the cause supplied by `source()`, and `fail` prints the chain so the user still sees the I/O error; or `source()` returns `None` for a variant whose message already carries the cause
+- [x] #2 `load_names_the_file_in_its_errors` and the `tests/cli.rs` startup-error tests still assert the message a user sees
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+src/config.rs: `ConfigError::source()` returns `None` for both variants, because each message already carries its cause; `Display` and the user-visible message are unchanged, so `load_names_the_file_in_its_errors` and the tests/cli.rs startup-error tests pass untouched.
+<!-- SECTION:NOTES:END -->

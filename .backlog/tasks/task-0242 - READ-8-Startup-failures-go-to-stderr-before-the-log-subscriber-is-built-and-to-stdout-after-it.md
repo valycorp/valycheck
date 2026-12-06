@@ -1,10 +1,10 @@
 ---
 id: TASK-0242
 title: 'READ-8: Startup failures go to stderr before the log subscriber is built and to stdout after it'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:28'
 labels:
   - code-review-rust
   - readability
@@ -30,6 +30,13 @@ dedup_key: 'READ-8:src/main.rs:main'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Diagnostics and errors come out on one stream whichever side of the subscriber they occur on: the subscriber writes to stderr (`.with_writer(std::io::stderr)`), and stdout carries only results
-- [ ] #2 A CLI test asserts that the listen-address failure appears on stderr and not on stdout
+- [x] #1 Diagnostics and errors come out on one stream whichever side of the subscriber they occur on: the subscriber writes to stderr (`.with_writer(std::io::stderr)`), and stdout carries only results
+- [x] #2 A CLI test asserts that the listen-address failure appears on stderr and not on stdout
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+src/main.rs: the subscriber writes to stderr (`.with_writer(std::io::stderr)`). tests/cli.rs: `a_taken_listen_address_is_named_in_the_startup_error_on_stderr` asserts the listen failure on stderr and an empty stdout, no longer concatenating the streams. The e2e harness already collects both streams.
+<!-- SECTION:NOTES:END -->
