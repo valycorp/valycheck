@@ -14,6 +14,7 @@ use std::{
     num::NonZero,
     path::{Path, PathBuf},
     str::FromStr,
+    sync::Arc,
     time::Duration,
 };
 
@@ -25,12 +26,13 @@ use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
 use valycheck_web::{BaseUrl, StatusPage};
+use zeroize::Zeroizing;
 
 /// The SQLite database file, inside the data directory.
 pub const DB_FILE: &str = "valycheck.db";
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
-#[derive(Debug, Clone, Parser)]
+#[derive(Debug, Parser)]
 #[command(version, about)]
 pub struct Settings {
     /// Directory holding the SQLite database file (and scheduled backups).
@@ -131,8 +133,12 @@ pub enum AdminCommand {
 }
 
 /// A value kept out of logs and debug output, such as a token.
+///
+/// The text is zeroed when the last handle to it drops. clap requires every
+/// value it parses to be `Clone`, so a `Secret` is, but a clone shares the one
+/// zeroed buffer rather than copying the text.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
+pub struct Secret(Arc<Zeroizing<String>>);
 
 impl Secret {
     /// The secret itself.
@@ -151,7 +157,7 @@ impl FromStr for Secret {
         if s.chars().any(char::is_whitespace) {
             return Err("must not contain whitespace");
         }
-        Ok(Self(s.to_owned()))
+        Ok(Self(Arc::new(Zeroizing::new(s.to_owned()))))
     }
 }
 
