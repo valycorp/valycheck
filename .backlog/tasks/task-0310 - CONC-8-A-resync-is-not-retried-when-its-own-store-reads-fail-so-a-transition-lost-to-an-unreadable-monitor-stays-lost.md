@@ -1,10 +1,10 @@
 ---
 id: TASK-0310
 title: 'CONC-8: A resync is not retried when its own store reads fail, so a transition lost to an unreadable monitor stays lost'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 08:23'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:13'
 labels:
   - code-review-rust
   - concurrency
@@ -30,6 +30,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A resync whose store reads fail is read again after a capped backoff until it succeeds or the dispatcher stops, on both the lag path and the unreadable-monitor path
-- [ ] #2 A test fails the resync's store reads once and asserts the open alerts are brought in line once the reads succeed
+- [x] #1 A resync whose store reads fail is read again after a capped backoff until it succeeds or the dispatcher stops, on both the lag path and the unreadable-monitor path
+- [x] #2 A test fails the resync's store reads once and asserts the open alerts are brought in line once the reads succeed
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in wave TASK-0320. Forwarder::resync now re-reads the store after a backoff (READ_BACKOFF doubling to READ_MAX_BACKOFF) until the three reads succeed; both the lag path and the unreadable-monitor path go through missed -> resync. Forwarder::run now races the handling of each event against shutdown, so the wait ends on shutdown (a dispatcher that stops ends the process's jobs and cancels shutdown). Test: app::alerting::tests::a_resync_whose_store_cannot_be_read_once_is_read_again_and_fires_the_alert (Flaky fails the resync's monitors() read once; the alert fires after the second read).
+<!-- SECTION:NOTES:END -->

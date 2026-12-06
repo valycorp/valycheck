@@ -1,10 +1,10 @@
 ---
 id: TASK-0320
 title: 'code-review-plan-wave40'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 15:05'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:15'
 labels:
   - code-review-wave
 dependencies:
@@ -39,4 +39,8 @@ State changes lost to a race or a transient store failure: a UI pause overwritte
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0319 (src/app/alerting.rs)
+
+Branch: code-review/TASK-0320
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0320
+
 <!-- SECTION:NOTES:END -->

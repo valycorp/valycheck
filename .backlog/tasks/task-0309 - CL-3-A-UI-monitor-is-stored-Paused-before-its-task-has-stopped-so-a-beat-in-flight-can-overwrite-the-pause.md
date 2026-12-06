@@ -1,10 +1,10 @@
 ---
 id: TASK-0309
 title: 'CL-3: A UI monitor is stored Paused before its task has stopped, so a beat in flight can overwrite the pause'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 08:23'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:13'
 labels:
   - code-review-rust
   - cognitive-load
@@ -31,6 +31,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A UI monitor that is paused (or moved into or out of maintenance) is stored with its new health only once its task has stopped, or the restart carries the health and the supervisor writes it after the stop, as Command::Pause does for a file monitor
-- [ ] #2 A test pauses a UI monitor whose task stores a beat while the pause is being applied and asserts the stored state is the paused one afterwards and that the restarted task runs no check
+- [x] #1 A UI monitor that is paused (or moved into or out of maintenance) is stored with its new health only once its task has stopped, or the restart carries the health and the supervisor writes it after the stop, as Command::Pause does for a file monitor
+- [x] #2 A test pauses a UI monitor whose task stores a beat while the pause is being applied and asserts the stored state is the paused one afterwards and that the restarted task runs no check
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in wave TASK-0320. MonitorControl gained `pause`: the binary's Handle sends Command::Pause (stop the task, then store Paused, the mechanism TASK-0296 added for file monitors) and then Command::Restart, which starts the monitor from the stored pause. set_health still stores the health at once (so the next page and a stopped scheduler see it) and, for a pause, calls control.pause instead of restart; a resume keeps restart, as a paused task stores no beat. The maintenance move named in AC1 does not go through set_health (only pause/resume do). Test: scheduler::tests::a_ui_monitor_is_paused_once_its_task_has_stopped (beat held in flight while the UI pause is applied; stored state is Paused, writes are beat then pause, the restart publishes Paused and stores no beat for a later push). Command::Pause doc and its log line updated to cover UI pauses (src/scheduler.rs); trait in crates/web/src/control.rs.
+<!-- SECTION:NOTES:END -->
