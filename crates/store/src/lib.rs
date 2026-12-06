@@ -300,6 +300,7 @@ mod tests {
                     format!("2, 'a', {argon}"),
                     format!("1, '  ', {argon}"),
                     "1, 'a', '$2b$12$x'".into(),
+                    "1, 'a', '$ARGON2ID$v=19$x'".into(),
                 ],
             ),
             (
@@ -472,6 +473,50 @@ mod tests {
             assert_check_refuses(&store, &sql("t", upper)).await;
             store.close().await;
         }
+
+        async fn the_store_and_the_schema_agree_an_uppercase_argon2id_prefix_is_not_argon2id(db) {
+            let store = db.fresh().await;
+            let upper = "$ARGON2ID$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaA";
+            let admin = Admin { username: "root".to_owned(), password_hash: upper.to_owned() };
+            assert_matches!(
+                store.create_admin(&admin).await,
+                Err(Error::Invalid { what: "admin password hash", .. })
+            );
+            let sql = format!(
+                "INSERT INTO admin (id, username, password_hash) VALUES (1, 'root', '{upper}')"
+            );
+            assert_check_refuses(&store, &sql).await;
+            assert_eq!(store.admin().await.unwrap(), None);
+            store.close().await;
+        }
+    }
+
+    /// 0012 rebuilds `admin`, and dropping the old table cascades to
+    /// `admin_totp`: the admin and its TOTP key survive it, and a hash the
+    /// old check took with an uppercase prefix is kept, in lowercase.
+    #[tokio::test]
+    async fn rebuilding_the_admin_table_keeps_the_admin_and_its_totp_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("valycheck.db");
+        let options =
+            SqliteConnectOptions::new().filename(&path).create_if_missing(true).foreign_keys(true);
+        let pool = SqlitePoolOptions::new().connect_with(options).await.unwrap();
+        sqlx::migrate!("./migrations").run_to(11, &pool).await.unwrap();
+        for sql in [
+            "INSERT INTO admin (id, username, password_hash) VALUES (1, 'root', '$ARGON2ID$v=19$x')",
+            "INSERT INTO admin_totp (id, secret, last_step) \
+             VALUES (1, X'07070707070707070707070707070707', 5)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+        let store = Store::open(&path).await.unwrap();
+        let admin =
+            Admin { username: "root".to_owned(), password_hash: "$argon2id$v=19$x".to_owned() };
+        assert_eq!(store.admin().await.unwrap(), Some(admin));
+        let totp = store.totp().await.unwrap().expect("the TOTP key survives the rebuild");
+        assert_eq!((totp.secret.expose(), totp.last_step), (&[7; 16][..], 5));
+        store.close().await;
     }
 
     #[tokio::test]
