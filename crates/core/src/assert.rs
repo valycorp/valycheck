@@ -147,8 +147,6 @@ fn json_pointer(
     compare(pointer.as_str(), op, actual, expected)
 }
 
-/// Whether `actual op expected` holds; the error is why not, naming the value
-/// `subject`: `/status is "down", expected == "ok"`.
 /// The most of a received value a down reason quotes, in bytes. The server
 /// or agent chooses the value's size, and the reason is stored with every
 /// result and sent in notifications.
@@ -166,6 +164,8 @@ fn shown(value: &Value) -> String {
     text
 }
 
+/// Whether `actual op expected` holds; the error is why not, naming the value
+/// `subject`: `/status is "down", expected == "ok"`.
 fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), DownReason> {
     let symbol = symbol(op);
     match holds(op, actual, expected) {
