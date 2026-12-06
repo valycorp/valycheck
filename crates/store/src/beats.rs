@@ -149,6 +149,38 @@ impl Store {
             .transpose()
         })
     }
+
+    /// Every monitor's current health, by name, in one query; a monitor
+    /// before its first beat is left out.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored health no longer decodes.
+    pub async fn states(&self) -> Result<Vec<(MonitorId, Health)>> {
+        let sql = "SELECT monitor_id, health, attempt FROM monitor_state";
+        let decoded: Vec<Result<(MonitorId, Health)>> = with_pool!(self, pool => {
+            sqlx::query(sql)
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(|row| {
+                    let health = decode_row(
+                        row,
+                        "monitor_state",
+                        |row| text_key(row, "monitor_id"),
+                        |row| health_from_db(&row.col::<String>("health")?, row.col("attempt")?),
+                    );
+                    let id = row.col::<String>("monitor_id")?;
+                    health.map(|health| (MonitorId::new(id), health))
+                })
+                .collect()
+        });
+        let mut states = decoded.into_iter().collect::<Result<Vec<_>>>()?;
+        // Sorted here rather than by the database, whose text order depends
+        // on the backend and, on Postgres, the collation.
+        states.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+        Ok(states)
+    }
 }
 
 #[cfg(test)]
@@ -210,14 +242,17 @@ pub(crate) mod tests {
             {
                 store.insert_monitor(&tcp("a")).await.unwrap();
                 assert_eq!(store.state(&id).await.unwrap(), None);
+                assert_eq!(store.states().await.unwrap(), []);
                 let pending = Health::Pending { attempt: 2 };
                 store.append_beat(&beat("a", 0, down("timeout"), pending)).await.unwrap();
                 assert_eq!(store.state(&id).await.unwrap(), Some(pending));
+                assert_eq!(store.states().await.unwrap(), [(id.clone(), pending)]);
                 store.set_state(&id, Health::Paused).await.unwrap();
                 store.close().await;
             }
             let store = db.reopen().await;
             assert_eq!(store.state(&id).await.unwrap(), Some(Health::Paused));
+            assert_eq!(store.states().await.unwrap(), [(id, Health::Paused)]);
         }
 
         async fn beats_and_state_need_a_monitor_and_go_with_it(db) {
