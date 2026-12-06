@@ -27,7 +27,7 @@ use url::Url;
 use valycheck_core::{Outcome, WebSocketCheck};
 
 use crate::{
-    down,
+    Certificate, down,
     endpoint::{ConnectError, Endpoint, Schemes},
     finish,
     http::{HeaderError, MAX_BODY, header_map},
@@ -90,18 +90,15 @@ pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
         Err(reason) => return down(format!("invalid WebSocket URL: {reason}")),
     };
     let start = Instant::now();
-    // Set once TLS is up, so a check that fails after it still reports the
-    // certificate's expiry, as the HTTP check does.
-    let mut cert_expires_at = None;
+    let mut certificate = Certificate::default();
     let session = async {
         let (stream, expires_at) =
             endpoint.connect(check.tls, Alpn::Http1).await.map_err(Error::Connect)?;
-        cert_expires_at = expires_at;
+        certificate.expires_at = expires_at;
         exchange(check, &endpoint.url, stream).await
     };
-    let mut outcome = finish(check.timeout.as_duration(), start, session).await;
-    outcome.cert_expires_at = cert_expires_at;
-    outcome
+    let outcome = finish(check.timeout.as_duration(), start, session).await;
+    certificate.reported_by(outcome)
 }
 
 /// The upgrade handshake on `stream`, then the message and the reply the

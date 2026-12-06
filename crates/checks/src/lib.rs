@@ -28,6 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jiff::Timestamp;
 use tokio::time;
 use valycheck_core::{Check, Outcome, Verdict};
 
@@ -78,6 +79,26 @@ fn down(reason: impl Into<String>) -> Outcome {
         verdict: Verdict::Down { reason: reason.into() },
         latency: None,
         cert_expires_at: None,
+    }
+}
+
+/// What a check's session learned of the server's TLS certificate: when it
+/// expires, from the moment the handshake succeeds. `None` until then, and
+/// always for a plain connection.
+///
+/// A session records the expiry here as soon as TLS is up instead of
+/// returning it: the check's deadline can drop the session's future at any
+/// point, and an outcome cut short then must still report the expiry, as
+/// must one whose session failed after its handshake.
+#[derive(Debug, Default)]
+pub(crate) struct Certificate {
+    pub(crate) expires_at: Option<Timestamp>,
+}
+
+impl Certificate {
+    /// `outcome`, reporting the expiry recorded so far.
+    pub(crate) fn reported_by(self, outcome: Outcome) -> Outcome {
+        Outcome { cert_expires_at: self.expires_at, ..outcome }
     }
 }
 

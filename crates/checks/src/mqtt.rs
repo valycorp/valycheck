@@ -13,7 +13,6 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use jiff::Timestamp;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time,
@@ -21,7 +20,7 @@ use tokio::{
 use valycheck_core::{MqttCheck, Outcome, Verdict};
 
 use crate::{
-    down,
+    Certificate, down,
     endpoint::{ConnectError, Endpoint, Schemes, UrlError},
     tls::Alpn,
 };
@@ -144,15 +143,14 @@ pub(crate) async fn run(check: &MqttCheck) -> Outcome {
         (Err(_elapsed), _) => Verdict::Down { reason: format!("timed out after {timeout:?}") },
     };
     let latency = (verdict == Verdict::Up).then(|| start.elapsed());
-    Outcome { verdict, latency, cert_expires_at: progress.cert_expires_at }
+    Outcome { verdict, latency, cert_expires_at: progress.certificate.expires_at }
 }
 
 /// How far a session got, kept when it fails or times out.
 #[derive(Default)]
 struct Progress {
-    /// Set once TLS is up, so a check that fails after it still reports the
-    /// certificate's expiry, as the HTTP check does.
-    cert_expires_at: Option<Timestamp>,
+    /// Set once TLS is up, as [`Certificate`] explains.
+    certificate: Certificate,
     /// Set once `SUBSCRIBE` is sent, so a timeout reads as no message.
     subscribed: bool,
 }
@@ -170,11 +168,12 @@ fn target(url: &str) -> Result<Target, Error> {
     Ok(Target { endpoint, login })
 }
 
-/// Connects, over TLS for `mqtts://`, and runs the conversation.
+/// Connects, over TLS for `mqtts://`, and runs the conversation, recording
+/// the broker certificate's expiry in `progress` once TLS is up.
 async fn session(target: &Target, check: &MqttCheck, progress: &mut Progress) -> Result<(), Error> {
     let (stream, expires_at) =
         target.endpoint.connect(check.tls, Alpn::None).await.map_err(Error::Connect)?;
-    progress.cert_expires_at = expires_at;
+    progress.certificate.expires_at = expires_at;
     conversation(BufReader::new(stream), target, check, progress).await
 }
 
@@ -400,6 +399,7 @@ async fn read<S: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
     use proptest::{collection::vec, prelude::*};
     use tokio::{net::TcpListener, runtime, task::JoinHandle};
     use valycheck_core::{MqttSubscription, TlsPolicy};
