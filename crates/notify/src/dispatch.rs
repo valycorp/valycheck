@@ -288,7 +288,8 @@ enum Input {
     Transition(Box<Monitor>, Transition),
     /// Answered once the alert is resolved and stored.
     Resolve(MonitorId, Timestamp, oneshot::Sender<()>),
-    Routes(RouteTree),
+    /// Answered once every alert is regrouped by the routes.
+    Routes(RouteTree, oneshot::Sender<()>),
 }
 
 /// The cheap, cloneable side of the dispatcher.
@@ -342,11 +343,17 @@ impl DispatchHandle {
     /// that loses a group is not told about it again, as Alertmanager does
     /// on a reload.
     ///
+    /// Returns once the dispatcher has regrouped the alerts, so no group
+    /// is flushed by the old routes from then on: a caller may retire what
+    /// only the old routes sent to.
+    ///
     /// # Errors
     ///
     /// [`Stopped`] when the dispatcher has stopped.
     pub async fn set_routes(&self, routes: RouteTree) -> Result<(), Stopped> {
-        self.inputs.send(Input::Routes(routes)).await.map_err(|_| Stopped)
+        let (done, regrouped) = oneshot::channel();
+        self.inputs.send(Input::Routes(routes, done)).await.map_err(|_| Stopped)?;
+        regrouped.await.map_err(|_| Stopped)
     }
 }
 
@@ -586,7 +593,11 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                 // The caller may have given up waiting; nothing to do then.
                 let _ = done.send(());
             }
-            Input::Routes(routes) => self.regroup(routes),
+            Input::Routes(routes, done) => {
+                self.regroup(routes);
+                // The caller may have given up waiting; nothing to do then.
+                let _ = done.send(());
+            }
         }
     }
 
