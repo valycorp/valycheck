@@ -1,10 +1,10 @@
 ---
 id: TASK-0276
 title: 'TEST-6: Docker check''s 1 MiB body cap has no test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:12'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:49'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,6 @@ dedup_key: 'TEST-6:crates/checks/src/docker.rs:get'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test serves an inspect body larger than `MAX_BODY` from the mock daemon and asserts the check is down with a reason that contains `reading the answer:` (the reason begins with `asking Docker at .. failed:`)
+- [x] #1 A test serves an inspect body larger than `MAX_BODY` from the mock daemon and asserts the check is down with a reason that contains `reading the answer:` (the reason begins with `asking Docker at .. failed:`)
 
 <!-- AC:END -->

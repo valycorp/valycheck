@@ -1,10 +1,10 @@
 ---
 id: TASK-0277
 title: 'TEST-6: WebSocket check''s 1 MiB message cap has no test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:12'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:49'
 labels:
   - code-review-rust
   - test
@@ -31,7 +31,14 @@ dedup_key: 'TEST-6:crates/checks/src/websocket.rs:exchange'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test has the server send a message larger than `MAX_BODY` (as a greeting, or as the echo of a large `send`) and asserts the check is down with a reason that starts with `reading the reply failed:`
-- [ ] #2 A test covers the broker closing the connection between the check's packets (`Send` or `Read`) and asserts the reason
-- [ ] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+- [x] #1 A test has the server send a message larger than `MAX_BODY` (as a greeting, or as the echo of a large `send`) and asserts the check is down with a reason that starts with `reading the reply failed:`
+- [x] #2 A test covers the broker closing the connection between the check's packets (`Send` or `Read`) and asserts the reason
+- [x] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC #2 names the MQTT broker's Send/Read arms (copied from TASK-0275); read for WebSocket as the server dropping the connection mid-exchange: a_dropped_connection_is_down asserts the Error::Read reason (reading the reply failed: ..). The cap test also pins the boundary: a message of exactly MAX_BODY is up.
+<!-- SECTION:NOTES:END -->

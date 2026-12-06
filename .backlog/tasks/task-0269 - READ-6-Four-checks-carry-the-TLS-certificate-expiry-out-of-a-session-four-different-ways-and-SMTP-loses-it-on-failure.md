@@ -1,10 +1,10 @@
 ---
 id: TASK-0269
 title: 'READ-6: Four checks carry the TLS certificate expiry out of a session four different ways, and SMTP loses it on failure'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:19'
 labels:
   - code-review-rust
   - readability
@@ -37,7 +37,14 @@ dedup_key: 'READ-6:crates/checks/src/redis.rs:run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 redis, websocket, mqtt and smtp carry the certificate expiry out of a session through one shared mechanism in `crates/checks/src/lib.rs` rather than four local ones, and the out-parameter form (`&mut Option<Timestamp>` in `redis::session`, the `&mut Progress` in `mqtt::session`) is gone or justified by a comment that says why a return value cannot work
-- [ ] #2 An SMTP check that fails after the TLS handshake (for example an `EHLO` the server refuses over implicit TLS) reports the certificate's expiry in its outcome, as the redis, mqtt and websocket checks do, and a test pins it
-- [ ] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+- [x] #1 redis, websocket, mqtt and smtp carry the certificate expiry out of a session through one shared mechanism in `crates/checks/src/lib.rs` rather than four local ones, and the out-parameter form (`&mut Option<Timestamp>` in `redis::session`, the `&mut Progress` in `mqtt::session`) is gone or justified by a comment that says why a return value cannot work
+- [x] #2 An SMTP check that fails after the TLS handshake (for example an `EHLO` the server refuses over implicit TLS) reports the certificate's expiry in its outcome, as the redis, mqtt and websocket checks do, and a test pins it
+- [x] #3 The existing expiry tests (`rediss_follows_the_tls_policy_and_records_the_expiry`, `mqtts_keeps_the_certificate_expiry_when_the_broker_refuses`, `wss_reports_the_certificate_and_follows_the_tls_policy`) pass with unchanged expectations
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave TASK-0302: added `Certificate` to the crate root. Redis, MQTT and WebSocket hand `&mut Certificate` to their session and report it with `Certificate::reported_by`; SMTP does the same and keeps the expiry when its session fails after the handshake (pinned by `implicit_tls_keeps_the_certificate_expiry_when_ehlo_is_refused`). MQTT's session still takes `&mut Progress`; its `certificate` field is a `Certificate`, and the type's doc comment says why the expiry is recorded rather than returned (the deadline can drop the session's future). `ops test` and `ops verify` pass in the wave worktree.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0264
 title: 'TEST-11: silent_server_times_out accepts any down outcome, so it does not prove the check''s own deadline'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:09'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:12'
 labels:
   - code-review-rust
   - test
@@ -30,8 +30,14 @@ dedup_key: 'TEST-11:crates/checks/src/dns.rs:silent_server_times_out'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test asserts the reason of the down outcome, not only the verdict: the reason starts with "A lookup of www.example.test. ", so a resolver-setup failure fails the test
-- [ ] #2 If the test also asserts the timeout, that assertion is deterministic: the race between the library's own 300ms timeout and the check's is removed (for example a silent fixture that also accepts TCP without answering, or a longer inner timeout), and the test says how
-- [ ] #3 No new sleep is used; the test still ends by its own timeout bound
+- [x] #1 The test asserts the reason of the down outcome, not only the verdict: the reason starts with "A lookup of www.example.test. ", so a resolver-setup failure fails the test
+- [x] #2 If the test also asserts the timeout, that assertion is deterministic: the race between the library's own 300ms timeout and the check's is removed (for example a silent fixture that also accepts TCP without answering, or a longer inner timeout), and the test says how
+- [x] #3 No new sleep is used; the test still ends by its own timeout bound
 
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave TASK-0302: the test now asserts the whole reason, which must be one of `A lookup of www.example.test. timed out after 300ms` (the check's own deadline) and `A lookup of www.example.test. failed: request timed out` (hickory's). AC #2: `run` hands the resolver the same timeout as the check's own, and nothing a fixture does separates the two deadlines (hickory 0.26 caps the lookup end to end at `opts.timeout`), so the race is not removed; the assertion is made deterministic by accepting exactly those two spellings, and the test's doc comment says so. A resolver-setup failure or a lookup that fails at once produces neither. Verified with `ops test` in the wave worktree.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0265
 title: 'TEST-11: URL-credential tests in redis and mqtt discard the outcome of the run they inspect'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:10'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:14'
 labels:
   - code-review-rust
   - test
@@ -30,6 +30,7 @@ dedup_key: 'TEST-11:crates/checks/src/redis.rs:the_url_asks_for_auth_and_a_datab
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every `run` in `the_url_asks_for_auth_and_a_database` and `the_url_logs_in` has its outcome asserted to be up (`Verdict::Up`, with the outcome in the message)
-- [ ] #2 The existing assertions on the bytes the server received are unchanged
+- [x] #1 Every `run` in `the_url_asks_for_auth_and_a_database` and `the_url_logs_in` has its outcome asserted to be up (`Verdict::Up`, with the outcome in the message)
+- [x] #2 The existing assertions on the bytes the server received are unchanged
+
 <!-- AC:END -->

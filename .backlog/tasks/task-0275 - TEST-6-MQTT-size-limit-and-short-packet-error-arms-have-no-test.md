@@ -1,10 +1,10 @@
 ---
 id: TASK-0275
 title: 'TEST-6: MQTT size limit and short-packet error arms have no test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:12'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:48'
 labels:
   - code-review-rust
   - test
@@ -34,7 +34,8 @@ dedup_key: 'TEST-6:crates/checks/src/mqtt.rs:wait_for_message'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test produces each of `Oversized`, `MalformedLength`, `ShortConnack`, `ShortSuback` and `MalformedPublish` through `mqtt::run` against the `broker` fixture and asserts the reason text
-- [ ] #2 A test covers the broker closing the connection between the check's packets (`Send` or `Read`) and asserts the reason
-- [ ] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+- [x] #1 A test produces each of `Oversized`, `MalformedLength`, `ShortConnack`, `ShortSuback` and `MalformedPublish` through `mqtt::run` against the `broker` fixture and asserts the reason text
+- [x] #2 A test covers the broker closing the connection between the check's packets (`Send` or `Read`) and asserts the reason
+- [x] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+
 <!-- AC:END -->

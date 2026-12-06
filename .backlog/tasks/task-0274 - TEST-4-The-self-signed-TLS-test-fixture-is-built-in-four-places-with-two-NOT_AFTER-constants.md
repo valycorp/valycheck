@@ -1,10 +1,10 @@
 ---
 id: TASK-0274
 title: 'TEST-4: The self-signed TLS test fixture is built in four places, with two NOT_AFTER constants'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:12'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:48'
 labels:
   - code-review-rust
   - test
@@ -37,7 +37,8 @@ dedup_key: 'TEST-4:crates/checks/src/http.rs:serve_tls_app'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The fixture's `ServerConfig` and certificate are built in one place (`tls::tests`), and `http::tests::serve_tls_app` uses it instead of repeating the rcgen and `ServerConfig` setup
-- [ ] #2 The fixture date is declared once; `http::tests::NOT_AFTER` and `tls::tests::NOT_AFTER` are not both kept
-- [ ] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+- [x] #1 The fixture's `ServerConfig` and certificate are built in one place (`tls::tests`), and `http::tests::serve_tls_app` uses it instead of repeating the rcgen and `ServerConfig` setup
+- [x] #2 The fixture date is declared once; `http::tests::NOT_AFTER` and `tls::tests::NOT_AFTER` are not both kept
+- [x] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+
 <!-- AC:END -->

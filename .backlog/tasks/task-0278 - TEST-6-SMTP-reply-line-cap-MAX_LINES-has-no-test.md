@@ -1,10 +1,10 @@
 ---
 id: TASK-0278
 title: 'TEST-6: SMTP reply line cap (MAX_LINES) has no test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:12'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:51'
 labels:
   - code-review-rust
   - test
@@ -29,7 +29,14 @@ dedup_key: 'TEST-6:crates/checks/src/smtp.rs:read_reply'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test serves a greeting with more than `MAX_LINES` lines and asserts the check is down with the reason `the greeting is longer than 100 lines`
-- [ ] #2 A test covers the broker closing the connection between the check's packets (`Send` or `Read`) and asserts the reason
-- [ ] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+- [x] #1 A test serves a greeting with more than `MAX_LINES` lines and asserts the check is down with the reason `the greeting is longer than 100 lines`
+- [x] #2 A test covers the broker closing the connection between the check's packets (`Send` or `Read`) and asserts the reason
+- [x] #3 The TLS tests of smtp, redis, mqtt, websocket and http pass with unchanged expectations
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC #2 names the MQTT broker's Send/Read arms (copied from TASK-0275); read for SMTP as the server resetting the connection between the check's commands: a_server_resetting_the_connection_after_ehlo_is_down asserts the Error::Read reason (reading the EHLO reply failed: ..). The line-cap test also pins the boundary: a greeting of exactly MAX_LINES lines is up.
+<!-- SECTION:NOTES:END -->

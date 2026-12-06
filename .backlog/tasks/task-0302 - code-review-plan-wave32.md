@@ -1,10 +1,10 @@
 ---
 id: TASK-0302
 title: 'code-review-plan-wave32'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 09:52'
 labels:
   - code-review-wave
 dependencies:
@@ -51,4 +51,8 @@ Missing and weak tests in the checks crate. silent_server_times_out accepts any 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0299 (crates/checks/src/docker.rs); TASK-0301 (crates/checks/src/dns.rs, crates/checks/src/http.rs, crates/checks/src/lib.rs, crates/checks/src/mqtt.rs, crates/checks/src/tls.rs)
+
+Branch: code-review/TASK-0302
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0302
+
 <!-- SECTION:NOTES:END -->
