@@ -339,13 +339,15 @@ pub(crate) mod tests {
         response::Redirect,
         routing::{any, get},
     };
-    use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_rustls::{TlsAcceptor, server::TlsStream};
     use valycheck_core::{Cmp, Interval, StatusRange};
 
     use super::*;
-    use crate::tests::reason;
+    use crate::{
+        tests::reason,
+        tls::tests::{acceptor, fixture_expiry},
+    };
 
     fn app() -> Router {
         Router::new()
@@ -655,36 +657,18 @@ pub(crate) mod tests {
         }
     }
 
-    /// When the fixture's self-signed certificate expires.
-    pub(crate) const NOT_AFTER: (i32, u8, u8) = (2100, 1, 2);
-
     /// Serves [`app`] over HTTPS with a self-signed certificate for 127.0.0.1
-    /// that expires on [`NOT_AFTER`].
+    /// that expires on [`NOT_AFTER`](crate::tls::tests::NOT_AFTER).
     async fn serve_tls() -> SocketAddr {
         serve_tls_app(app()).await
     }
 
     /// Serves `app` over HTTPS with a self-signed certificate for 127.0.0.1
-    /// that expires on [`NOT_AFTER`].
+    /// that expires on [`NOT_AFTER`](crate::tls::tests::NOT_AFTER).
     pub(crate) async fn serve_tls_app(app: Router) -> SocketAddr {
-        let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
-        let (year, month, day) = NOT_AFTER;
-        params.not_after = rcgen::date_time_ymd(year, month, day);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        let config =
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![cert.der().clone()],
-                    PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-                )
-                .unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
-        let listener = TlsListener { tcp, acceptor: TlsAcceptor::from(Arc::new(config)) };
+        let listener = TlsListener { tcp, acceptor: acceptor() };
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
@@ -700,7 +684,7 @@ pub(crate) mod tests {
             tls_check(addr, TlsPolicy::Insecure, vec![Assertion::CertExpiresAfter { days: 1 }]);
         let outcome = run(&check).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
-        let expected: Timestamp = "2100-01-02T00:00:00Z".parse().unwrap();
+        let expected = fixture_expiry();
         assert_eq!(outcome.cert_expires_at, Some(expected));
     }
 

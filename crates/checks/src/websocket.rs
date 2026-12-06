@@ -188,15 +188,11 @@ mod tests {
         response::IntoResponse,
         routing::get,
     };
-    use jiff::Timestamp;
     use tokio::{net::TcpListener, time};
     use valycheck_core::{Interval, TlsPolicy, Verdict};
 
     use super::*;
-    use crate::{
-        http::tests::{NOT_AFTER, serve_tls_app},
-        tests::reason,
-    };
+    use crate::{http::tests::serve_tls_app, tests::reason, tls::tests::fixture_expiry};
 
     /// Set by the `/hello` route once a check's close frame arrived.
     static CLOSED_CLEANLY: AtomicBool = AtomicBool::new(false);
@@ -437,8 +433,7 @@ mod tests {
         insecure.tls = TlsPolicy::Insecure;
         let outcome = run(&insecure).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
-        let (year, month, day) = NOT_AFTER;
-        let expected: Timestamp = format!("{year}-{month:02}-{day:02}T00:00:00Z").parse().unwrap();
+        let expected = fixture_expiry();
         assert_eq!(outcome.cert_expires_at, Some(expected));
 
         insecure.expect = Some("not echoed".to_owned());

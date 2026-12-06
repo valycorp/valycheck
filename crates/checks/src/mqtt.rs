@@ -399,7 +399,6 @@ async fn read<S: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use proptest::{collection::vec, prelude::*};
     use tokio::{net::TcpListener, runtime, task::JoinHandle};
     use valycheck_core::{MqttSubscription, TlsPolicy};
@@ -408,7 +407,7 @@ mod tests {
     use crate::{
         container::{Container, until_up},
         tests::reason,
-        tls::tests::{NOT_AFTER, acceptor},
+        tls::tests::{fixture_expiry, serve_tls_once},
     };
 
     const PASSWORD: &str = "s3cret-pw";
@@ -446,20 +445,10 @@ mod tests {
         (addr, handle)
     }
 
-    /// A [`broker`] behind TLS, with a self-signed certificate for 127.0.0.1
-    /// that expires at [`NOT_AFTER`]; the handle yields nothing when the
-    /// handshake fails.
+    /// A [`broker`] behind TLS, with the self-signed certificate of
+    /// [`serve_tls_once`]; the handle yields nothing when the handshake fails.
     async fn tls_broker(replies: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<(u8, Vec<u8>)>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let handle = tokio::spawn(async move {
-            let tcp = listener.accept().await.unwrap().0;
-            match acceptor().accept(tcp).await {
-                Ok(tls) => answer(BufReader::new(tls), replies).await,
-                Err(_) => Vec::new(),
-            }
-        });
-        (addr, handle)
+        serve_tls_once(move |tls| answer(BufReader::new(tls), replies)).await
     }
 
     /// Answers each packet on `conn` with the next of `replies` until the
@@ -477,10 +466,6 @@ mod tests {
             }
         }
         received
-    }
-
-    fn fixture_expiry() -> Timestamp {
-        NOT_AFTER.parse().unwrap()
     }
 
     #[tokio::test]

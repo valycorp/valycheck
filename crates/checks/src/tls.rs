@@ -166,19 +166,34 @@ impl ServerCertVerifier for AnyCertificate {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use jiff::{
+        civil::{self, Date},
+        tz::Offset,
+    };
     use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
-    use tokio_rustls::TlsAcceptor;
+    use tokio::{net::TcpListener, task::JoinHandle};
+    use tokio_rustls::{TlsAcceptor, server};
 
     use super::*;
 
-    /// When the fixture's self-signed certificate expires.
-    pub(crate) const NOT_AFTER: &str = "2100-01-02T00:00:00Z";
+    /// The day the fixture's self-signed certificate expires, at midnight UTC.
+    pub(crate) const NOT_AFTER: Date = civil::date(2100, 1, 2);
+
+    /// [`NOT_AFTER`] as the instant a check records for the fixture's
+    /// certificate.
+    pub(crate) fn fixture_expiry() -> Timestamp {
+        Offset::UTC.to_timestamp(NOT_AFTER.to_datetime(civil::Time::midnight())).unwrap()
+    }
 
     /// A TLS acceptor with a self-signed certificate for 127.0.0.1 that
     /// expires at [`NOT_AFTER`].
     pub(crate) fn acceptor() -> TlsAcceptor {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
-        params.not_after = rcgen::date_time_ymd(2100, 1, 2);
+        params.not_after = rcgen::date_time_ymd(
+            NOT_AFTER.year().into(),
+            NOT_AFTER.month().try_into().unwrap(),
+            NOT_AFTER.day().try_into().unwrap(),
+        );
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = params.self_signed(&key).unwrap();
         let config =
@@ -192,5 +207,26 @@ pub(crate) mod tests {
                 )
                 .unwrap();
         TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// Accepts one connection on 127.0.0.1, completes the handshake with
+    /// [`acceptor`] and hands the stream to `serve`; yields the address and
+    /// a handle to what `serve` returns, or to the default value when the
+    /// handshake fails.
+    pub(crate) async fn serve_tls_once<F, Fut>(serve: F) -> (String, JoinHandle<Fut::Output>)
+    where
+        F: FnOnce(server::TlsStream<TcpStream>) -> Fut + Send + 'static,
+        Fut: Future<Output: Default + Send> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            match acceptor().accept(tcp).await {
+                Ok(tls) => serve(tls).await,
+                Err(_) => Fut::Output::default(),
+            }
+        });
+        (addr, handle)
     }
 }

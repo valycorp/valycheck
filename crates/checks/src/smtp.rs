@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     use crate::{
         tests::reason,
-        tls::tests::{NOT_AFTER, acceptor},
+        tls::tests::{acceptor, fixture_expiry},
     };
 
     /// How the fixture server answers.
@@ -453,10 +453,6 @@ mod tests {
         let mapped: SocketAddr = "[::ffff:192.0.2.7]:4000".parse().unwrap();
         assert_eq!(ehlo_command(Ok(mapped)), "EHLO [192.0.2.7]");
         assert_eq!(ehlo_command(Err(io::ErrorKind::Other.into())), "EHLO localhost");
-    }
-
-    fn fixture_expiry() -> Timestamp {
-        NOT_AFTER.parse().unwrap()
     }
 
     #[tokio::test]
