@@ -1,10 +1,10 @@
 ---
 id: TASK-0267
 title: 'TRAIT-4: docker::Answer derives Debug over a body that holds the container''s environment'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:11'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 10:08'
 labels:
   - code-review-rust
   - security
@@ -29,6 +29,13 @@ dedup_key: 'TRAIT-4:crates/checks/src/docker.rs:Answer'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `docker::Answer` no longer derives `Debug` over the raw inspect body: the derive is removed (as `Endpoint` does), or the body is left out of the output
-- [ ] #2 The workspace builds without it (`ops verify`), so no `{:?}` of an `Answer` can compile
+- [x] #1 `docker::Answer` no longer derives `Debug` over the raw inspect body: the derive is removed (as `Endpoint` does), or the body is left out of the output
+- [x] #2 The workspace builds without it (`ops verify`), so no `{:?}` of an `Answer` can compile
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+TASK-0299: removed #[derive(Debug)] from docker::Answer, with a doc note that it has no Debug on purpose (the body holds Config.Env). ops verify builds the workspace without it.
+<!-- SECTION:NOTES:END -->

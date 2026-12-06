@@ -1,10 +1,10 @@
 ---
 id: TASK-0244
 title: 'SEC-5: secret-bearing check types derive Clone and Serialize on plain String fields; only Debug is redacted'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 10:08'
 labels:
   - code-review-rust
   - security
@@ -36,8 +36,14 @@ dedup_key: 'SEC-5:crates/core/src/check/push.rs:PushCheck'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A decision is recorded (plans/PLAN.md or the types' docs): adopt a secret newtype for the token, the community string and the credential-bearing URLs, or keep plain String with the reason stated
-- [ ] #2 If adopted: Debug, Display and any error text of the newtype show `***`, and the exposing accessor is the one way to read the value; a test asserts the Debug output of a Monitor never contains the token
-- [ ] #3 The stored form of a push, an SNMP and a database check still round-trips (crates/store/src/monitors.rs), and the Debug redaction tests in crates/core keep passing
+- [x] #1 A decision is recorded (plans/PLAN.md or the types' docs): adopt a secret newtype for the token, the community string and the credential-bearing URLs, or keep plain String with the reason stated
+- [x] #2 If adopted: Debug, Display and any error text of the newtype show `***`, and the exposing accessor is the one way to read the value; a test asserts the Debug output of a Monitor never contains the token
+- [x] #3 The stored form of a push, an SNMP and a database check still round-trips (crates/store/src/monitors.rs), and the Debug redaction tests in crates/core keep passing
 
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+TASK-0299: decision recorded in the types' docs: keep plain String fields with derived Serialize/Clone. The full reason is on redact_url ("Secrets are redacted when shown, not when serialized"): the serialized form is what the store persists and needs the secret; a newtype that serializes by default would mark without stopping a write, and one that does not would need a second form just for the store. Boundary stated instead: a check, or a Monitor holding one, is serialized for storage only. PushCheck, SnmpCheck, DatabaseCheck, RedisCheck, MqttCheck, WebSocketCheck and HttpCheck docs each say Serialize writes the secret in clear and link the decision. AC #2 is conditional on adopting the newtype, which was not adopted (the existing push.rs test debug_never_shows_the_token already asserts a Monitor's Debug hides the token). AC #3: ops test passes, store round-trips and core Debug redaction tests included.
+<!-- SECTION:NOTES:END -->

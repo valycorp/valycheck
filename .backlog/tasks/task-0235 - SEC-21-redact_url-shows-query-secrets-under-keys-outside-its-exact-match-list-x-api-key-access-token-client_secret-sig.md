@@ -1,10 +1,10 @@
 ---
 id: TASK-0235
 title: 'SEC-21: redact_url shows query secrets under keys outside its exact-match list (x-api-key, access-token, client_secret, sig)'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 10:08'
 labels:
   - code-review-rust
   - security
@@ -36,7 +36,14 @@ The misses fall in three groups: hyphen for underscore (`x-api-key`, `access-tok
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 redact_url("https://h/health?x-api-key=s3cret") no longer contains s3cret; the same holds for access-token, auth_token, client_secret, sig and pwd
-- [ ] #2 Either every query value is redacted, or the key match tolerates hyphens for underscores and listed names as a suffix; the docs of redact_url and SECRET_QUERY_KEYS state which
-- [ ] #3 A test table in check/redact.rs covers the three miss groups (hyphenated, suffixed, abbreviated) for Debug output of HttpCheck and WebSocketCheck and for the url_scheme rule error
+- [x] #1 redact_url("https://h/health?x-api-key=s3cret") no longer contains s3cret; the same holds for access-token, auth_token, client_secret, sig and pwd
+- [x] #2 Either every query value is redacted, or the key match tolerates hyphens for underscores and listed names as a suffix; the docs of redact_url and SECRET_QUERY_KEYS state which
+- [x] #3 A test table in check/redact.rs covers the three miss groups (hyphenated, suffixed, abbreviated) for Debug output of HttpCheck and WebSocketCheck and for the url_scheme rule error
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+TASK-0299: redact_url now hides the value of every query parameter whose key, read as URL parsers read it and folded to lowercase ASCII letters and digits, *contains* a word of SECRET_QUERY_KEYS (pass, pwd, secret, token, key, auth, sig, credential, session, jwt). This is a superset of the suffix-match option and leans to over-redacting (monkey, author, design match too); non-secret values such as ?v=2 still show. A matched key is shown as written when it is plain ASCII letters/digits/-/_/. and as *** otherwise (an escaped key may hide text). Docs of redact_url and SECRET_QUERY_KEYS say so. Tests: MISSED_KEYS table in check/redact.rs (hyphenated, suffixed, abbreviated) through redact_url, HttpCheck and WebSocketCheck Debug, and the url_scheme rule error. Existing expectations for escaped keys (%70assword, pass\tword) and passwords/tokens/keys updated to the new contract, including one assertion in check/database.rs.
+<!-- SECTION:NOTES:END -->
