@@ -1,10 +1,10 @@
 ---
 id: TASK-0294
 title: 'SEC-29: The page that shows new recovery codes is sent without no-store, unlike the page that shows a new API token'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:21'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:47'
 labels:
   - code-review-rust
   - security
@@ -38,7 +38,8 @@ Rule note: SEC-29 (secure defaults) is the closest rule in the review's set; not
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The response of POST /account/totp/confirm and of POST /account/totp/recovery carries Cache-Control: no-store.
-- [ ] #2 The header is set by one helper shared with the tokens page, not written per handler.
-- [ ] #3 A test in the second factor tests asserts the header on both responses, as the tokens tests do for a created token.
+- [x] #1 The response of POST /account/totp/confirm and of POST /account/totp/recovery carries Cache-Control: no-store.
+- [x] #2 The header is set by one helper shared with the tokens page, not written per handler.
+- [x] #3 A test in the second factor tests asserts the header on both responses, as the tokens tests do for a created token.
+
 <!-- AC:END -->

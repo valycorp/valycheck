@@ -1,10 +1,10 @@
 ---
 id: TASK-0293
 title: 'DUP-3: The internal-error page mapping is copied into six modules and the timestamp formatter into four'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:20'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:47'
 labels:
   - code-review-rust
   - duplication
@@ -47,8 +47,15 @@ Smaller copies of the same kind: the htmx-request test is `auth::is_htmx` (`auth
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One function maps an internal failure to the 500 error page and logs its cause; no module declares its own, and the sentence it shows is written once.
-- [ ] #2 The log line still names the handler that failed (one context string per call site), and each failure is logged exactly once, where it is handled.
-- [ ] #3 Timestamps are formatted by helpers defined once in the views; the per-module format_time functions are gone.
-- [ ] #4 Rendered output does not change: the existing page, snapshot and error-page tests pass unchanged.
+- [x] #1 One function maps an internal failure to the 500 error page and logs its cause; no module declares its own, and the sentence it shows is written once.
+- [x] #2 The log line still names the handler that failed (one context string per call site), and each failure is logged exactly once, where it is handled.
+- [x] #3 Timestamps are formatted by helpers defined once in the views; the per-module format_time functions are gone.
+- [x] #4 Rendered output does not change: the existing page, snapshot and error-page tests pass unchanged.
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+One `views::internal(context, cause)` logs the cause and returns the 500 page; the sentence is written once (views/mod.rs). alerts, detail, list, maintenance and tokens call it with a context per call site. auth.rs and manage.rs keep a one-line `internal` adapter that wraps `views::internal` into their own `Failure` enum (for `map_err` over many call sites); it neither logs nor builds a page itself. `Failure` lost `PartialEq`, so the manage unit test of `store_failed` now asserts the 500 status instead of comparing variants; no page, snapshot or error-page test changed. Time formatting: `views::format_time` (seconds) and `views::format_minute`, the per-module copies and charts' `format_start` removed. badge/api/metrics/status were outside this wave's file scope and were left as they are.
+<!-- SECTION:NOTES:END -->

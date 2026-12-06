@@ -1,10 +1,10 @@
 ---
 id: TASK-0295
 title: 'READ-13: The CSP constant doc cites the plan entry and the date it was decided'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:21'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:47'
 labels:
   - code-review-rust
   - readability
@@ -31,6 +31,7 @@ dedup_key: 'READ-13:crates/web/src/lib.rs:CONTENT_SECURITY_POLICY'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The doc of CONTENT_SECURITY_POLICY states the policy and says the public status pages are included, without citing plans/PLAN.md or a date.
-- [ ] #2 The decision itself stays recorded in plans/PLAN.md, which is where it belongs.
+- [x] #1 The doc of CONTENT_SECURITY_POLICY states the policy and says the public status pages are included, without citing plans/PLAN.md or a date.
+- [x] #2 The decision itself stays recorded in plans/PLAN.md, which is where it belongs.
+
 <!-- AC:END -->

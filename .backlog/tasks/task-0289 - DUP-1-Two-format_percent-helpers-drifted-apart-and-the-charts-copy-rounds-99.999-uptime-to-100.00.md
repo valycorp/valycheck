@@ -1,10 +1,10 @@
 ---
 id: TASK-0289
 title: 'DUP-1: Two format_percent helpers drifted apart, and the charts copy rounds 99.999% uptime to 100.00%'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:19'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:47'
 labels:
   - code-review-rust
   - duplication
@@ -38,7 +38,8 @@ The second one is a copy that drifted. It feeds the uptime bar strip's `aria-lab
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Only one function formats an uptime percentage, and the uptime bar strip's aria-label, its title and each bar's tooltip go through it.
-- [ ] #2 A rollup with any failed check never renders as 100% anywhere: a test renders a strip over a rollup of 99999 up and 1 down and asserts that neither the label nor a tooltip contains the text 100.
-- [ ] #3 The helper's test covers the rounding boundary (99.999 gives 99.99%, 100 gives 100%, 0 gives 0%).
+- [x] #1 Only one function formats an uptime percentage, and the uptime bar strip's aria-label, its title and each bar's tooltip go through it.
+- [x] #2 A rollup with any failed check never renders as 100% anywhere: a test renders a strip over a rollup of 99999 up and 1 down and asserts that neither the label nor a tooltip contains the text 100.
+- [x] #3 The helper's test covers the rounding boundary (99.999 gives 99.99%, 100 gives 100%, 0 gives 0%).
+
 <!-- AC:END -->

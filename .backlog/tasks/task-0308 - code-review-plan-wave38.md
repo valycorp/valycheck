@@ -1,10 +1,10 @@
 ---
 id: TASK-0308
 title: 'code-review-plan-wave38'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 09:48'
 labels:
   - code-review-wave
 dependencies:
@@ -56,4 +56,8 @@ Two format_percent helpers drifted apart, and the charts copy rounds 99.999% upt
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0307 (crates/web/src/alerts.rs, crates/web/src/auth.rs, crates/web/src/lib.rs, crates/web/src/list.rs, crates/web/src/tokens.rs)
+
+Branch: code-review/TASK-0308
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0308
+
 <!-- SECTION:NOTES:END -->
