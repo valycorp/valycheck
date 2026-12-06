@@ -545,13 +545,15 @@ mod tests {
     #[tokio::test]
     async fn the_url_logs_in() {
         let (addr, received) = broker(vec![CONNACK_OK.to_vec()]).await;
-        run(&check(&format!("mqtt://app:p%40ss@{addr}"), None, None)).await;
+        let outcome = run(&check(&format!("mqtt://app:p%40ss@{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         let connect = &received.await.unwrap()[0].1;
         assert_eq!(connect[7], 0xC2);
         assert!(connect.ends_with(b"\0\x03app\0\x04p@ss"), "{connect:?}");
 
         let (addr, received) = broker(vec![CONNACK_OK.to_vec()]).await;
-        run(&check(&format!("mqtt://app@{addr}"), None, None)).await;
+        let outcome = run(&check(&format!("mqtt://app@{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         let connect = &received.await.unwrap()[0].1;
         assert_eq!(connect[7], 0x82);
         assert!(connect.ends_with(b"\0\x03app"), "{connect:?}");

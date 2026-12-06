@@ -314,7 +314,8 @@ mod tests {
         );
 
         let (addr, sent) = server(&["+OK\r\n", "+PONG\r\n"]).await;
-        run(&check(&format!("redis://:{PASSWORD}@{addr}"))).await;
+        let outcome = run(&check(&format!("redis://:{PASSWORD}@{addr}"))).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert!(sent.await.unwrap().starts_with("*2\r\n$4\r\nAUTH\r\n$9\r\ns3cret-pw\r\n"));
     }
 
