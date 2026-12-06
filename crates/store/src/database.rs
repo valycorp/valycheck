@@ -29,7 +29,9 @@ impl fmt::Display for Database {
 ///
 /// It is in the form libpq and sqlx take
 /// (`postgres://user:password@host:5432/db?sslmode=require`); what it leaves
-/// out comes from the `PG*` environment variables. It may hold a password, so [`fmt::Debug`] and [`fmt::Display`] show it as
+/// out comes from the `PG*` environment variables.
+///
+/// It may hold a password, so [`fmt::Debug`] and [`fmt::Display`] show it as
 /// [`redact_url`] does.
 ///
 /// Without an `sslmode` in the URL or `PGSSLMODE`, a server reached over
