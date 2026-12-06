@@ -6,6 +6,8 @@
 //! skipped, saying so, except under CI (`CI` set), where that is a failure.
 
 use std::{
+    assert_matches,
+    fmt::Write as _,
     future::Future,
     pin::Pin,
     process::Command,
@@ -13,11 +15,11 @@ use std::{
     time::Duration,
 };
 
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgPool, error::ErrorKind};
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use crate::{Database, Store};
+use crate::{Database, Pool, Store};
 
 /// One case of the store suite, run against a backend's databases.
 pub type Case = for<'a> fn(&'a TestDb) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
@@ -34,6 +36,38 @@ pub async fn fresh() -> (Store, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
     (store, dir)
+}
+
+/// Runs the statement `sql` on `store`'s database as it is, past the store's
+/// own checks, as a hand edit or an older version would write a row.
+pub async fn execute(store: &Store, sql: &str) -> Result<(), sqlx::Error> {
+    let sql = AssertSqlSafe(sql.to_owned());
+    with_pool!(store, pool => sqlx::query(sql).execute(pool).await.map(drop))
+}
+
+/// Asserts that the database refuses the statement `sql` for breaking a
+/// `CHECK` constraint, and not for some other failure, such as a typo in
+/// the SQL or a unique or foreign key constraint.
+pub async fn assert_check_refuses(store: &Store, sql: &str) {
+    let result = execute(store, sql).await;
+    assert_matches!(
+        result,
+        Err(sqlx::Error::Database(ref e)) if e.kind() == ErrorKind::CheckViolation,
+        "{sql}"
+    );
+}
+
+/// `bytes` as a literal of the backend's binary type: a SQLite blob or a
+/// Postgres `bytea`.
+pub fn blob(store: &Store, bytes: &[u8]) -> String {
+    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").unwrap();
+        hex
+    });
+    match store.pool {
+        Pool::Sqlite(_) => format!("X'{hex}'"),
+        Pool::Postgres(_) => format!("'\\x{hex}'::bytea"),
+    }
 }
 
 /// Runs `n` calls at once, each on a task of its own, and returns their

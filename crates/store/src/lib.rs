@@ -213,8 +213,10 @@ mod tests {
 
     use sqlx::Row;
 
+    use jiff::Timestamp;
+
     use super::*;
-    use crate::test_support::{TestDb, fresh};
+    use crate::test_support::{TestDb, assert_check_refuses, blob, execute, fresh};
 
     /// Every case of the store suite, by module.
     fn suite() -> impl Iterator<Item = &'static (&'static str, test_support::Case)> {
@@ -281,6 +283,76 @@ mod tests {
         "totp_recovery_codes",
     ];
 
+    /// A table's columns, a row its checks accept, and rows that each break
+    /// one check by differing from it in one value.
+    type CheckCase = (&'static str, String, Vec<String>);
+
+    /// The [`CheckCase`]s of the auth tables, in an order each accepted row
+    /// can be written in.
+    fn auth_check_cases(store: &Store) -> [CheckCase; 3] {
+        let (key, short_key) = (blob(store, &[7; 16]), blob(store, &[7; 15]));
+        let argon = "'$argon2id$v=19$x'";
+        [
+            (
+                "admin (id, username, password_hash)",
+                format!("1, 'a', {argon}"),
+                vec![
+                    format!("2, 'a', {argon}"),
+                    format!("1, '  ', {argon}"),
+                    "1, 'a', '$2b$12$x'".into(),
+                ],
+            ),
+            (
+                "admin_totp (id, secret, last_step)",
+                format!("1, {key}, 0"),
+                vec![format!("2, {key}, 0"), format!("1, {short_key}, 0"), format!("1, {key}, -1")],
+            ),
+            (
+                "totp_recovery_codes (hash)",
+                format!("'{}'", "0".repeat(64)),
+                vec![format!("'{}'", "0".repeat(63)), format!("'{}'", "0".repeat(65))],
+            ),
+        ]
+    }
+
+    /// The [`CheckCase`]s of the other tables the store also checks in Rust
+    /// or writes JSON to; the alerts need a monitor `m`.
+    fn check_cases() -> [CheckCase; 4] {
+        let hash = "0".repeat(64);
+        [
+            (
+                "alerts (monitor_id, fingerprint, labels, annotations, started_at, ended_at)",
+                "'m', 1, '{}', '{}', 2, 3".into(),
+                vec![
+                    "'m', 1, '[]', '{}', 2, 3".into(),
+                    "'m', 1, '{}', '[]', 2, 3".into(),
+                    "'m', 1, '{}', '{}', 2, 1".into(),
+                ],
+            ),
+            (
+                "notifications (receiver, group_key, at, firing, resolved)",
+                "'r', 'g', 1, '[]', '[]'".into(),
+                vec!["'r', 'g', 1, '{}', '[]'".into(), "'r', 'g', 1, '[]', '{}'".into()],
+            ),
+            (
+                "maintenance_windows (name, matchers, starts_at, ends_at)",
+                "'w', '[]', 1, 2".into(),
+                vec!["'', '[]', 1, 2".into(), "'w', '{}', 1, 2".into(), "'w', '[]', 1, 1".into()],
+            ),
+            (
+                "api_tokens (name, hash, scopes, created_at)",
+                format!("'t', '{hash}', '[]', 1"),
+                vec![
+                    format!("'  ', '{hash}', '[]', 1"),
+                    format!("'t', '{}', '[]', 1", "0".repeat(63)),
+                    format!("'t', '{}', '[]', 1", "A".repeat(64)),
+                    format!("'t', '{}', '[]', 1", "g".repeat(64)),
+                    format!("'t', '{hash}', '{{}}', 1"),
+                ],
+            ),
+        ]
+    }
+
     store_tests! {
         async fn migrations_run_on_a_fresh_database(db) {
             let store = db.fresh().await;
@@ -326,6 +398,79 @@ mod tests {
             db.fresh().await.close().await;
             db.reopen().await.close().await;
             db.reopen().await.close().await;
+        }
+
+        async fn the_schema_refuses_rows_that_break_its_checks(db) {
+            let store = db.fresh().await;
+            let monitor = "monitors (id, name, interval, retries, labels, source, check_json) \
+                           VALUES ('m', 'm', '1m', 0, '{}', 'file', '{}')";
+            execute(&store, &format!("INSERT INTO {monitor}")).await.unwrap();
+            for (into, valid, broken) in auth_check_cases(&store).into_iter().chain(check_cases()) {
+                for values in broken {
+                    let sql = format!("INSERT INTO {into} VALUES ({values})");
+                    assert_check_refuses(&store, &sql).await;
+                }
+                let valid = format!("INSERT INTO {into} VALUES ({valid})");
+                execute(&store, &valid).await.unwrap_or_else(|e| panic!("{valid}: {e}"));
+            }
+            store.close().await;
+        }
+
+        async fn the_store_and_the_schema_agree_a_window_name_of_spaces_is_not_blank(db) {
+            let store = db.fresh().await;
+            let window = |name: &str| StoredWindow {
+                name: name.to_owned(),
+                matchers: Vec::new(),
+                starts_at: Timestamp::from_second(1).unwrap(),
+                ends_at: Timestamp::from_second(2).unwrap(),
+            };
+            let sql = |name: &str| {
+                format!(
+                    "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) \
+                     VALUES ('{name}', '[]', 1, 2)"
+                )
+            };
+            store.insert_window(&window("   ")).await.unwrap();
+            execute(&store, &sql("   ")).await.unwrap();
+            assert_matches!(
+                store.insert_window(&window("")).await,
+                Err(Error::Invalid { what: "window name", .. })
+            );
+            assert_check_refuses(&store, &sql("")).await;
+            store.close().await;
+        }
+
+        async fn the_store_and_the_schema_agree_on_a_blank_token_name_and_its_hash(db) {
+            let store = db.fresh().await;
+            let token = |name: &str, hash: String| NewToken {
+                name: name.to_owned(),
+                hash,
+                scopes: vec![Scope::Read],
+                created_at: Timestamp::from_second(1).unwrap(),
+            };
+            let sql = |name: &str, hash: String| {
+                format!(
+                    "INSERT INTO api_tokens (name, hash, scopes, created_at) \
+                     VALUES ('{name}', '{hash}', '[\"read\"]', 1)"
+                )
+            };
+            let hash = |n: u8| format!("{n:064x}");
+            // Spaces alone are blank to both; something between them is not.
+            assert_matches!(
+                store.insert_token(&token("   ", hash(1))).await,
+                Err(Error::Invalid { what: "token name", .. })
+            );
+            assert_check_refuses(&store, &sql("   ", hash(1))).await;
+            store.insert_token(&token(" x ", hash(1))).await.unwrap();
+            execute(&store, &sql(" x ", hash(2))).await.unwrap();
+            // The hash is lowercase hex to both.
+            let upper = "AB".repeat(32);
+            assert_matches!(
+                store.insert_token(&token("t", upper.clone())).await,
+                Err(Error::Invalid { what: "token hash", .. })
+            );
+            assert_check_refuses(&store, &sql("t", upper)).await;
+            store.close().await;
         }
     }
 
