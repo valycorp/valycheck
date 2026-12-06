@@ -1,10 +1,10 @@
 ---
 id: TASK-0281
 title: 'CL-3: A deleted maintenance window''s id is handed to the next one on SQLite but never on Postgres, so a stale delete form removes the wrong window'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:17'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:52'
 labels:
   - code-review-rust
   - cognitive-load
@@ -33,7 +33,14 @@ dedup_key: 'CL-3:crates/store/migrations/0007_maintenance.sql:maintenance_window
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A window's id is never given to a later window on SQLite: a migration in migrations/ (with its counterpart of the same name in migrations-postgres/) rebuilds maintenance_windows with AUTOINCREMENT, or the store otherwise guarantees it
-- [ ] #2 A store test, run on both backends, deletes the newest window, inserts another, and asserts the new id is greater than the deleted one
-- [ ] #3 both_backends_have_the_same_migrations still passes
+- [x] #1 A window's id is never given to a later window on SQLite: a migration in migrations/ (with its counterpart of the same name in migrations-postgres/) rebuilds maintenance_windows with AUTOINCREMENT, or the store otherwise guarantees it
+- [x] #2 A store test, run on both backends, deletes the newest window, inserts another, and asserts the new id is greater than the deleted one
+- [x] #3 both_backends_have_the_same_migrations still passes
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Done with a new migration, `0011_window_ids.sql` in `migrations/` and `migrations-postgres/`, not an edit of `0007_maintenance.sql`: sqlx verifies the checksum of applied migrations, and `0010_api_token_ids.sql` is the precedent. So the task's listed modified files `0007_maintenance.sql` were not touched. New store case `deleted_window_ids_are_not_reused` runs on both backends; `both_backends_have_the_same_migrations` passes.
+<!-- SECTION:NOTES:END -->

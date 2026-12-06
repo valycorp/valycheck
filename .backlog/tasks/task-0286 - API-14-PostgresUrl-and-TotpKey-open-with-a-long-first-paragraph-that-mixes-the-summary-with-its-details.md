@@ -1,10 +1,10 @@
 ---
 id: TASK-0286
 title: 'API-14: PostgresUrl and TotpKey open with a long first paragraph that mixes the summary with its details'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:17'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:52'
 labels:
   - code-review-rust
   - api-design
@@ -33,7 +33,14 @@ The rest of the crate keeps the summary to one short sentence and moves the deta
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The first paragraph of the PostgresUrl doc is one short summary sentence followed by a blank line; the URL form, the environment variables and the redaction follow as body paragraphs
-- [ ] #2 The first paragraph of the TotpKey doc is one short summary sentence followed by a blank line; the redaction, the missing Clone and the wipe on drop follow as body paragraphs
-- [ ] #3 cargo doc builds with clippy::too_long_first_doc_paragraph enabled for these two items without a warning
+- [x] #1 The first paragraph of the PostgresUrl doc is one short summary sentence followed by a blank line; the URL form, the environment variables and the redaction follow as body paragraphs
+- [x] #2 The first paragraph of the TotpKey doc is one short summary sentence followed by a blank line; the redaction, the missing Clone and the wipe on drop follow as body paragraphs
+- [x] #3 cargo doc builds with clippy::too_long_first_doc_paragraph enabled for these two items without a warning
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+`TotpKey`: one-sentence summary, then redaction, the missing `Clone` and the wipe on drop as body paragraphs. `PostgresUrl`: its summary was already followed by a blank line; what was merged was the next paragraph, now split into the URL form with the `PG*` variables and the redaction. The lint is active workspace-wide (`clippy::pedantic` is `warn`, denied by `-D warnings`): a probe with a 258-character first paragraph on `TotpKey` fails `ops clippy`, and the gate passes on the new docs.
+<!-- SECTION:NOTES:END -->

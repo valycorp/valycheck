@@ -1,10 +1,10 @@
 ---
 id: TASK-0280
 title: 'ERR-7: Refusals the schema makes (a stored hash, a missing monitor, a blank name) surface as a bare Error::Db, so callers cannot tell them apart'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:16'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:52'
 labels:
   - code-review-rust
   - errors
@@ -47,9 +47,16 @@ The store itself already needs this unpacking: `is_name_violation` (`crates/stor
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 append_beat, set_state and save_alert report a monitor that does not exist as their own Error variant, not as Error::Db
-- [ ] #2 insert_token reports a hash that is stored already with a variant distinct from a malformed hash or a blank name
-- [ ] #3 Every condition a method's # Errors section names as a rule about the value (blank name, hash shape, window end before start, key length) is either checked in Rust and returned as a variant, or translated once in the store; no method documents it as Error::Db
-- [ ] #4 The translation of a constraint violation is written once, where the backend is known, and no caller outside crates/store matches on sqlx error kinds, codes or messages
-- [ ] #5 the_table_checks_refuse_bad_tokens, beats_and_state_need_a_monitor_and_go_with_it, two_open_episodes_of_one_fingerprint_are_refused and the admin, window and TOTP refusal tests assert the new variants on both backends
+- [x] #1 append_beat, set_state and save_alert report a monitor that does not exist as their own Error variant, not as Error::Db
+- [x] #2 insert_token reports a hash that is stored already with a variant distinct from a malformed hash or a blank name
+- [x] #3 Every condition a method's # Errors section names as a rule about the value (blank name, hash shape, window end before start, key length) is either checked in Rust and returned as a variant, or translated once in the store; no method documents it as Error::Db
+- [x] #4 The translation of a constraint violation is written once, where the backend is known, and no caller outside crates/store matches on sqlx error kinds, codes or messages
+- [x] #5 the_table_checks_refuse_bad_tokens, beats_and_state_need_a_monitor_and_go_with_it, two_open_episodes_of_one_fingerprint_are_refused and the admin, window and TOTP refusal tests assert the new variants on both backends
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+New `Error` variants: `NoMonitor(MonitorId)` (append_beat, set_state, save_alert), `HashTaken` (insert_token), `EpisodeOpen(u64)` (save_alert), `NoAdmin` (enable_totp), `Invalid { what, reason }`. Value rules (blank name, hash shape, window end, key and code length) are checked in Rust before the query, mirroring the schema's checks, which stay as the backstop; the constraints remain the backstop. Constraint violations are translated once in `crates/store/src/error.rs` (`is_foreign_key_violation`, `is_unique_violation`, `is_violation_of`), which `monitors.rs` now uses too; no caller outside the store matches on sqlx errors (none did before either). `alerts_open` is translated by kind on purpose: SQLite reports it as `UNIQUE constraint failed: alerts.fingerprint`, naming no index. The now unused `Violation`/`assert_violates` test helpers were removed from `test_support.rs`. Tests pass on SQLite (`ops test`) and on Postgres (`ops test-ignored`).
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0285
 title: 'DUP-3: the serde_json error mapping to Error::encode is written as a local closure twice and as map_err lines four more times'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:17'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:52'
 labels:
   - code-review-rust
   - duplication
@@ -36,7 +36,14 @@ dedup_key: 'DUP-3:crates/store/src/monitors.rs:Encoded::new'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One helper in codec.rs serializes a value to JSON text as a column and maps serde_json::Error to Error::encode
-- [ ] #2 Neither monitors.rs nor alerts.rs defines a local json closure, and no other module maps serde_json::Error to Error::encode by hand
-- [ ] #3 Existing tests pass unchanged
+- [x] #1 One helper in codec.rs serializes a value to JSON text as a column and maps serde_json::Error to Error::encode
+- [x] #2 Neither monitors.rs nor alerts.rs defines a local json closure, and no other module maps serde_json::Error to Error::encode by hand
+- [x] #3 Existing tests pass unchanged
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+`json_to_db(what, &value)` in `codec.rs`; the two local closures and the `map_err` lines in `alerts.rs`, `tokens.rs`, `maintenance.rs` and the rollup step are gone. The rollup site now lives in `crates/store/src/rollup/steps.rs` (`write_bucket`), since wave 35 moved it there. The helper takes the value, which needs `serde::Serialize` as its bound, so `serde.workspace = true` was added to `crates/store/Cargo.toml` (and one dependency line to `Cargo.lock`): the store was the only crate using `serde_json` without depending on `serde`.
+<!-- SECTION:NOTES:END -->

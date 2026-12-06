@@ -1,10 +1,10 @@
 ---
 id: TASK-0282
 title: 'PATTERN-9: backup removes its .partial file by hand at three exits and discards the error, with no guard for a dropped future or a panic'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:17'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:52'
 labels:
   - code-review-rust
   - patterns
@@ -31,7 +31,14 @@ dedup_key: 'PATTERN-9:crates/store/src/backup.rs:Store::backup'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One guard value owns the .partial file from reserve_partial until put_in_place has linked it, and its Drop removes the file when it is still there
-- [ ] #2 A removal that fails is reported with the path (returned on the success path, or logged), not discarded
-- [ ] #3 The backup tests pass unchanged, and a new test drops the backup future after the partial is reserved and asserts no .partial file is left
+- [x] #1 One guard value owns the .partial file from reserve_partial until put_in_place has linked it, and its Drop removes the file when it is still there
+- [x] #2 A removal that fails is reported with the path (returned on the success path, or logged), not discarded
+- [x] #3 The backup tests pass unchanged, and a new test drops the backup future after the partial is reserved and asserts no .partial file is left
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+A `Partial` guard owns the reserved file from `reserve_partial` to `put_in_place`; its `Drop` removes it synchronously. A removal that fails is logged by `Drop` with the path (`tracing::warn!`), never returned in place of the error being reported and never panicking. Logged rather than returned on the success path on purpose: once `dest` is linked the backup did succeed, so `Error::Backup` would misreport it. One existing white-box test changed by one call (`put_in_place` now takes the guard by value) and asserts the same thing through `partials()`; its assertions are otherwise unchanged. New tests: `a_backup_dropped_mid_copy_leaves_no_partial_file` (polls the future by hand until the partial is reserved, then drops it) and `a_partial_that_cannot_be_removed_is_named`.
+<!-- SECTION:NOTES:END -->

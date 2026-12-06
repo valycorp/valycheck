@@ -1,0 +1,37 @@
+---
+id: TASK-0314
+title: 'Store tests no longer make the schema''s CHECK constraints refuse a value'
+status: Triage
+assignee: []
+created_date: '2026-12-06 08:57'
+labels:
+  - code-review-rust
+  - test-quality
+dependencies: []
+modified_files:
+  - crates/store/src/test_support.rs
+  - crates/store/migrations/0003_auth.sql
+  - crates/store/migrations/0007_maintenance.sql
+  - crates/store/migrations/0008_totp.sql
+  - crates/store/migrations/0009_api_tokens.sql
+priority: low
+ordinal: 1000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+**File**: `crates/store/src/test_support.rs`, `crates/store/migrations/0003_auth.sql`, `crates/store/migrations/0004_alerts.sql`, `crates/store/migrations/0007_maintenance.sql`, `crates/store/migrations/0008_totp.sql`, `crates/store/migrations/0009_api_tokens.sql` (and their Postgres counterparts)
+
+**What**: the store's refusal tests used to go through the public API and be answered by the tables' `CHECK` constraints, which `assert_violates` matched by sqlx error kind. Since TASK-0280 the store checks those rules in Rust before the query (a blank name, the shape of a token hash, a window that ends before it starts, the length of a TOTP key and of a recovery hash, an argon2id prefix) and returns `Error::Invalid`, so no test reaches the `CHECK`s any more: a migration that lost or loosened one would pass the suite. The helper `assert_violates` was removed with its last user. Unique and foreign-key constraints are still exercised, through `Error::HashTaken`, `Error::EpisodeOpen`, `Error::NoMonitor` and the monitor name and id cases.
+
+**Why it matters**: the checks are the backstop for rows written without going through the store (a hand edit, a restore, an older version), and the Rust checks are only known to agree with them where both are tested.
+
+**Origin**: discovered during TASK-0306 while fixing TASK-0280.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A store test, run on both backends, writes a row that breaks each table's `CHECK` with plain SQL, past the store's own checks, and asserts the database refuses it
+- [ ] #2 A test shows the Rust check and the schema's check agree on where the boundary is, such as a name of spaces alone for a maintenance window (allowed) and for a token (refused)
+<!-- AC:END -->

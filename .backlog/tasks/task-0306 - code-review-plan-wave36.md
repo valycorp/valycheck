@@ -1,10 +1,10 @@
 ---
 id: TASK-0306
 title: 'code-review-plan-wave36'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 09:00'
 labels:
   - code-review-wave
 dependencies:
@@ -54,4 +54,8 @@ Refusals the schema makes surface as a bare Error::Db, so callers cannot tell th
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0305 (crates/store/src/rollup.rs)
+
+Branch: code-review/TASK-0306
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0306
+
 <!-- SECTION:NOTES:END -->
