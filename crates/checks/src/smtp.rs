@@ -481,6 +481,41 @@ mod tests {
         assert_eq!(run(&check(port, SmtpTls::None)).await.verdict, Verdict::Up);
     }
 
+    /// A greeting of `lines` lines, leaked to fit [`Fixture::greeting`].
+    fn greeting_of(lines: usize) -> &'static str {
+        let mut greeting = "220-fixture.test\r\n".repeat(lines.saturating_sub(1));
+        greeting.push_str("220 welcome\r\n");
+        greeting.leak()
+    }
+
+    #[tokio::test]
+    async fn a_greeting_over_the_line_limit_is_down() {
+        let (port, _) = serve(Fixture { greeting: greeting_of(MAX_LINES), ..PLAIN }).await;
+        let outcome = run(&check(port, SmtpTls::None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let over = MAX_LINES.saturating_add(1);
+        let (port, _) = serve(Fixture { greeting: greeting_of(over), ..PLAIN }).await;
+        let outcome = run(&check(port, SmtpTls::None)).await;
+        assert_eq!(reason(&outcome), "the greeting is longer than 100 lines");
+    }
+
+    #[tokio::test]
+    async fn a_server_resetting_the_connection_after_ehlo_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tcp.set_zero_linger().unwrap();
+            let mut conn = BufReader::new(tcp);
+            conn.get_mut().write_all(PLAIN.greeting.as_bytes()).await.unwrap();
+            conn.read_line(&mut String::new()).await.unwrap();
+        });
+        let outcome = run(&check(port, SmtpTls::None)).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the EHLO reply failed: "), "{reason}");
+    }
+
     #[tokio::test]
     async fn starttls_upgrades_and_records_the_certificate() {
         let (port, seen) = serve(STARTTLS).await;
