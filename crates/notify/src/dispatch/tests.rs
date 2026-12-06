@@ -7,7 +7,10 @@ use serde::Deserialize;
 use tokio::task::JoinHandle;
 use valycheck_core::Health;
 
+use valycheck_store::Error;
+
 use super::*;
+use crate::test_support::at;
 use crate::{Alerting, NamedReceiver, RouteDef};
 
 /// An in-memory [`AlertStore`] with the store's semantics.
@@ -15,11 +18,44 @@ use crate::{Alerting, NamedReceiver, RouteDef};
 struct Memory {
     alerts: Mutex<Vec<(MonitorId, Alert)>>,
     sends: Mutex<Vec<SendLog>>,
+    /// The methods that fail, as a failing database would make them.
+    failing: Mutex<BTreeSet<Fails>>,
+}
+
+/// A method of [`Memory`], to make it fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fails {
+    SaveAlert,
+    OpenAlerts,
+    LatestAlerts,
+    RecordSend,
+    LastSends,
+}
+
+impl Memory {
+    /// A store whose `method` fails from the start.
+    fn failing(method: Fails) -> Self {
+        Self { failing: Mutex::new(BTreeSet::from([method])), ..Self::default() }
+    }
+
+    /// Makes `method` fail from now on.
+    fn fail(&self, method: Fails) {
+        self.failing.lock().unwrap().insert(method);
+    }
+
+    /// The store's error when `method` is made to fail.
+    fn check(&self, method: Fails) -> valycheck_store::Result<()> {
+        if self.failing.lock().unwrap().contains(&method) {
+            return Err(Error::Unsupported("the test store is failing"));
+        }
+        Ok(())
+    }
 }
 
 #[allow(clippy::unused_async_trait_impl, reason = "the trait's futures, ready at once")]
 impl AlertStore for Arc<Memory> {
     async fn save_alert(&self, monitor: &MonitorId, alert: &Alert) -> valycheck_store::Result<()> {
+        self.check(Fails::SaveAlert)?;
         let mut alerts = self.alerts.lock().unwrap();
         let same = |a: &Alert| {
             a.fingerprint() == alert.fingerprint() && a.started_at() == alert.started_at()
@@ -34,6 +70,7 @@ impl AlertStore for Arc<Memory> {
     }
 
     async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+        self.check(Fails::OpenAlerts)?;
         let alerts = self.alerts.lock().unwrap();
         Ok(alerts.iter().filter(|(_, a)| a.state() == AlertState::Firing).cloned().collect())
     }
@@ -42,6 +79,7 @@ impl AlertStore for Arc<Memory> {
         &self,
         fingerprints: &[Fingerprint],
     ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+        self.check(Fails::LatestAlerts)?;
         let alerts = self.alerts.lock().unwrap();
         Ok(fingerprints
             .iter()
@@ -56,11 +94,13 @@ impl AlertStore for Arc<Memory> {
     }
 
     async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
+        self.check(Fails::RecordSend)?;
         self.sends.lock().unwrap().push(send.clone());
         Ok(())
     }
 
     async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
+        self.check(Fails::LastSends)?;
         let mut last: BTreeMap<(String, GroupKey), SendLog> = BTreeMap::new();
         for send in self.sends.lock().unwrap().iter().filter(|s| s.error.is_none()) {
             last.insert((send.receiver.clone(), send.group_key.clone()), send.clone());
@@ -84,6 +124,20 @@ impl Notifier for Arc<Recorder> {
         }
         self.sent.lock().unwrap().push((Instant::now(), notification.clone()));
         Ok(())
+    }
+}
+
+impl Recorder {
+    /// What was sent: the second after `start` it was sent at, its status,
+    /// and the monitors in it.
+    fn sent_since(&self, start: Instant) -> Vec<(u64, AlertState, Vec<String>)> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .map(|(at, n)| {
+                let monitors = n.alerts.iter().map(|a| a.labels()["monitor"].clone()).collect();
+                (at.duration_since(start).as_secs(), n.status(), monitors)
+            })
+            .collect()
     }
 }
 
@@ -113,7 +167,7 @@ fn monitor(name: &str, team: &str) -> Monitor {
 }
 
 fn origin() -> Timestamp {
-    Timestamp::from_second(1_800_000_000).unwrap()
+    at(0)
 }
 
 /// A running dispatcher and what it talks to.
@@ -171,13 +225,7 @@ impl Harness {
     /// What was sent: the second after the start it was sent at, its
     /// status, and the monitors in it.
     fn sent(&self) -> Vec<(u64, AlertState, Vec<String>)> {
-        let sent = self.recorder.sent.lock().unwrap();
-        sent.iter()
-            .map(|(at, n)| {
-                let monitors = n.alerts.iter().map(|a| a.labels()["monitor"].clone()).collect();
-                (at.duration_since(self.start).as_secs(), n.status(), monitors)
-            })
-            .collect()
+        self.recorder.sent_since(self.start)
     }
 
     async fn stop(self) -> Arc<Memory> {
@@ -395,6 +443,146 @@ async fn a_failed_send_is_logged_and_retried() {
     let errors: Vec<Option<String>> =
         store.sends.lock().unwrap().iter().map(|s| s.error.clone()).collect();
     assert_eq!(errors, [Some("connection refused".to_owned()), None]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_save_keeps_the_alert_grouped_and_open_in_memory() {
+    let store = Arc::new(Memory::failing(Fails::SaveAlert));
+    let h = Harness::start(
+        route("group_wait = \"10s\"\ngroup_interval = \"1m\""),
+        store.clone(),
+        origin(),
+    );
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    assert_eq!(store.alerts.lock().unwrap().len(), 0);
+    // Open in memory, so its transition from down resolves it.
+    h.up(&api).await;
+    h.until(80).await;
+    assert_eq!(h.sent()[1], (70, Resolved, names(&["api"])));
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_open_alerts_starts_with_none_and_still_alerts_on_a_new_transition() {
+    let api = monitor("api", "core");
+    let store = Arc::new(Memory {
+        alerts: Mutex::new(vec![(api.id.clone(), Alert::firing(&api, origin()))]),
+        ..Memory::failing(Fails::OpenAlerts)
+    });
+    // The stored alert started five minutes ago, so restored it would flush at once.
+    let h = Harness::start(
+        route("group_wait = \"10s\""),
+        store,
+        later(origin(), Duration::from_mins(5)),
+    );
+    h.until(60).await;
+    assert_eq!(h.sent(), []);
+    h.down(&monitor("db", "core")).await;
+    h.until(71).await;
+    assert_eq!(h.sent(), [(70, Firing, names(&["db"]))]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_latest_alerts_sends_no_resolution() {
+    let tree = route("group_wait = \"10s\"\ngroup_interval = \"1m\"");
+    let api = monitor("api", "core");
+    let h = Harness::start(tree.clone(), Arc::default(), origin());
+    h.down(&api).await;
+    h.until(20).await;
+    h.up(&api).await;
+    h.until(30).await;
+    assert_eq!(h.sent().len(), 1);
+    let store = h.stop().await;
+    // The receiver was told the alert fires, and waits to hear it resolved.
+    store.fail(Fails::LatestAlerts);
+    let h = Harness::start(tree, store, later(origin(), Duration::from_mins(5)));
+    h.until(3600).await;
+    assert_eq!(h.sent(), []);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_record_send_is_not_repeated_till_a_restart() {
+    let store = Arc::new(Memory::failing(Fails::RecordSend));
+    let tree = route("group_wait = \"10s\"\ngroup_interval = \"1m\"\nrepeat = \"1h\"");
+    let api = monitor("api", "core");
+    let h = Harness::start(tree.clone(), store.clone(), origin());
+    h.down(&api).await;
+    // Kept in memory: no repeat before the hour a repeat is due.
+    h.until(3600).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    let restarted_at = h.clock.now();
+    h.stop().await;
+    // The store has no send to restore, so the restarted dispatcher notifies again.
+    let h = Harness::start(tree, store, later(restarted_at, Duration::from_mins(5)));
+    h.until(1).await;
+    assert_eq!(h.sent(), [(0, Firing, names(&["api"]))]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_last_sends_notifies_every_firing_group_again() {
+    let tree = route("group_wait = \"10s\"\ngroup_interval = \"1m\"\nrepeat = \"1h\"");
+    let api = monitor("api", "core");
+    let h = Harness::start(tree.clone(), Arc::default(), origin());
+    h.down(&api).await;
+    h.until(20).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    let restarted_at = h.clock.now();
+    let store = h.stop().await;
+    store.fail(Fails::LastSends);
+    let h = Harness::start(tree, store, later(restarted_at, Duration::from_mins(5)));
+    h.until(1).await;
+    assert_eq!(h.sent(), [(0, Firing, names(&["api"]))]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_last_handle_still_flushes_the_groups_due_afterwards() {
+    let h = Harness::start(route("group_wait = \"10s\""), Arc::default(), origin());
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(5).await;
+    let db = monitor("db", "core");
+    h.down(&db).await;
+    // The last handle goes while both groups still wait.
+    let Harness { handle, cancel, task, recorder, start, .. } = h;
+    drop(handle);
+    // Under the paused clock a dispatcher that stopped here would send nothing.
+    let until =
+        |secs| tokio::time::sleep_until(start.checked_add(Duration::from_secs(secs)).unwrap());
+    until(11).await;
+    assert_eq!(recorder.sent_since(start), [(10, Firing, names(&["api"]))]);
+    until(16).await;
+    assert_eq!(
+        recorder.sent_since(start),
+        [(10, Firing, names(&["api"])), (15, Firing, names(&["db"]))]
+    );
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stopped_dispatcher_refuses_the_handle_with_its_display_text() {
+    let h = Harness::start(route(""), Arc::default(), origin());
+    h.cancel.cancel();
+    h.task.await.unwrap();
+    let stopped = h
+        .handle
+        .transition(
+            &monitor("api", "core"),
+            Transition { from: Health::Up, to: Health::Down, at: h.clock.now() },
+        )
+        .await;
+    assert_eq!(stopped, Err(Stopped));
+    assert_eq!(stopped.unwrap_err().to_string(), "the dispatcher has stopped");
+    let monitor = monitor("api", "core");
+    assert_eq!(h.handle.resolve(&monitor.id, h.clock.now()).await, Err(Stopped));
+    assert_eq!(h.handle.set_routes(route("")).await, Err(Stopped));
 }
 
 #[tokio::test(start_paused = true)]
