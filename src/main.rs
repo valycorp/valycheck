@@ -46,7 +46,13 @@ fn main() -> ExitCode {
         print!("{}", settings.summary(&file));
         return ExitCode::SUCCESS;
     }
-    tracing_subscriber::fmt().with_env_filter(settings.log.env_filter()).init();
+    // Diagnostics and errors go to stderr wherever in startup they come
+    // from, like the ones before the subscriber; stdout carries only
+    // results (`--check-config`, `backup`, `admin`).
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(settings.log.env_filter())
+        .init();
     match app::run(settings, file) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -129,7 +135,7 @@ async fn set_password(
 #[tokio::main(flavor = "current_thread")]
 async fn disable_totp(settings: &Settings) -> Result<bool, Box<dyn Error>> {
     let store = match settings.database() {
-        Database::Sqlite(path) => app::open_existing_sqlite(&path).await?,
+        Database::Sqlite(path) => backup::open_existing_sqlite(&path).await?,
         database @ Database::Postgres(_) => Store::connect(&database).await?,
     };
     let result = store.disable_totp().await;

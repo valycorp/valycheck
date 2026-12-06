@@ -11,6 +11,7 @@ use std::{
     fmt::{self, Write as _},
     io,
     net::{IpAddr, SocketAddr},
+    num::NonZero,
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -25,7 +26,8 @@ use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window
 use valycheck_store::{Database, PostgresUrl};
 use valycheck_web::{BaseUrl, StatusPage};
 
-use crate::{app, backup::BackupSettings};
+/// The SQLite database file, inside the data directory.
+pub const DB_FILE: &str = "valycheck.db";
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
 #[derive(Debug, Clone, Parser)]
@@ -227,7 +229,7 @@ impl Settings {
     pub fn database(&self) -> Database {
         self.database_url
             .clone()
-            .map_or_else(|| Database::Sqlite(self.data_dir.join(app::DB_FILE)), Database::Postgres)
+            .map_or_else(|| Database::Sqlite(self.data_dir.join(DB_FILE)), Database::Postgres)
     }
 
     /// Loads the file named by [`Settings::config`], or an empty config when
@@ -339,6 +341,51 @@ impl FromStr for Retention {
 impl fmt::Display for Retention {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text)
+    }
+}
+
+/// The scheduled backups' settings.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct BackupSettings {
+    /// How often to back up into `<data_dir>/backups`, such as `1d` or
+    /// `6h` (at least `1m`); no scheduled backups without it.
+    #[arg(long, env = "VALYCHECK_BACKUP_INTERVAL")]
+    pub backup_interval: Option<Every>,
+    /// How many scheduled backups to keep; older ones are deleted.
+    #[arg(long, env = "VALYCHECK_BACKUP_KEEP", default_value = "7")]
+    pub backup_keep: NonZero<usize>,
+}
+
+/// How often scheduled backups run: a duration of at least a minute, so
+/// two backups never share a file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Every(Retention);
+
+impl Every {
+    /// The shortest interval.
+    const MIN: Duration = Duration::from_mins(1);
+
+    /// The length of time as a [`Duration`].
+    pub const fn as_duration(&self) -> Duration {
+        self.0.as_duration()
+    }
+}
+
+impl FromStr for Every {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let every = Self(s.parse()?);
+        if every.as_duration() < Self::MIN {
+            return Err(format!("{s:?} is too short; back up at most once a minute"));
+        }
+        Ok(every)
+    }
+}
+
+impl fmt::Display for Every {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -474,10 +521,11 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {
+    /// Nothing: each message carries its cause already, so a printer
+    /// walking the chain would only say it twice.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Read { source, .. } => Some(source),
-            Self::Invalid { .. } => None,
+            Self::Read { .. } | Self::Invalid { .. } => None,
         }
     }
 }

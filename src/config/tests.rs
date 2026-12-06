@@ -426,3 +426,19 @@ fn a_rejected_value_is_not_quoted_in_the_error() {
         }
     }
 }
+
+#[test]
+fn the_backup_count_is_parsed_and_zero_is_refused() {
+    let parse = |flag: &str| <Settings as clap::Parser>::try_parse_from(["valycheck", flag]);
+    assert_eq!(parse("--backup-keep=3").unwrap().backup.backup_keep.get(), 3);
+    assert!(parse("--backup-keep=0").is_err());
+}
+
+#[test]
+fn the_backup_interval_is_at_least_a_minute() {
+    assert_eq!("1m".parse::<Every>().unwrap().as_duration(), Duration::from_mins(1));
+    assert_eq!("1d".parse::<Every>().unwrap().to_string(), "1d");
+    for bad in ["59s", "0s", "-1h", "often"] {
+        assert!(bad.parse::<Every>().is_err(), "{bad}");
+    }
+}

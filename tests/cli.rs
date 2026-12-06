@@ -150,7 +150,7 @@ fn an_unset_smtp_password_variable_fails_check_config() {
 }
 
 #[test]
-fn a_taken_listen_address_is_named_in_the_startup_error() {
+fn a_taken_listen_address_is_named_in_the_startup_error_on_stderr() {
     let taken = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = taken.local_addr().expect("address").to_string();
     let data = tempfile::tempdir().expect("temp dir");
@@ -158,8 +158,10 @@ fn a_taken_listen_address_is_named_in_the_startup_error() {
     let env = [("VALYCHECK_LISTEN", addr.as_str()), ("VALYCHECK_DATA_DIR", data_dir)];
     let out = valycheck(&env).output().expect("run valycheck");
     assert!(!out.status.success());
-    let output = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-    assert!(output.contains(&format!("cannot listen on {addr}")), "{output}");
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("utf-8 output");
+    let (stdout, stderr) = (text(out.stdout), text(out.stderr));
+    assert!(stderr.contains(&format!("cannot listen on {addr}")), "{stderr}");
+    assert!(stdout.is_empty(), "stdout carries results only: {stdout}");
 }
 
 /// `valycheck <args> backup <dest>` with `env` set of the `VALYCHECK_*`
