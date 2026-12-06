@@ -13,6 +13,8 @@ use axum::response::Response;
 use tempfile::TempDir;
 use tokio::task::JoinSet;
 use tower::ServiceExt;
+use tower_sessions::session::Id;
+use tower_sessions::session_store::SessionStore;
 use valycheck_store::{Admin, Store};
 
 mod totp;
@@ -540,4 +542,58 @@ fn credentials_report_which_rule_they_break() {
         InvalidCredentials::PasswordTooShort.to_string(),
         "The password needs at least 12 characters."
     );
+}
+
+/// Moves time forward by `passed` for the session `cookie` names. The
+/// clock the session extension reads is the test's, so it is moved; the
+/// session's stored expiry is compared with the real clock by
+/// tower-sessions' store, which cannot be moved, so it is pulled back by as
+/// much instead.
+async fn pass_time(app: &App, cookie: &str, passed: Duration) {
+    app.clock.set(app.clock.now().checked_add(passed).unwrap());
+    let sessions = app.store.sessions();
+    let id = cookie.split('=').nth(1).unwrap().parse::<Id>().unwrap();
+    let mut record = sessions.load(&id).await.unwrap().expect("the session is stored");
+    record.expiry_date = record.expiry_date.checked_sub(passed.try_into().unwrap()).unwrap();
+    sessions.save(&record).await.unwrap();
+}
+
+#[tokio::test]
+async fn requests_extend_the_session_at_most_once_per_interval() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    app.clock.set(SystemTime::UNIX_EPOCH + Duration::from_hours(500));
+    let cookie = app.session().await;
+
+    // A request every half hour for ten hours. Each finds the admin signed
+    // in, and the session is saved, which sets the cookie again, only when
+    // an hour or more has passed since the last save: at the first request,
+    // which is the first after signing in, then every second one.
+    let mut saves = 0;
+    for _ in 1..=20 {
+        pass_time(&app, &cookie, Duration::from_mins(30)).await;
+        let response = app.get("/", Some(&cookie)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        saves += usize::from(response.headers().contains_key(header::SET_COOKIE));
+    }
+    assert_eq!(saves, 10, "one save an hour, not one a request");
+}
+
+#[tokio::test]
+async fn the_session_lives_a_week_after_the_last_request_not_after_signing_in() {
+    let app = App::with_admin(AuthConfig::default()).await;
+    let cookie = app.session().await;
+
+    // A request every six days keeps the session for twelve, twice the week
+    // it would have lasted from the sign-in alone.
+    for _ in 0..2 {
+        pass_time(&app, &cookie, Duration::from_hours(24 * 6)).await;
+        let response = app.get("/", Some(&cookie)).await;
+        assert_eq!(response.status(), StatusCode::OK, "still the admin's");
+    }
+
+    // Eight days without a request: a week after the last one.
+    pass_time(&app, &cookie, Duration::from_hours(24 * 8)).await;
+    let response = app.get("/", Some(&cookie)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/login");
 }

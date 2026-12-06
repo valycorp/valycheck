@@ -265,7 +265,7 @@ pub fn router(state: AppState) -> Router {
         .merge(tokens::routes())
         .merge(api::routes())
         .fallback(views::not_found)
-        .layer(middleware::from_fn(auth::require_admin))
+        .layer(middleware::from_fn_with_state(state.clone(), auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))
         .layer(sessions)
         .layer(middleware::map_response(security_headers))

@@ -67,7 +67,7 @@ async fn awaiting_code(session: &Session, now: SystemTime) -> Result<bool, Failu
 }
 
 /// `at` in Unix seconds; a time before 1970 is 0.
-fn unix_seconds(at: SystemTime) -> i64 {
+pub(super) fn unix_seconds(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
 }
