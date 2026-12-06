@@ -14,6 +14,10 @@ use crate::{Interval, RuleError};
 /// does. It is set only through [`MqttCheck::new`], deserializing included,
 /// so it always has one of those schemes.
 ///
+/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
+///
 /// In TOML the subscription's fields sit beside the others, as `topic` and
 /// `contains`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

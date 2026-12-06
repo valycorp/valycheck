@@ -9,6 +9,10 @@ use crate::{Cmp, ParseError};
 ///
 /// The community string is SNMP v2c's password, so [`fmt::Debug`] shows it
 /// as `***`.
+///
+/// [`Serialize`] writes the community in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`](crate::redact_url)).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnmpCheck {

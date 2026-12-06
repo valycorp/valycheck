@@ -17,6 +17,10 @@ use crate::{Interval, RuleError};
 /// The URL and headers are set only through [`WebSocketCheck::new`],
 /// deserializing included, so the URL is always `ws://` or `wss://` and no
 /// header replaces one of [`WebSocketCheck::HANDSHAKE_HEADERS`].
+///
+/// [`Serialize`] writes the URL, the headers and `send` in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "WebSocketDef", into = "WebSocketDef")]
 pub struct WebSocketCheck {

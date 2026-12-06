@@ -13,6 +13,10 @@ use crate::{Assertion, Interval, RuleError};
 ///
 /// The URL is set only through [`HttpCheck::new`], deserializing included,
 /// so it is always `http://` or `https://`.
+///
+/// [`Serialize`] writes the URL and the headers in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "HttpDef", into = "HttpDef")]
 pub struct HttpCheck {

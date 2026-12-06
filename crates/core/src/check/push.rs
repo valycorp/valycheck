@@ -12,6 +12,10 @@ use crate::{Interval, RuleError};
 /// as `***`. It is set only through [`PushCheck::new`], deserializing
 /// included, so it is always at least [`PushCheck::MIN_TOKEN_LEN`]
 /// characters.
+///
+/// [`Serialize`] writes the token in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`](crate::redact_url)).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "PushDef", into = "PushDef")]
 pub struct PushCheck {
