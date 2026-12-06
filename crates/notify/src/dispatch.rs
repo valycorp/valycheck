@@ -41,7 +41,7 @@ use tokio_util::sync::CancellationToken;
 use valycheck_core::{Monitor, MonitorId, Transition};
 use valycheck_store::{SendRecord, Store, StoredAlert};
 
-use crate::group::{Batch, Groups, later};
+use crate::group::{Batch, Groups, group_keys, later};
 use crate::{
     Alert, AlertState, Fingerprint, GroupKey, Notification, RouteTree, SendError, SendLog, Windows,
 };
@@ -603,7 +603,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         self.groups = Groups::default();
         let mut live = BTreeSet::new();
         for alert in alerts.values() {
-            live.extend(Groups::keys(&self.routes, alert));
+            live.extend(group_keys(&self.routes, alert));
             self.group(alert, now);
         }
         self.last.retain(|key, _| live.contains(key));

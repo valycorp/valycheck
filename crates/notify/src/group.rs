@@ -175,6 +175,16 @@ pub fn needs_update(
     later(last.at, repeat) <= now
 }
 
+/// The receiver and key of every group `routes` put `alert` in.
+pub(crate) fn group_keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
+    let labels = alert.labels();
+    routes
+        .matches(labels)
+        .into_iter()
+        .map(|route| (route.receiver().to_owned(), GroupKey::of(route, labels).0))
+        .collect()
+}
+
 /// `at` plus `by`, or the end of time when that overflows.
 pub(crate) fn later(at: Timestamp, by: Duration) -> Timestamp {
     at.checked_add(by).unwrap_or(Timestamp::MAX)
@@ -236,13 +246,6 @@ impl Groups {
             }
             group.alerts.insert(alert.fingerprint(), alert.clone());
         }
-    }
-
-    /// The receiver and key of every group `routes` put `alert` in.
-    pub fn keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
-        let labels = alert.labels();
-        let groups = routes.matches(labels).into_iter();
-        groups.map(|route| (route.receiver().to_owned(), GroupKey::of(route, labels).0)).collect()
     }
 
     /// Whether the group `key` exists.
