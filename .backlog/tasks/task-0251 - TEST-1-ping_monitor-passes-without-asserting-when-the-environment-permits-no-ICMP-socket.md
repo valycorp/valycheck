@@ -1,10 +1,10 @@
 ---
 id: TASK-0251
 title: 'TEST-1: ping_monitor passes without asserting when the environment permits no ICMP socket'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:47'
 labels:
   - code-review-rust
   - test
@@ -29,5 +29,12 @@ dedup_key: 'TEST-1:tests/e2e/kinds.rs:ping_monitor'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test does not pass silently: either it always asserts something that holds without a socket (the ping monitor is started, and a beat carrying the `not permitted` reason is stored with health Down), or it returns early only after asserting that the reason is the capability error, and says so in a way the report shows
+- [x] #1 The test does not pass silently: either it always asserts something that holds without a socket (the ping monitor is started, and a beat carrying the `not permitted` reason is stored with health Down), or it returns early only after asserting that the reason is the capability error, and says so in a way the report shows
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+tests/e2e/kinds.rs: without an ICMP socket the test asserts the beat is down with the capability error (ping_group_range and CAP_NET_RAW in the reason), expects Down beats and the logged transition through the harness, and prints that the path was verified down, not up. That branch was exercised on this host by temporarily forcing the check's capability error (reverted).
+<!-- SECTION:NOTES:END -->

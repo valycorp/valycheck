@@ -1,10 +1,10 @@
 ---
 id: TASK-0252
 title: 'TEST-17: The example config is run end to end against the public internet and the host''s Docker socket'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:47'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,13 @@ dedup_key: 'TEST-17:tests/e2e/binary.rs:the_example_config_runs_and_serves_metri
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test runs the example config rewritten for the sandbox (hosts, URLs and resolvers replaced by loopback addresses and the Docker `host` by a temporary socket, or every interval lengthened so that no check is due while the test runs) and still reads `examples/valycheck.toml`, so the shipped file stays what is tested
-- [ ] #2 No test under `tests/` opens a connection to a host other than loopback
+- [x] #1 The test runs the example config rewritten for the sandbox (hosts, URLs and resolvers replaced by loopback addresses and the Docker `host` by a temporary socket, or every interval lengthened so that no check is due while the test runs) and still reads `examples/valycheck.toml`, so the shipped file stays what is tested
+- [x] #2 No test under `tests/` opens a connection to a host other than loopback
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+tests/e2e/binary.rs: the_example_config_runs_and_serves_metrics_monitors still reads examples/valycheck.toml and runs it rewritten: every check's URL, host, port and resolver, the [smtp] server and the receivers' webhook URLs point at 127.0.0.1 on a port nothing listens on, and the Docker check at the mock socket fixture. A check kind the rewrite does not know fails the test instead of reaching the network.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0253
 title: 'TEST-31: valycheck backup is documented but never run as a command'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-05 20:47'
 labels:
   - code-review-rust
   - test
@@ -30,6 +30,13 @@ dedup_key: 'TEST-31:tests/cli.rs:valycheck'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test under `tests/` runs `valycheck backup <path>` as a process against a sandbox data directory and asserts that success prints `backed up to <path>` on stdout, nothing on stderr, and exits 0
-- [ ] #2 The same test asserts that an existing destination, a missing database and `--database-url` each exit non-zero with the reason on stderr and nothing on stdout, and that the copy opens as a store
+- [x] #1 A test under `tests/` runs `valycheck backup <path>` as a process against a sandbox data directory and asserts that success prints `backed up to <path>` on stdout, nothing on stderr, and exits 0
+- [x] #2 The same test asserts that an existing destination, a missing database and `--database-url` each exit non-zero with the reason on stderr and nothing on stdout, and that the copy opens as a store
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+tests/cli.rs: backup_copies_the_database_as_a_command runs valycheck backup as a process: the missing positional (usage, exit 2), a missing database, a successful copy (stdout, empty stderr, exit 0, the copy opens as a store and holds the admin account), an existing destination and --database-url (reason on stderr, nothing on stdout, exit 1). src/backup.rs needed no change.
+<!-- SECTION:NOTES:END -->

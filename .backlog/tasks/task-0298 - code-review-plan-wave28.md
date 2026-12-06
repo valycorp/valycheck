@@ -1,10 +1,10 @@
 ---
 id: TASK-0298
 title: 'code-review-plan-wave28'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 01:10'
 labels:
   - code-review-wave
 dependencies:
@@ -41,4 +41,8 @@ ping_monitor passes without asserting when the environment permits no ICMP socke
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0297 (src/backup.rs, tests/cli.rs)
+
+Branch: code-review/TASK-0298
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0298
+
 <!-- SECTION:NOTES:END -->
