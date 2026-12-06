@@ -315,11 +315,7 @@ mod tests {
     use valycheck_core::Monitor;
 
     use super::*;
-    use crate::RouteDef;
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
+    use crate::{RouteDef, test_support::at};
 
     fn fps(n: &[u64]) -> Set<Fingerprint> {
         n.iter().copied().map(Fingerprint::from_stored).collect()

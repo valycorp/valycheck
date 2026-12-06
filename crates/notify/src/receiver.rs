@@ -305,19 +305,11 @@ impl TryFrom<ReceiverDef> for NamedReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[derive(Debug, Deserialize)]
-    struct File {
-        receiver: Vec<NamedReceiver>,
-    }
-
-    fn parse(toml: &str) -> Result<Vec<NamedReceiver>, String> {
-        toml::from_str::<File>(toml).map(|f| f.receiver).map_err(|e| e.to_string())
-    }
+    use crate::test_support::receivers;
 
     #[test]
     fn every_receiver_kind_parses() {
-        let receivers = parse(
+        let receivers = receivers(
             r#"
 [[receiver]]
 name = "mail"
@@ -367,7 +359,7 @@ alertmanager = { url = "http://alertmanager:9093" }
             ("name = \"x\"\nwebhook = { url = \"hooks.example.com\" }", "invalid URL"),
             ("name = \"x\"\nslack = { url = \"https://h\" }", "unknown field `slack`"),
         ] {
-            let err = parse(&format!("[[receiver]]\n{toml}")).unwrap_err();
+            let err = receivers(&format!("[[receiver]]\n{toml}")).unwrap_err();
             assert!(err.contains(needle), "{toml}: {err}");
         }
     }
@@ -394,10 +386,11 @@ alertmanager = { url = "http://alertmanager:9093" }
     #[test]
     fn debug_shows_a_urls_scheme_and_host_only() {
         let url = "https://bot:hunter2@hooks.example.com:8443/T0K3N/x?key=s3cret#frag";
-        let [hook] = parse(&format!("[[receiver]]\nname = \"h\"\nwebhook = {{ url = \"{url}\" }}"))
-            .unwrap()
-            .try_into()
-            .unwrap();
+        let [hook] =
+            receivers(&format!("[[receiver]]\nname = \"h\"\nwebhook = {{ url = \"{url}\" }}"))
+                .unwrap()
+                .try_into()
+                .unwrap();
         let Receiver::Webhook(webhook) = hook.receiver() else { panic!("{hook:?}") };
         assert_eq!(webhook.url.as_str(), url);
         assert_eq!(format!("{:?}", webhook.url), "HttpUrl(https://hooks.example.com:8443)");

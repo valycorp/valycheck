@@ -111,16 +111,12 @@ impl Notifier for AlertmanagerNotifier {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
     use serde_json::json;
 
     use super::*;
     use crate::http::fixture;
-    use crate::{GroupKey, NamedReceiver, Receiver};
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
+    use crate::test_support::{at, parse};
+    use crate::{GroupKey, Receiver};
 
     fn alert(monitor: &str, ended: Option<Timestamp>) -> Alert {
         let labels = Labels::from([
@@ -142,14 +138,9 @@ mod tests {
     }
 
     fn receiver(url: &str, extra: &str) -> Result<AlertmanagerReceiver, String> {
-        #[derive(Debug, Deserialize)]
-        struct File {
-            receiver: Vec<NamedReceiver>,
-        }
         let toml =
             format!("[[receiver]]\nname = \"am\"\nalertmanager = {{ url = \"{url}\"{extra} }}");
-        let mut file: File = toml::from_str(&toml).map_err(|e| e.to_string())?;
-        match file.receiver.remove(0).receiver {
+        match parse(&toml)? {
             Receiver::Alertmanager(am) => Ok(am),
             other => Err(format!("not an alertmanager receiver: {other:?}")),
         }

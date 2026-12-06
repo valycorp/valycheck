@@ -610,6 +610,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::test_support::labels;
 
     #[derive(Debug, Deserialize)]
     struct File {
@@ -621,10 +622,6 @@ mod tests {
     fn tree(toml: &str) -> Result<RouteTree, String> {
         let file: File = toml::from_str(toml).map_err(|e| e.to_string())?;
         RouteTree::new(file.route, &RECEIVERS.into_iter().collect()).map_err(|e| e.to_string())
-    }
-
-    fn labels(pairs: &[(&str, &str)]) -> Labels {
-        pairs.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()
     }
 
     /// A tree exercising nesting, `continue`, `!=` and a default route.
