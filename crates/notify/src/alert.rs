@@ -259,6 +259,7 @@ mod tests {
     use valycheck_core::{Health, Labels, Monitor, Outcome, Verdict, step};
 
     use super::*;
+    use crate::test_support::{at, labels};
 
     fn monitor() -> Monitor {
         let toml = r#"
@@ -269,14 +270,6 @@ labels = { team = "core", env = "prod" }
 check = { tcp = { host = "api", port = 443 } }
 "#;
         toml::from_str(toml).unwrap()
-    }
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
-
-    fn labels(pairs: &[(&str, &str)]) -> Labels {
-        pairs.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()
     }
 
     #[test]
@@ -311,6 +304,16 @@ check = { tcp = { host = "api", port = 443 } }
         }
         let annotated = Alert::firing(&monitor(), at(0)).with_annotation("description", "x");
         assert_eq!(annotated.fingerprint(), Alert::firing(&monitor(), at(5)).fingerprint());
+    }
+
+    #[test]
+    fn with_annotation_adds_one_and_replaces_one_of_the_same_name() {
+        let alert = Alert::firing(&monitor(), at(0)).with_annotation("description", "first");
+        assert_eq!(alert.annotations()["description"], "first");
+        assert_eq!(alert.annotations()["summary"], "api is down");
+        let alert = alert.with_annotation("description", "second");
+        assert_eq!(alert.annotations().len(), 2);
+        assert_eq!(alert.annotations()["description"], "second");
     }
 
     #[test]

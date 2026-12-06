@@ -418,7 +418,7 @@ impl TryFrom<WindowDef> for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MatchOp;
+    use crate::{MatchOp, test_support::labels};
 
     fn window(toml: &str) -> Result<Window, String> {
         toml::from_str(toml).map_err(|e| e.to_string())
@@ -426,10 +426,6 @@ mod tests {
 
     fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
-    }
-
-    fn labels(pairs: &[(&str, &str)]) -> Labels {
-        pairs.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()
     }
 
     /// Whether `window` is active at each of `times`.
@@ -462,6 +458,24 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
         let windows: Windows = std::iter::once(w).collect();
         assert_eq!(windows.covering(&labels(&[]), at("2026-01-01T12:00Z")).unwrap().name(), "all");
         assert!(windows.covering(&labels(&[]), at("2026-01-03T12:00Z")).is_none());
+    }
+
+    #[test]
+    fn windows_iterate_in_order_and_say_whether_they_hold_none() {
+        let (start, end) = (at("2026-01-01T00:00Z"), at("2026-01-02T00:00Z"));
+        let windows: Windows = ["first", "second"]
+            .into_iter()
+            .map(|name| Window::once(name, Vec::new(), start, end).unwrap())
+            .collect();
+        let by_iter: Vec<String> = windows.iter().map(|w| w.name().to_owned()).collect();
+        assert_eq!(by_iter, ["first", "second"]);
+        let mut by_ref = Vec::new();
+        for window in &windows {
+            by_ref.push(window.name().to_owned());
+        }
+        assert_eq!(by_ref, ["first", "second"]);
+        assert!(Windows::default().is_empty());
+        assert!(!windows.is_empty());
     }
 
     /// A window every day at `time` for `length` in New York, where in
