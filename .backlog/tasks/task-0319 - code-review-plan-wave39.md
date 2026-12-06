@@ -1,10 +1,10 @@
 ---
 id: TASK-0319
 title: 'code-review-plan-wave39'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 15:05'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:18'
 labels:
   - code-review-wave
 dependencies:
@@ -38,4 +38,8 @@ SIGHUP reload completeness: the two root-crate halves of TASK-0288. Removed rece
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0320 (src/app/alerting.rs), TASK-0321 (src/app.rs), TASK-0323 (src/app.rs)
+
+Branch: code-review/TASK-0319
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0319
+
 <!-- SECTION:NOTES:END -->

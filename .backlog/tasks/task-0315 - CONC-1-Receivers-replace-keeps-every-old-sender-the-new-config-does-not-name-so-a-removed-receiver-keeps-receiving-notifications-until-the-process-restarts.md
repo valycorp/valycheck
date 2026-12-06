@@ -1,10 +1,10 @@
 ---
 id: TASK-0315
 title: 'CONC-1: Receivers::replace keeps every old sender the new config does not name, so a removed receiver keeps receiving notifications until the process restarts'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 09:00'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:17'
 labels:
   - code-review-rust
   - concurrency
@@ -33,7 +33,14 @@ dedup_key: 'CONC-1:src/app/alerting.rs:Receivers::replace'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After a reload that removes a receiver, the running receiver registry no longer names it: a notification for a group routed only to the new receivers is not sent to the removed one.
-- [ ] #2 A receiver still named by the routes in force during the swap (a group flushing between the sender swap and set_routes) is not lost.
-- [ ] #3 A test reloads the receivers with one removed and checks it is gone once the new routes are in place.
+- [x] #1 After a reload that removes a receiver, the running receiver registry no longer names it: a notification for a group routed only to the new receivers is not sent to the removed one.
+- [x] #2 A receiver still named by the routes in force during the swap (a group flushing between the sender swap and set_routes) is not lost.
+- [x] #3 A test reloads the receivers with one removed and checks it is gone once the new routes are in place.
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in wave TASK-0319. DispatchHandle::set_routes now returns only once the dispatcher has regrouped by the new routes (an ack over a oneshot, crates/notify/src/dispatch.rs). Alerts::reload installs old+new senders (Receivers::replace, unchanged), awaits set_routes, then Receivers::retain drops every sender the new config does not name. AC2: the union is in force for the whole window until the dispatcher has regrouped, covered by the existing test a_reload_keeps_the_dropped_receivers_and_sends_count_by_receiver. AC3: a_reload_drops_a_removed_receiver_once_the_new_routes_are_in_place (src/app/alerting.rs). A send the dispatcher started under the old routes but whose task had not yet looked its receiver up when retain runs fails as an unknown receiver; documented on Receivers::retain (the operator removed that receiver).
+<!-- SECTION:NOTES:END -->
