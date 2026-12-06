@@ -1,10 +1,10 @@
 ---
 id: TASK-0325
 title: 'code-review-plan-wave44'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 15:57'
-updated_date: '2026-12-06 15:57'
+updated_date: '2026-12-06 16:03'
 labels:
   - code-review-wave
 dependencies:
@@ -39,4 +39,8 @@ Make the SQLite admin password-hash CHECK case-sensitive like the store and Post
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0325
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0325
+
 <!-- SECTION:NOTES:END -->
