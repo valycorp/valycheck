@@ -1,10 +1,10 @@
 ---
 id: TASK-0240
 title: 'CL-3: A file monitor that left the config is stored Paused before its task has stopped, so a last beat can overwrite the pause'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:22'
 labels:
   - code-review-rust
   - cognitive-load
@@ -29,6 +29,13 @@ dedup_key: 'CL-3:src/scheduler.rs:sync_file_monitors'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A removed file monitor is stored `Paused` only once its task has stopped: the `Remove` command is sent and applied first (the supervisor's `stop` already waits for the task to end) and the state is written after, or the supervisor writes it as it stops the task
-- [ ] #2 A reload test removes a monitor whose task stores a beat while the reload is being applied and asserts the stored state is `Paused` afterwards
+- [x] #1 A removed file monitor is stored `Paused` only once its task has stopped: the `Remove` command is sent and applied first (the supervisor's `stop` already waits for the task to end) and the state is written after, or the supervisor writes it as it stops the task
+- [x] #2 A reload test removes a monitor whose task stores a beat while the reload is being applied and asserts the stored state is `Paused` afterwards
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in wave TASK-0296: a file monitor that left the config now comes back as Command::Pause, which stops the task (the supervisor's stop waits for it to end) and only then stores Paused. sync_at_startup stores the pause itself, nothing running yet. The Repo trait gained set_state for the supervisor to write it.
+<!-- SECTION:NOTES:END -->

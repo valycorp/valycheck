@@ -1,10 +1,10 @@
 ---
 id: TASK-0239
 title: 'CL-3: A monitor whose stored health cannot be read is started from an invented Up, which un-pauses a paused monitor'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:22'
 labels:
   - code-review-rust
   - cognitive-load
@@ -29,6 +29,7 @@ dedup_key: 'CL-3:src/scheduler.rs:restore'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A monitor task whose stored health cannot be read runs no check from an assumed state: the read is retried with a bounded backoff until it succeeds or the task is cancelled, or the task fails and is started again after `RESTART_BACKOFF`
-- [ ] #2 A scheduler test with a `Repo` whose `state()` fails once asserts that no check runs and no beat is stored before the read succeeds, and that a monitor stored `Paused` is still `Paused` afterwards
+- [x] #1 A monitor task whose stored health cannot be read runs no check from an assumed state: the read is retried with a bounded backoff until it succeeds or the task is cancelled, or the task fails and is started again after `RESTART_BACKOFF`
+- [x] #2 A scheduler test with a `Repo` whose `state()` fails once asserts that no check runs and no beat is stored before the read succeeds, and that a monitor stored `Paused` is still `Paused` afterwards
+
 <!-- AC:END -->

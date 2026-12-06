@@ -1,10 +1,10 @@
 ---
 id: TASK-0241
 title: 'READ-7: Forwarder::hand ends in a wildcard arm over Event without saying which events it ignores'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:22'
 labels:
   - code-review-rust
   - readability
@@ -29,5 +29,6 @@ dedup_key: 'READ-7:src/app/alerting.rs:Forwarder::hand'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `hand` matches the ignored shapes by name (`Event::Beat`, and the `State` events for the other healths), or keeps a wildcard with a comment that names what it ignores
+- [x] #1 `hand` matches the ignored shapes by name (`Event::Beat`, and the `State` events for the other healths), or keeps a wildcard with a comment that names what it ignores
+
 <!-- AC:END -->

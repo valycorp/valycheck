@@ -1,10 +1,10 @@
 ---
 id: TASK-0248
 title: 'ASYNC-5: Resync and the file-monitor sync read the store once per monitor, serially'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:22'
 labels:
   - code-review-rust
   - async
@@ -30,6 +30,13 @@ dedup_key: 'ASYNC-5:src/app/alerting.rs:Forwarder::resync'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Forwarder::resync` no longer awaits one store read per monitor in sequence: one query returns the health of every monitor, or the reads run concurrently under a fixed limit (the dispatch calls may stay ordered)
-- [ ] #2 `sync_at_startup` and `sync_file_monitors` read the states they need without one awaited query per monitor
+- [x] #1 `Forwarder::resync` no longer awaits one store read per monitor in sequence: one query returns the health of every monitor, or the reads run concurrently under a fixed limit (the dispatch calls may stay ordered)
+- [x] #2 `sync_at_startup` and `sync_file_monitors` read the states they need without one awaited query per monitor
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in wave TASK-0296: one query, Store::states (crates/store/src/beats.rs), read through Repo::states, replaces the per-monitor reads in Forwarder::resync, sync_at_startup and sync_file_monitors; resync's three reads run under tokio::join!.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0236
 title: 'CONC-8: Alert forwarder drops a transition when the monitor cannot be read from the store, with no resync'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:22'
 labels:
   - code-review-rust
   - concurrency
@@ -29,6 +29,7 @@ dedup_key: 'CONC-8:src/app/alerting.rs:Forwarder::hand'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A transition that cannot be handed on because the store could not be read is not dropped: it is retried with a bounded backoff, or followed by a resync that is retried until it succeeds, and a loss that still happens is counted in `valycheck_alerting_missed_events_total`
-- [ ] #2 A test covers a store read failure on the transition path and asserts that a monitor stored down still ends with an open alert
+- [x] #1 A transition that cannot be handed on because the store could not be read is not dropped: it is retried with a bounded backoff, or followed by a resync that is retried until it succeeds, and a loss that still happens is counted in `valycheck_alerting_missed_events_total`
+- [x] #2 A test covers a store read failure on the transition path and asserts that a monitor stored down still ends with an open alert
+
 <!-- AC:END -->
