@@ -21,7 +21,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use valycheck_store::{Database, Store};
 
-use crate::config::Settings;
+use crate::{config::Settings, store::open_existing_sqlite};
 
 /// Why backups are refused with a Postgres store.
 const NOT_POSTGRES: &str = "backups are made of the SQLite store only; \
@@ -54,24 +54,6 @@ pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>
     let result = store.backup(dest).await;
     store.close().await;
     Ok(result?)
-}
-
-/// Opens the SQLite database at `path` for a command that works on an
-/// existing one: the open itself fails on a missing file instead of
-/// creating it, so no separate existence check can race it.
-///
-/// # Errors
-///
-/// When there is no database at `path`, `path` cannot be inspected (the
-/// I/O error is named), or the store cannot be opened.
-pub async fn open_existing_sqlite(path: &Path) -> Result<Store, Box<dyn Error>> {
-    let opened = Store::open_existing(path).await;
-    // Only explains a failed open; nothing is opened on what it finds.
-    opened.map_err(|e| match path.try_exists() {
-        Ok(false) => format!("no database at {}", path.display()).into(),
-        Err(io) => format!("cannot look for the database {}: {io}", path.display()).into(),
-        Ok(true) => e.into(),
-    })
 }
 
 /// Refuses scheduled backups of a Postgres store, at startup rather than
@@ -272,28 +254,6 @@ mod tests {
         ] {
             assert!(!is_partial(other), "{other}");
         }
-    }
-
-    #[tokio::test]
-    async fn an_existing_database_open_creates_nothing_and_names_why_it_failed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join(DB_FILE);
-        let err = open_existing_sqlite(&missing).await.unwrap_err().to_string();
-        assert!(err.contains("no database"), "{err}");
-        assert!(!missing.exists());
-
-        // Under a regular file the path cannot be inspected: that is said,
-        // not reported as a missing database.
-        let not_a_dir = tmp.path().join("file");
-        std::fs::write(&not_a_dir, "").unwrap();
-        let err = open_existing_sqlite(&not_a_dir.join(DB_FILE)).await.unwrap_err().to_string();
-        assert!(
-            err.contains("cannot look for the database") && !err.contains("no database"),
-            "{err}"
-        );
-
-        Store::open(&missing).await.unwrap().close().await;
-        open_existing_sqlite(&missing).await.unwrap().close().await;
     }
 
     #[tokio::test]

@@ -21,7 +21,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use valycheck_notify::Clock;
-use valycheck_store::{Database, Store};
+use valycheck_store::Store;
 use valycheck_web::{AppState, AuthConfig, Metrics};
 
 use self::{
@@ -34,6 +34,7 @@ use crate::{
     jobs,
     maintenance::Maintenance,
     scheduler::{self, Checks, Handle, Scheduler},
+    store::open_store,
 };
 
 /// Runs valycheck until SIGINT or SIGTERM.
@@ -170,23 +171,6 @@ async fn stop<S: NextSignal>(
     early.map_or_else(|| drained.unwrap_or(Ok(())), Err)
 }
 
-/// Opens the store `settings` name, creating the data directory for a
-/// SQLite file first.
-///
-/// # Errors
-///
-/// When the directory cannot be created or the store cannot be opened.
-pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
-    let database = settings.database();
-    if let Database::Sqlite(_) = &database {
-        let dir = &settings.data_dir;
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
-    }
-    Ok(Store::connect(&database).await?)
-}
-
 /// What [`run`] builds before it starts the tasks around them.
 struct Parts {
     metrics: Metrics,
@@ -309,21 +293,6 @@ mod tests {
     use tracing_subscriber::util::SubscriberInitExt as _;
 
     use super::*;
-
-    #[tokio::test]
-    async fn a_data_directory_that_cannot_be_created_is_named() {
-        let tmp = tempfile::tempdir().unwrap();
-        let not_a_dir = tmp.path().join("file");
-        std::fs::write(&not_a_dir, "").unwrap();
-        let data_dir = not_a_dir.join("data");
-        let flag = format!("--data-dir={}", data_dir.display());
-        let mut settings =
-            <Settings as clap::Parser>::try_parse_from(["valycheck", &flag]).unwrap();
-        settings.database_url = None;
-        let err = open_store(&settings).await.unwrap_err().to_string();
-        let expected = format!("cannot create data directory {}: ", data_dir.display());
-        assert!(err.starts_with(&expected), "{err}");
-    }
 
     /// A [`NextSignal`] the test feeds: each value sent is the next signal,
     /// and with none it waits, as it would for no signal to arrive.
