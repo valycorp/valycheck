@@ -5,6 +5,8 @@
 //! pages with navigation also load htmx and its SSE extension; a page opts
 //! into live updates with `hx-ext="sse"` and `sse-connect`.
 
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Markup, html};
 
 use crate::assets;
@@ -116,6 +118,16 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
     }
 }
 
+/// A page answered with `Cache-Control: no-store`: one that shows a
+/// credential in the clear, such as a new API token or new recovery codes,
+/// so the browser keeps no copy of it in its history or its back-forward
+/// cache.
+pub(crate) fn no_store(page: impl IntoResponse) -> Response {
+    let mut response = page.into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 fn nav() -> Markup {
     html! {
         nav aria-label="Main" {
@@ -158,9 +170,10 @@ fn nav() -> Markup {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use axum::http::{StatusCode, header};
     use maud::html;
 
-    use super::{Flash, FlashKind, page};
+    use super::{Flash, FlashKind, no_store, page};
     use crate::assets::{self, HTMX, HTMX_SSE, STYLESHEETS, THEME_JS};
 
     /// The page as reviewable text: one tag per line, and the asset versions
@@ -198,5 +211,14 @@ pub(crate) mod tests {
         }
         assert_eq!(FlashKind::Success.role(), "status");
         assert_eq!(FlashKind::Error.role(), "alert");
+    }
+
+    #[test]
+    fn a_page_that_must_not_be_stored_says_so_in_its_headers() {
+        let content = html! { p { "Recovery codes" } };
+        let response = no_store((StatusCode::OK, page("Recovery codes", None, &content)));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers().get_all(header::CACHE_CONTROL).iter().count(), 1);
     }
 }

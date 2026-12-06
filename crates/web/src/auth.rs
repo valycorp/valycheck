@@ -194,12 +194,13 @@ async fn is_admin(session: &Session) -> Result<bool, Failure> {
 }
 
 /// Why a handler gave up, answered as an error page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Failure {
     /// The page does not exist (setup, once the admin does).
     NotFound,
-    /// The store or a blocking task failed.
-    Internal,
+    /// The store or a blocking task failed: the `500` page, its cause logged
+    /// by [`views::internal`].
+    Internal((StatusCode, Markup)),
 }
 
 impl IntoResponse for Failure {
@@ -208,20 +209,16 @@ impl IntoResponse for Failure {
             Self::NotFound => {
                 views::error_page(StatusCode::NOT_FOUND, "There is no page at this address.")
             }
-            Self::Internal => views::error_page(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong on our side.",
-            ),
+            Self::Internal(answer) => answer,
         }
         .into_response()
     }
 }
 
-/// [`Failure::Internal`], for `map_err`. The cause is logged here, where
-/// the error is handled, and not shown: it may name database internals.
+/// [`Failure::Internal`], for `map_err`. The cause is logged, not shown: it
+/// may name database internals.
 fn internal(cause: impl Display) -> Failure {
-    tracing::error!(error = %cause, "auth request failed");
-    Failure::Internal
+    Failure::Internal(views::internal("auth request failed", cause))
 }
 
 /// Where the current time comes from: the system clock, or a fixed one in

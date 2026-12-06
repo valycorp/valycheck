@@ -6,6 +6,7 @@ use maud::{Markup, html};
 use valycheck_notify::{Matcher, Schedule, Window, Windows};
 use valycheck_store::StoredWindow;
 
+use super::format_minute;
 use super::layout::{self, Flash};
 use crate::maintenance::{PATH, WindowForm};
 
@@ -117,8 +118,8 @@ fn stored_row(id: i64, window: &StoredWindow, now: Timestamp) -> Markup {
             td { (state(active, window.ends_at <= now)) }
             td.name { (window.name) }
             td { (matchers(&window.matchers)) }
-            td.time { (format_time(window.starts_at)) }
-            td.time { (format_time(window.ends_at)) }
+            td.time { (format_minute(window.starts_at)) }
+            td.time { (format_minute(window.ends_at)) }
             td {
                 form method="post" action={ "/maintenance/" (id) "/delete" } {
                     button.btn type="submit" data-variant="destructive" data-size="sm" {
@@ -167,10 +168,6 @@ fn add_form(form: &WindowForm) -> Markup {
             }
         }
     }
-}
-
-fn format_time(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 #[cfg(test)]

@@ -1,10 +1,10 @@
 //! The API tokens page: the tokens, a form to make one, and a token just
 //! made, shown once.
 
-use jiff::Timestamp;
 use maud::{Markup, html};
 use valycheck_store::{ApiToken, Scope};
 
+use super::format_minute;
 use super::layout::{self, Flash};
 use crate::tokens::{PATH, Plain, TokenForm};
 
@@ -74,10 +74,10 @@ fn row(token: &ApiToken) -> Markup {
                     " "
                 }
             }
-            td.time { (format_time(token.created_at)) }
+            td.time { (format_minute(token.created_at)) }
             td.time {
                 @match token.last_used_at {
-                    Some(at) => (format_time(at)),
+                    Some(at) => (format_minute(at)),
                     None => "Never",
                 }
             }
@@ -126,8 +126,4 @@ const fn scope_hint(scope: Scope) -> &'static str {
         Scope::Read => "(the JSON API: monitors and alerts)",
         Scope::Metrics => "(the Prometheus endpoints)",
     }
-}
-
-fn format_time(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }

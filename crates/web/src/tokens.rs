@@ -15,7 +15,7 @@ use std::fmt;
 
 use axum::Router;
 use axum::extract::{Form, Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use data_encoding::HEXLOWER;
@@ -170,26 +170,18 @@ impl TokenForm {
     }
 }
 
-/// The store or the random source failed; the cause is logged, not shown.
-fn internal(cause: impl fmt::Display) -> Response {
-    tracing::error!(error = %cause, "tokens page failed");
-    views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
-        .into_response()
-}
-
 /// The page, answered with `status`. It never goes to a cache: it may show a
 /// token in the clear.
 async fn render(state: &AppState, page: view::Page<'_>, status: StatusCode) -> Response {
     match state.store.tokens().await {
         Ok(tokens) => show(&tokens, &page, status),
-        Err(e) => internal(e),
+        Err(e) => views::internal("cannot list the API tokens", e).into_response(),
     }
 }
 
-/// The page over `tokens`, never cached: it may show a new token.
+/// The page over `tokens`, never stored: it may show a new token.
 fn show(tokens: &[ApiToken], page: &view::Page<'_>, status: StatusCode) -> Response {
-    let headers = [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))];
-    (status, headers, view::page(tokens, page)).into_response()
+    views::no_store((status, view::page(tokens, page)))
 }
 
 /// `GET /tokens`.
@@ -221,11 +213,11 @@ async fn create(
     // before it is shown, as it is shown only once.
     let mut tokens = match state.store.tokens().await {
         Ok(tokens) => tokens,
-        Err(e) => return internal(e),
+        Err(e) => return views::internal("cannot list the API tokens", e).into_response(),
     };
     let plain = match Plain::generate() {
         Ok(plain) => plain,
-        Err(e) => return internal(e),
+        Err(e) => return views::internal("cannot make an API token", e).into_response(),
     };
     let new = NewToken {
         name: form.name.trim().to_owned(),
@@ -235,7 +227,7 @@ async fn create(
     };
     let id = match state.store.insert_token(&new).await {
         Ok(id) => id,
-        Err(e) => return internal(e),
+        Err(e) => return views::internal("cannot store an API token", e).into_response(),
     };
     let flash = Flash::new(
         FlashKind::Success,
@@ -256,7 +248,7 @@ async fn revoke(State(state): State<AppState>, Path(id): Path<i64>) -> Response 
         Ok(false) => {
             views::error_page(StatusCode::NOT_FOUND, "There is no such token.").into_response()
         }
-        Err(e) => internal(e),
+        Err(e) => views::internal("cannot revoke an API token", e).into_response(),
     }
 }
 

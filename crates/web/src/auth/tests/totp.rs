@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 
 use super::{App, PASSWORD, body, form_post, location, refused_after_checking, session_cookie};
 use crate::auth::AuthConfig;
@@ -232,6 +232,7 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     let right = format!("code={}", code(&secret, now()));
     let response = app.post("/account/totp/confirm", &right, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let codes = recovery_codes(&body(response).await);
     assert_eq!(codes.len(), RECOVERY_CODES);
     let stored = app.store.totp().await.unwrap().unwrap();
@@ -272,6 +273,7 @@ async fn regenerating_recovery_codes_replaces_the_old_ones() {
     let response =
         app.post("/account/totp/recovery", &format!("code={RECOVERY}"), Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let codes = recovery_codes(&body(response).await);
     assert_eq!(codes.len(), RECOVERY_CODES);
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 10);

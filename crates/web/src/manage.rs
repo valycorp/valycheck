@@ -45,14 +45,15 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 /// Why a request was not carried out, answered as an error page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Failure {
     /// No monitor has the id.
     NotFound,
     /// The monitor comes from `valycheck.toml`; the reason says what to do.
     FromFile(&'static str),
-    /// The store or the system's random source failed; the cause is logged.
-    Internal,
+    /// The store or the system's random source failed: the `500` page, its
+    /// cause logged by [`views::internal`].
+    Internal((StatusCode, Markup)),
     /// The change is stored but the scheduler has stopped. Only for handlers
     /// that store the change before telling the scheduler.
     Stopped,
@@ -63,10 +64,7 @@ impl IntoResponse for Failure {
         match self {
             Self::NotFound => views::error_page(StatusCode::NOT_FOUND, "There is no such monitor."),
             Self::FromFile(reason) => views::error_page(StatusCode::FORBIDDEN, reason),
-            Self::Internal => views::error_page(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong on our side.",
-            ),
+            Self::Internal(answer) => answer,
             Self::Stopped => views::error_page(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The change is saved, but the scheduler is not running; it applies when \
@@ -77,11 +75,10 @@ impl IntoResponse for Failure {
     }
 }
 
-/// [`Failure::Internal`], for `map_err`, with the cause logged. The cause is
-/// not shown: it may name database internals.
+/// [`Failure::Internal`], for `map_err`: the cause is logged, not shown, as
+/// it may name database internals.
 fn internal<E: std::fmt::Display>(cause: E) -> Failure {
-    tracing::error!(error = %cause, "monitor management failed");
-    Failure::Internal
+    Failure::Internal(views::internal("monitor management failed", cause))
 }
 
 impl From<SchedulerStopped> for Failure {

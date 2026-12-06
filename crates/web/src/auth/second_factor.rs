@@ -175,7 +175,8 @@ async fn account(
     session: &Session,
     flash: Option<&Flash>,
 ) -> Result<Markup, Failure> {
-    let admin = state.store.admin().await.map_err(internal)?.ok_or(Failure::Internal)?;
+    let admin =
+        state.store.admin().await.map_err(internal)?.ok_or_else(|| internal("no admin account"))?;
     if state.store.totp().await.map_err(internal)?.is_some() {
         let left = state.store.recovery_codes_left().await.map_err(internal)?;
         return Ok(views::account::page_for(
@@ -246,7 +247,8 @@ async fn confirm(
     if !enabled {
         return Ok(Redirect::to("/account").into_response());
     }
-    Ok(views::account::recovery_codes(&codes).into_response())
+    // Shown once, so the page is never stored.
+    Ok(views::no_store(views::account::recovery_codes(&codes)))
 }
 
 /// The stored second factor once `typed` proves it, checked and
@@ -316,5 +318,6 @@ async fn regenerate(
     if !state.store.replace_recovery_codes(totp.secret.expose(), &hashes).await.map_err(internal)? {
         return Ok(Redirect::to("/account").into_response());
     }
-    Ok(views::account::recovery_codes(&codes).into_response())
+    // Shown once, so the page is never stored.
+    Ok(views::no_store(views::account::recovery_codes(&codes)))
 }

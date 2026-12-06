@@ -103,14 +103,6 @@ impl WindowForm {
     }
 }
 
-/// The store failed; the cause may name database internals, so it is
-/// logged, not shown.
-fn internal(cause: impl fmt::Display) -> Response {
-    tracing::error!(error = %cause, "maintenance page failed");
-    views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
-        .into_response()
-}
-
 /// The page with `form` and `flash`, answered with `status`.
 async fn render(
     state: &AppState,
@@ -120,7 +112,9 @@ async fn render(
 ) -> Response {
     let stored = match state.store.windows().await {
         Ok(stored) => stored,
-        Err(e) => return internal(e),
+        Err(e) => {
+            return views::internal("cannot list the maintenance windows", e).into_response();
+        }
     };
     let file = match &state.maintenance {
         Some(control) => control.file_windows().await,
@@ -146,7 +140,7 @@ async fn create(State(state): State<AppState>, Form(form): Form<WindowForm>) -> 
         }
     };
     if let Err(e) = state.store.insert_window(&stored).await {
-        return internal(e);
+        return views::internal("cannot store a maintenance window", e).into_response();
     }
     refresh(&state).await
 }
@@ -163,7 +157,9 @@ async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Response 
             )
             .into_response();
         }
-        Err(e) => return internal(e),
+        Err(e) => {
+            return views::internal("cannot delete a maintenance window", e).into_response();
+        }
     }
     refresh(&state).await
 }

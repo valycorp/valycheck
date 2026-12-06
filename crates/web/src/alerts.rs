@@ -116,11 +116,6 @@ pub(crate) fn routes() -> Router<AppState> {
 
 type Answer = Result<Markup, (StatusCode, Markup)>;
 
-fn internal(e: &valycheck_store::Error) -> (StatusCode, Markup) {
-    tracing::error!(error = %e, "cannot render an alerting page");
-    views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
-}
-
 /// Firing, recently resolved and the history, as stored.
 async fn read_alerts(store: &Store) -> valycheck_store::Result<Alerts> {
     Ok(Alerts {
@@ -132,7 +127,9 @@ async fn read_alerts(store: &Store) -> valycheck_store::Result<Alerts> {
 
 /// `GET /alerts`: firing, resolved and the history.
 async fn alerts(State(state): State<AppState>) -> Answer {
-    let alerts = read_alerts(&state.store).await.map_err(|e| internal(&e))?;
+    let alerts = read_alerts(&state.store)
+        .await
+        .map_err(|e| views::internal("cannot render the alerts page", e))?;
     Ok(view::page(&alerts, Timestamp::now()))
 }
 
@@ -203,7 +200,10 @@ async fn card(
 async fn receivers(State(state): State<AppState>) -> Answer {
     let mut cards = Vec::with_capacity(state.receivers.len());
     for receiver in state.receivers.iter() {
-        cards.push(card(&state.store, receiver, None).await.map_err(|e| internal(&e))?);
+        let result = card(&state.store, receiver, None)
+            .await
+            .map_err(|e| views::internal("cannot render the receivers page", e));
+        cards.push(result?);
     }
     Ok(view::receivers_page(&cards))
 }
@@ -233,7 +233,9 @@ async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) ->
                 resolved: Vec::new(),
                 error: outcome.as_ref().err().cloned(),
             };
-            state.store.record_send(&record).await.map_err(|e| internal(&e))?;
+            if let Err(e) = state.store.record_send(&record).await {
+                return Err(views::internal("cannot record a test send", e));
+            }
             match outcome {
                 Ok(()) => TestResult::Sent,
                 Err(error) => {
@@ -243,7 +245,9 @@ async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) ->
             }
         }
     };
-    card(&state.store, receiver, Some(result)).await.map_err(|e| internal(&e))
+    card(&state.store, receiver, Some(result))
+        .await
+        .map_err(|e| views::internal("cannot render a receiver's card", e))
 }
 
 #[cfg(test)]
