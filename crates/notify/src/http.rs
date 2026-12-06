@@ -40,7 +40,7 @@ fn client() -> Result<Client, String> {
 /// 2 by default, at most [`Retries::MAX`].
 ///
 /// Only a failure that may pass is retried: no response at all, a 5xx or a
-/// 429. Sends run one at a time in the dispatcher, so retries are kept few.
+/// 429. A dispatcher keeps few sends running at once, so retries are kept few.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "u8")]
 pub struct Retries(u8);

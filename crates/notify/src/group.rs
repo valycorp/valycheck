@@ -251,9 +251,10 @@ impl Groups {
         all.map(|(fp, alert)| (*fp, alert.clone())).collect()
     }
 
-    /// When the next group is due, if any group exists.
-    pub fn next_due(&self) -> Option<Timestamp> {
-        self.groups.values().map(|g| g.next).min()
+    /// When the next group due is due among those of the receivers that are
+    /// not `busy` with a send, if any is.
+    pub fn next_due(&self, busy: &BTreeSet<String>) -> Option<Timestamp> {
+        self.groups.values().filter(|g| !busy.contains(&g.receiver)).map(|g| g.next).min()
     }
 
     /// The groups due at `now`.
@@ -288,15 +289,23 @@ impl Groups {
 
     /// Records that the group `key` was flushed at `now`: `done` when its
     /// receiver has what it needs (sent, or nothing to send), and then the
-    /// resolved alerts leave it. Not done, the same alerts go again next
-    /// time. The next flush is `group_interval` away; a group left empty is
-    /// gone.
-    pub fn flushed(&mut self, key: &GroupKey, done: bool, now: Timestamp) {
+    /// resolved alerts among `told` leave it. Not done, the same alerts go
+    /// again next time. The next flush is `group_interval` away; a group
+    /// left empty is gone.
+    pub fn flushed(
+        &mut self,
+        key: &GroupKey,
+        done: bool,
+        now: Timestamp,
+        told: &BTreeSet<Fingerprint>,
+    ) {
         let Some(group) = self.groups.get_mut(key) else {
             return;
         };
         if done {
-            group.alerts.retain(|_, alert| alert.state() == AlertState::Firing);
+            group
+                .alerts
+                .retain(|fp, alert| alert.state() == AlertState::Firing || !told.contains(fp));
             if group.alerts.is_empty() {
                 self.groups.remove(key);
                 return;
@@ -430,16 +439,16 @@ mod tests {
         );
         let mut groups = Groups::default();
         groups.insert(&tree, &Alert::firing(&monitor("api", "core"), at(0)), at(0));
-        assert_eq!(groups.next_due(), Some(at(30)));
+        assert_eq!(groups.next_due(&Set::new()), Some(at(30)));
         // An alert that started long ago (restored) makes the group due now.
         groups.insert(&tree, &Alert::firing(&monitor("db", "core"), at(-600)), at(10));
-        assert_eq!(groups.next_due(), Some(at(10)));
+        assert_eq!(groups.next_due(&Set::new()), Some(at(10)));
         let key = groups.due(at(10)).remove(0);
-        groups.flushed(&key, true, at(10));
-        assert_eq!(groups.next_due(), Some(at(310)));
+        groups.flushed(&key, true, at(10), &Set::new());
+        assert_eq!(groups.next_due(&Set::new()), Some(at(310)));
         // Once flushed, a new alert waits for the interval.
         groups.insert(&tree, &Alert::firing(&monitor("web", "core"), at(-600)), at(20));
-        assert_eq!(groups.next_due(), Some(at(310)));
+        assert_eq!(groups.next_due(&Set::new()), Some(at(310)));
     }
 
     #[test]
@@ -455,14 +464,24 @@ mod tests {
         let key = groups.due(at(30)).remove(0);
         let batch = groups.batch(&key).unwrap();
         assert_eq!((batch.firing.len(), batch.resolved.len()), (1, 1));
-        groups.flushed(&key, false, at(30));
+        groups.flushed(&key, false, at(30), &Set::new());
         assert_eq!(groups.batch(&key).unwrap().resolved.len(), 1);
-        groups.flushed(&key, true, at(330));
+        groups.flushed(&key, true, at(330), &batch.resolved);
         assert_eq!(groups.batch(&key).unwrap().notification.alerts, std::slice::from_ref(&api));
+        let mut web = Alert::firing(&monitor("web", "core"), at(0));
+        groups.insert(&tree, &web, at(350));
         let mut api = api;
         api.resolve(at(400));
         groups.insert(&tree, &api, at(400));
-        groups.flushed(&key, true, at(630));
-        assert_eq!(groups.next_due(), None);
+        let batch = groups.batch(&key).unwrap();
+        // Resolved after that batch was taken, as while its send ran: the
+        // receiver is not told about it, so it stays for the next flush.
+        web.resolve(at(450));
+        groups.insert(&tree, &web, at(450));
+        groups.flushed(&key, true, at(630), &batch.resolved);
+        assert_eq!(groups.batch(&key).unwrap().notification.alerts, std::slice::from_ref(&web));
+        let batch = groups.batch(&key).unwrap();
+        groups.flushed(&key, true, at(930), &batch.resolved);
+        assert_eq!(groups.next_due(&Set::new()), None);
     }
 }

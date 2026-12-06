@@ -1,9 +1,10 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use serde::Deserialize;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use valycheck_core::Health;
 
@@ -193,11 +194,25 @@ impl Harness {
         origin: Timestamp,
         maintenance: watch::Receiver<Windows>,
     ) -> Self {
+        Self::through(routes, store, origin, maintenance, |recorder| recorder)
+    }
+
+    /// As [`Harness::start`], muting by the windows `maintenance` holds and
+    /// sending through the [`Notifier`] `build` makes of the [`Recorder`];
+    /// what reaches that recorder is what [`Harness::sent`] lists.
+    fn through<N: Notifier>(
+        routes: RouteTree,
+        store: Arc<Memory>,
+        origin: Timestamp,
+        maintenance: watch::Receiver<Windows>,
+        build: impl FnOnce(Arc<Recorder>) -> N,
+    ) -> Self {
         let recorder = Arc::new(Recorder::default());
+        let notifier = build(Arc::clone(&recorder));
         let clock = Clock::starting_at(origin);
         let cancel = CancellationToken::new();
         let (dispatcher, handle) =
-            Dispatcher::new(routes, store.clone(), recorder.clone(), clock, cancel.clone());
+            Dispatcher::new(routes, store.clone(), notifier, clock, cancel.clone());
         let task = tokio::spawn(dispatcher.with_maintenance(maintenance).run());
         Self { handle, cancel, task, recorder, store, clock, start: Instant::now() }
     }
@@ -714,13 +729,39 @@ async fn a_muted_resolution_stays_out_of_a_shared_group() {
     h.stop().await;
 }
 
-/// A [`Notifier`] whose sends never finish; it signals each one started.
+/// A [`Notifier`] whose sends never finish; it signals each one started
+/// and counts them.
 #[derive(Debug, Default)]
-struct Hanging(tokio::sync::Notify);
+struct Hanging(Notify, AtomicUsize);
 
 impl Notifier for Arc<Hanging> {
     async fn notify(&self, _: &Notification) -> Result<(), SendError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
         self.0.notify_one();
+        std::future::pending().await
+    }
+}
+
+/// How long a step that should take no time may take. Under the paused
+/// clock the second passes at once when nothing else is left to run, so a
+/// wait that would never end fails here instead of hanging.
+const A_SECOND: Duration = Duration::from_secs(1);
+
+/// A [`Notifier`] whose send to the receiver `hangs` never finishes and
+/// signals when it starts; every other receiver's is recorded, as a
+/// [`Recorder`] would.
+struct Staller {
+    hangs: String,
+    started: Arc<Notify>,
+    recorder: Arc<Recorder>,
+}
+
+impl Notifier for Arc<Staller> {
+    async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
+        if notification.receiver != self.hangs {
+            return self.recorder.notify(notification).await;
+        }
+        self.started.notify_one();
         std::future::pending().await
     }
 }
@@ -749,6 +790,105 @@ async fn cancelling_abandons_a_send_in_flight() {
     assert_eq!(store.sends.lock().unwrap().len(), 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn cancelling_abandons_every_send_in_flight_unlogged() {
+    let two = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n\
+               [[receiver]]\nname = \"chat\"\nwebhook = { url = \"http://chat\" }\n";
+    // Two receivers, so both groups are sent at once.
+    let tree = routes(&format!(
+        "{two}[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"pager\"\ngroup_wait = \"10s\"\n\
+         [[route]]\nreceiver = \"chat\"\ngroup_wait = \"10s\""
+    ));
+    let store = Arc::new(Memory::default());
+    let notifier = Arc::new(Hanging::default());
+    let cancel = CancellationToken::new();
+    let clock = Clock::starting_at(origin());
+    let (dispatcher, handle) =
+        Dispatcher::new(tree, store.clone(), notifier.clone(), clock, cancel.clone());
+    let task = tokio::spawn(dispatcher.run());
+    let down = |at: Timestamp| Transition { from: Health::Up, to: Health::Down, at };
+    handle.transition(&monitor("db", "db"), down(clock.now())).await.unwrap();
+    handle.transition(&monitor("api", "core"), down(clock.now())).await.unwrap();
+    // Both sends are open together: the second starts in the same flush as the first.
+    notifier.0.notified().await;
+    tokio::time::timeout(A_SECOND, async {
+        while notifier.1.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(notifier.1.load(Ordering::SeqCst), 2);
+    cancel.cancel();
+    tokio::time::timeout(A_SECOND, task).await.unwrap().unwrap();
+    // Neither is logged as a send, failed or not.
+    assert_eq!(store.sends.lock().unwrap().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_receiver_that_never_answers_delays_only_its_own_groups() {
+    let two = "[[receiver]]\nname = \"dead\"\nwebhook = { url = \"http://dead\" }\n\
+               [[receiver]]\nname = \"ok\"\nwebhook = { url = \"http://ok\" }\n";
+    let timing = "group_wait = \"10s\"\ngroup_interval = \"1m\"";
+    // dead's group sorts first, so one flush at a time would reach ok only
+    // once dead's send ended.
+    let tree = routes(&format!(
+        "{two}[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"dead\"\n{timing}\n\
+         [[route]]\nmatch = {{ team = \"core\" }}\nreceiver = \"ok\"\n{timing}"
+    ));
+    let started = Arc::new(Notify::new());
+    let maintenance = watch::channel(Windows::default()).1;
+    let h = Harness::through(tree, Arc::default(), origin(), maintenance, |recorder| {
+        Arc::new(Staller { hangs: "dead".into(), started: Arc::clone(&started), recorder })
+    });
+    h.down(&monitor("db", "db")).await;
+    let api = monitor("api", "core");
+    h.down(&api).await;
+    h.until(11).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
+    // dead's send has started, and never ends: it is open still.
+    tokio::time::timeout(A_SECOND, started.notified()).await.unwrap();
+    // ok keeps hearing about its group.
+    h.up(&api).await;
+    h.until(71).await;
+    assert_eq!(h.sent(), [(10, Firing, names(&["api"])), (70, Resolved, names(&["api"]))]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_is_handled_while_a_send_is_open() {
+    let notifier = Arc::new(Hanging::default());
+    let store = Arc::new(Memory::default());
+    let cancel = CancellationToken::new();
+    let clock = Clock::starting_at(origin());
+    let (dispatcher, handle) = Dispatcher::new(
+        route("group_wait = \"10s\"\ngroup_interval = \"1m\""),
+        store.clone(),
+        notifier.clone(),
+        clock,
+        cancel.clone(),
+    );
+    let task = tokio::spawn(dispatcher.run());
+    let down = |at: Timestamp| Transition { from: Health::Up, to: Health::Down, at };
+    handle.transition(&monitor("api", "core"), down(clock.now())).await.unwrap();
+    // pager's send is open from now on.
+    notifier.0.notified().await;
+    // Another monitor's transition and resolve do not wait for it.
+    let db = monitor("db", "core");
+    let step = handle.transition(&db, down(clock.now()));
+    tokio::time::timeout(A_SECOND, step).await.unwrap().unwrap();
+    let step = handle.resolve(&db.id, clock.now());
+    tokio::time::timeout(A_SECOND, step).await.unwrap().unwrap();
+    // One send at a time per receiver: db's group, due while the first is
+    // open, is not started.
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(notifier.1.load(Ordering::SeqCst), 1);
+    cancel.cancel();
+    tokio::time::timeout(A_SECOND, task).await.unwrap().unwrap();
+    assert_eq!(store.sends.lock().unwrap().len(), 0);
+}
+
 /// A dispatcher on `routes`, not running: the tests drive it by hand.
 fn idle(routes: RouteTree) -> Dispatcher<Arc<Memory>, Arc<Recorder>> {
     let clock = Clock::starting_at(origin());
@@ -762,10 +902,27 @@ impl Dispatcher<Arc<Memory>, Arc<Recorder>> {
         self.handle(Input::Transition(Box::new(monitor.clone()), transition)).await;
     }
 
-    /// Lets `secs` pass, then flushes what is due.
+    /// Lets `secs` pass, flushes what is due and handles the reports of
+    /// the sends that ended.
     async fn after(&mut self, secs: u64) {
         tokio::time::advance(Duration::from_secs(secs)).await;
-        self.flush_due().await;
+        self.flush_due();
+        self.settle().await;
+    }
+
+    /// Handles the reports of the sends in flight until none is left. They
+    /// end at once here; the bound only turns a send that never ends into a
+    /// failure instead of a hang.
+    async fn settle(&mut self) {
+        let settled = async {
+            while !self.busy.is_empty() {
+                let Some(report) = self.reports.recv().await else {
+                    break;
+                };
+                self.finish(report).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), settled).await.expect("a send never ended");
     }
 
     fn logged(&self) -> Vec<String> {
@@ -783,7 +940,7 @@ async fn a_finished_group_leaves_no_log_entry() {
     d.go(&api, Health::Down, Health::Up).await;
     d.after(60).await;
     assert_eq!(d.notifier.sent.lock().unwrap().len(), 2);
-    assert_eq!(d.groups.next_due(), None);
+    assert_eq!(d.groups.next_due(&BTreeSet::new()), None);
     assert_eq!(d.logged(), Vec::<String>::new());
 }
 

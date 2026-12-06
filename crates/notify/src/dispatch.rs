@@ -19,9 +19,11 @@
 //! flushes at once, and [`needs_update`] against the restored log keeps a
 //! restart from notifying again about anything already sent.
 //!
-//! Sends run one at a time, in the dispatcher's task, so a slow receiver
-//! delays the groups due after it. Cancelling stops a send in flight: it is
-//! abandoned unlogged, so its group is flushed again after a restart.
+//! Sends run in their own tasks, up to `MAX_SENDS` at once and one per
+//! receiver at a time, so a slow receiver delays only its own groups and the
+//! dispatcher keeps handling input meanwhile. Cancelling stops the sends in
+//! flight: each is abandoned unlogged, so its group is flushed again after a
+//! restart.
 //!
 //! Storage ([`AlertStore`], implemented by [`Store`]) and sending are
 //! traits, and time comes from a [`Clock`]: the system's wall clock in
@@ -29,6 +31,7 @@
 //! paused clock with an in-memory store.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -50,6 +53,10 @@ const INPUT_CAPACITY: usize = 256;
 /// How often muted alerts are checked against the windows, to group the
 /// ones no window covers any more.
 const MUTE_RECHECK: Duration = Duration::from_mins(1);
+
+/// How many sends run at once at most, always one per receiver: with more
+/// due together, the rest wait for the first to end.
+const MAX_SENDS: usize = 16;
 
 /// Sends a notification to its receiver.
 pub trait Notifier: Send + Sync + 'static {
@@ -259,6 +266,23 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
+/// How the send of one group ended, for the dispatcher to log and to close
+/// the flush it was part of.
+#[derive(Debug)]
+struct Report {
+    /// The receiver sent to.
+    receiver: String,
+    /// The group sent.
+    group_key: GroupKey,
+    /// When the flush that sent it started; the send is logged at it.
+    at: Timestamp,
+    /// The alerts it reported firing and resolved.
+    firing: BTreeSet<Fingerprint>,
+    resolved: BTreeSet<Fingerprint>,
+    /// Why it failed; `None` when it was sent.
+    error: Option<String>,
+}
+
 #[derive(Debug)]
 enum Input {
     Transition(Box<Monitor>, Transition),
@@ -328,6 +352,8 @@ impl DispatchHandle {
 /// What woke the dispatcher.
 enum Wake {
     Input(Option<Input>),
+    /// A send ended.
+    Sent(Report),
     Due,
     /// Time to check the muted alerts against the windows again.
     Recheck,
@@ -339,10 +365,15 @@ enum Wake {
 pub struct Dispatcher<S, N> {
     routes: RouteTree,
     store: S,
-    notifier: N,
+    notifier: Arc<N>,
     clock: Clock,
     inputs: mpsc::Receiver<Input>,
     cancel: CancellationToken,
+    /// How the tasks running sends report back to the dispatcher.
+    reports: mpsc::Receiver<Report>,
+    report_to: mpsc::Sender<Report>,
+    /// The receivers with a send in flight.
+    busy: BTreeSet<String>,
     groups: Groups,
     /// The firing alert of each monitor that has one.
     open: BTreeMap<MonitorId, Alert>,
@@ -368,13 +399,18 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         cancel: CancellationToken,
     ) -> (Self, DispatchHandle) {
         let (tx, inputs) = mpsc::channel(INPUT_CAPACITY);
+        // Every send in flight has a slot, so a report never waits.
+        let (report_to, reports) = mpsc::channel(MAX_SENDS);
         let dispatcher = Self {
             routes,
             store,
-            notifier,
+            notifier: Arc::new(notifier),
             clock,
             inputs,
             cancel,
+            reports,
+            report_to,
+            busy: BTreeSet::new(),
             groups: Groups::default(),
             open: BTreeMap::new(),
             last: BTreeMap::new(),
@@ -447,11 +483,12 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         let cancel = self.cancel.clone();
         let mut listening = true;
         loop {
-            let due = self.groups.next_due().map(|at| self.clock.instant(at));
+            let due = self.sendable_due().map(|at| self.clock.instant(at));
             let recheck = (!self.muted.is_empty()).then_some(self.recheck);
             let wake = tokio::select! {
                 () = cancel.cancelled() => Wake::Stop,
                 input = self.inputs.recv(), if listening => Wake::Input(input),
+                Some(report) = self.reports.recv(), if !self.busy.is_empty() => Wake::Sent(report),
                 () = sleep_until(due) => Wake::Due,
                 () = sleep_until(recheck) => Wake::Recheck,
             };
@@ -459,7 +496,8 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                 Wake::Stop => return,
                 Wake::Input(Some(input)) => self.handle(input).await,
                 Wake::Input(None) => listening = false,
-                Wake::Due => self.flush_due().await,
+                Wake::Due => self.flush_due(),
+                Wake::Sent(report) => self.finish(report).await,
                 Wake::Recheck => self.unmute(),
             }
             if cancel.is_cancelled() {
@@ -558,8 +596,21 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         };
     }
 
-    /// Flushes the groups due now, until cancelled.
-    async fn flush_due(&mut self) {
+    /// When the next group that can be sent is due. A receiver busy with a
+    /// send gets no second one until it ends, and no more than
+    /// `MAX_SENDS` run at once, so a group held back for either reason is
+    /// not due again until a send ends.
+    fn sendable_due(&self) -> Option<Timestamp> {
+        if self.busy.len() >= MAX_SENDS {
+            return None;
+        }
+        self.groups.next_due(&self.busy)
+    }
+
+    /// Starts the sends of the groups due now whose receiver is free, in
+    /// group order. A group whose receiver is busy stays due: it is sent
+    /// once that send ends. Stops at the first group once cancelled.
+    fn flush_due(&mut self) {
         let now = self.clock.now();
         for key in self.groups.due(now) {
             if self.cancel.is_cancelled() {
@@ -568,44 +619,72 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             let Some(batch) = self.groups.batch(&key) else {
                 continue;
             };
+            if self.busy.len() >= MAX_SENDS {
+                return;
+            }
             let log_key = (batch.notification.receiver.clone(), key.clone());
             let last = self.last.get(&log_key);
-            let done = if needs_update(last, &batch.firing, &batch.resolved, batch.repeat, now) {
-                match self.send(batch, now).await {
-                    Some(sent) => sent,
-                    // Abandoned at shutdown: not done, and not logged.
-                    None => return,
-                }
-            } else {
-                true
-            };
-            self.groups.flushed(&key, done, now);
-            // A finished group's last send reported nothing firing, so
-            // nothing needs it: a restart would not restore it either.
-            if !self.groups.contains(&key)
-                && self.last.get(&log_key).is_some_and(|send| send.firing.is_empty())
-            {
-                self.last.remove(&log_key);
+            if !needs_update(last, &batch.firing, &batch.resolved, batch.repeat, now) {
+                // Nothing to tell: the resolved alerts are news to nobody.
+                self.groups.flushed(&key, true, now, &batch.resolved);
+                self.forget_finished(&key, &log_key);
+                continue;
             }
+            // A receiver with a send in flight gets no second one: the
+            // group stays due until that send ends.
+            if !self.busy.insert(batch.notification.receiver.clone()) {
+                continue;
+            }
+            self.start_send(key, batch, now);
         }
     }
 
-    /// Sends `batch` and logs the attempt; whether it was sent, or `None`
-    /// when cancelled first, the send abandoned and not logged.
-    async fn send(&mut self, batch: Batch, now: Timestamp) -> Option<bool> {
-        let result = tokio::select! {
-            () = self.cancel.cancelled() => return None,
-            result = self.notifier.notify(&batch.notification) => result,
-        };
-        let Notification { receiver, group_key, .. } = batch.notification;
+    /// Starts the send of `batch`, flushed at `now`, in its own task; the
+    /// dispatcher hears how it ended through its reports. Cancelling
+    /// abandons it: it is dropped, and not reported.
+    fn start_send(&self, key: GroupKey, batch: Batch, now: Timestamp) {
+        let Batch { notification, firing, resolved, repeat: _ } = batch;
+        let (notifier, cancel, report_to) =
+            (Arc::clone(&self.notifier), self.cancel.clone(), self.report_to.clone());
+        let receiver = notification.receiver.clone();
+        tokio::spawn(async move {
+            let mut send = tokio::spawn(async move { notifier.notify(&notification).await });
+            let joined = tokio::select! {
+                () = cancel.cancelled() => None,
+                joined = &mut send => Some(joined),
+            };
+            // Cancelled: the send is abandoned, and not reported.
+            let Some(joined) = joined else {
+                send.abort();
+                return;
+            };
+            let error = match joined {
+                Ok(result) => result.err().map(|e| e.to_string()),
+                // A notifier that panicked: logged as a failed send, like any other.
+                Err(_) => Some("the notifier panicked".to_owned()),
+            };
+            let report = Report { receiver, group_key: key, at: now, firing, resolved, error };
+            // The dispatcher is gone: nothing waits for the report.
+            let _ = report_to.send(report).await;
+        });
+    }
+
+    /// Logs a send that ended and closes the flush it was part of: the
+    /// group is done when its receiver has what it needs, and the resolved
+    /// alerts the receiver was told about leave it. Alerts resolved while
+    /// the send ran stay, to be told about next time.
+    async fn finish(&mut self, report: Report) {
+        let Report { receiver, group_key: key, at, firing, resolved, error } = report;
+        self.busy.remove(&receiver);
         let send = SendLog {
             receiver,
-            group_key,
-            at: now,
-            firing: batch.firing,
-            resolved: batch.resolved,
-            error: result.err().map(|e| e.to_string()),
+            group_key: key.clone(),
+            at,
+            firing,
+            resolved: resolved.clone(),
+            error,
         };
+        let log_key = (send.receiver.clone(), send.group_key.clone());
         if let Err(e) = self.store.record_send(&send).await {
             tracing::error!(
                 receiver = %send.receiver,
@@ -614,6 +693,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                 "cannot log notification"
             );
         }
+        let sent = send.error.is_none();
         if let Some(error) = &send.error {
             tracing::warn!(
                 receiver = %send.receiver,
@@ -621,10 +701,21 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                 error = %error,
                 "send failed"
             );
-            return Some(false);
+        } else {
+            self.last.insert(log_key.clone(), send);
         }
-        self.last.insert((send.receiver.clone(), send.group_key.clone()), send);
-        Some(true)
+        self.groups.flushed(&key, sent, at, &resolved);
+        self.forget_finished(&key, &log_key);
+    }
+
+    /// A finished group's last send reported nothing firing, so nothing
+    /// needs it: a restart would not restore it either.
+    fn forget_finished(&mut self, key: &GroupKey, log_key: &(String, GroupKey)) {
+        if !self.groups.contains(key)
+            && self.last.get(log_key).is_some_and(|send| send.firing.is_empty())
+        {
+            self.last.remove(log_key);
+        }
     }
 }
 
