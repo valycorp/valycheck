@@ -288,6 +288,11 @@ async fn update(
 
 /// Sets a UI monitor's health to `health` and restarts it, which then runs
 /// checks or idles as that health says.
+///
+/// The health is stored at once, so the next page shows it and it holds
+/// with the scheduler stopped. A pause is stored again by the scheduler once
+/// the running task has stopped, as a beat that task was storing lands over
+/// the first write. A resume has no such race: a paused task stores no beat.
 async fn set_health(
     state: &AppState,
     id: String,
@@ -300,7 +305,11 @@ async fn set_health(
     }
     state.store.set_state(&id, health).await.map_err(internal)?;
     if let Some(control) = control(state) {
-        control.restart(id.clone()).await?;
+        if health == Health::Paused {
+            control.pause(id.clone()).await?;
+        } else {
+            control.restart(id.clone()).await?;
+        }
     }
     Ok(redirect(headers, &format!("{}/edit", monitor_path(&id))))
 }

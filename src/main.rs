@@ -9,6 +9,7 @@ mod control;
 mod jobs;
 mod maintenance;
 mod scheduler;
+mod store;
 
 use std::{error::Error, path::Path, process::ExitCode};
 
@@ -125,7 +126,7 @@ async fn set_password(
     username: Option<&str>,
     password: Zeroizing<String>,
 ) -> Result<String, Box<dyn Error>> {
-    let store = app::open_store(settings).await?;
+    let store = store::open_store(settings).await?;
     let result = admin::set_password(&store, username, password).await;
     store.close().await;
     result
@@ -135,7 +136,7 @@ async fn set_password(
 #[tokio::main(flavor = "current_thread")]
 async fn disable_totp(settings: &Settings) -> Result<bool, Box<dyn Error>> {
     let store = match settings.database() {
-        Database::Sqlite(path) => backup::open_existing_sqlite(&path).await?,
+        Database::Sqlite(path) => store::open_existing_sqlite(&path).await?,
         database @ Database::Postgres(_) => Store::connect(&database).await?,
     };
     let result = store.disable_totp().await;

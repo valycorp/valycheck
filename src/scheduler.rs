@@ -162,8 +162,8 @@ pub enum Command {
     /// just stop it when it is no longer stored.
     Restart(MonitorId),
     /// Stop the monitor, then store it [`Health::Paused`]: one that left the
-    /// config file. The state is written once the task has ended, so none
-    /// of its beats can be stored over it.
+    /// config file, or one paused in the UI. The state is written once the
+    /// task has ended, so none of its beats can be stored over it.
     Pause(MonitorId),
     /// Stop the monitor.
     Remove(MonitorId),
@@ -794,7 +794,7 @@ fn stored(states: Vec<(MonitorId, Health)>, health: Health) -> HashSet<MonitorId
 /// Stores `id` [`Health::Paused`], logging when the store refuses.
 async fn pause<S: Repo>(repo: &S, id: &MonitorId) {
     if let Err(e) = repo.set_state(id, Health::Paused).await {
-        tracing::error!(monitor = %id, error = %e, "cannot pause file monitor");
+        tracing::error!(monitor = %id, error = %e, "cannot pause monitor");
     }
 }
 

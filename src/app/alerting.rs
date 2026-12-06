@@ -47,10 +47,11 @@ const CHANGES_CAPACITY: usize = 64;
 /// store cannot read it, in all. Once they are used up the transition counts
 /// as missed, and the open alerts are resynchronized from the store instead.
 const READ_ATTEMPTS: usize = 3;
-/// How long the forwarder waits before reading the monitor of a transition
-/// again, doubling with each failure up to [`READ_MAX_BACKOFF`]. Short next
-/// to a store that is away for a moment, after which the read succeeds; the
-/// resync that follows a last failure corrects the rest.
+/// How long the forwarder waits before reading the monitor of a transition,
+/// or a resync's store, again, doubling with each failure up to
+/// [`READ_MAX_BACKOFF`]. Short next to a store that is away for a moment,
+/// after which the read succeeds; the resync that follows a last failure
+/// corrects the rest.
 const READ_BACKOFF: Duration = Duration::from_millis(250);
 const READ_MAX_BACKOFF: Duration = Duration::from_secs(2);
 
@@ -129,12 +130,25 @@ impl Receivers {
 
     /// Swaps in `senders`, keeping the old receivers that `senders` does
     /// not name: until the dispatcher has the new routes, a group may still
-    /// flush to one of them.
+    /// flush to one of them. [`Receivers::retain`] drops them once it has.
     fn replace(&self, mut senders: Senders) {
         self.current.send_modify(|current| {
             for (name, sender) in current.iter() {
                 senders.entry(name.clone()).or_insert_with(|| sender.clone());
             }
+            *current = Arc::new(senders);
+        });
+    }
+
+    /// Drops every receiver `configured` does not name: once the
+    /// dispatcher routes by the config that names them, no group flushes to
+    /// any other. A send the dispatcher started by the old routes but whose
+    /// task had not yet looked its receiver up then fails as an unknown
+    /// receiver, one the operator has removed.
+    fn retain(&self, configured: &BTreeMap<String, Receiver>) {
+        self.current.send_modify(|current| {
+            let mut senders = Senders::clone(current);
+            senders.retain(|name, _| configured.contains_key(name));
             *current = Arc::new(senders);
         });
     }
@@ -272,8 +286,9 @@ impl Alerts {
     }
 
     /// `state` with the web's view of alerting: the stored alert changes
-    /// for the alerts page, and the receivers, listed as they were at
-    /// start, with test sends through the running ones.
+    /// for the alerts page, and the receivers in force, with test sends
+    /// through the running ones. [`Alerts::reload`] lists the receivers it
+    /// applies there.
     pub fn wire_web(&self, state: AppState) -> AppState {
         state
             .with_alert_events(self.changes.clone())
@@ -291,10 +306,15 @@ impl Alerts {
     }
 
     /// Applies the receivers and routes of a reloaded `file`, when they
-    /// changed. The mailer is rebuilt, reading the password again, only when
-    /// the `[smtp]` table changed. When the new receivers cannot be built
-    /// the running ones stay, routes included, and the error is logged.
-    pub async fn reload(&mut self, file: &FileConfig) {
+    /// changed, and lists the new receivers in `web`. The mailer is rebuilt,
+    /// reading the password again, only when the `[smtp]` table changed.
+    /// When the new receivers cannot be built the running ones stay, routes
+    /// and listing included, and the error is logged.
+    ///
+    /// A receiver `file` no longer names keeps its sender until the
+    /// dispatcher has regrouped by the new routes, so a group flushing by
+    /// the old ones meanwhile still reaches it; then it is dropped.
+    pub async fn reload(&mut self, file: &FileConfig, web: &AppState) {
         if file.alerting == self.applied.alerting && file.smtp == self.applied.smtp {
             return;
         }
@@ -319,6 +339,8 @@ impl Alerts {
             tracing::warn!("the dispatcher has stopped; routes not reloaded");
             return;
         }
+        self.receivers.retain(file.alerting.receivers());
+        web.set_receivers(file.alerting.receivers());
         self.applied = Applied { alerting: file.alerting.clone(), smtp: file.smtp.clone(), mailer };
         let receivers = file.alerting.receivers().len();
         tracing::info!(receivers, "reloaded the receivers and their routes");
@@ -365,12 +387,24 @@ impl<S: Repo + AlertStore> Forwarder<S> {
                 () = shutdown.cancelled() => return,
                 event = events.recv() => event,
             };
-            let handed = match event {
-                Ok(event) => self.hand(event).await,
-                Err(RecvError::Lagged(missed)) => {
-                    self.missed(missed, "alerting fell behind and missed scheduler events").await
+            let handing = async {
+                match event {
+                    Ok(event) => Some(self.hand(event).await),
+                    Err(RecvError::Lagged(missed)) => Some(
+                        self.missed(missed, "alerting fell behind and missed scheduler events")
+                            .await,
+                    ),
+                    Err(RecvError::Closed) => None,
                 }
-                Err(RecvError::Closed) => return,
+            };
+            // A resync waits for the store as long as it takes: shutdown
+            // ends that wait too.
+            let handed = tokio::select! {
+                () = shutdown.cancelled() => return,
+                handed = handing => match handed {
+                    Some(handed) => handed,
+                    None => return,
+                },
             };
             if handed.is_err() {
                 tracing::warn!("the dispatcher has stopped; alerts are no longer forwarded");
@@ -450,19 +484,32 @@ impl<S: Repo + AlertStore> Forwarder<S> {
     /// resolved. The dispatcher ignores a fire for a monitor already firing
     /// and a resolve with nothing open, so a transition still on its way
     /// changes nothing twice.
+    ///
+    /// While the store cannot be read it is read again after a backoff,
+    /// doubling up to [`READ_MAX_BACKOFF`], until it can: the store is
+    /// away exactly when a resync is needed, and nothing else would correct
+    /// the alerts. The forwarder's shutdown ends the wait.
     async fn resync(&self) -> Result<(), Stopped> {
-        // Three queries whatever the number of monitors, read at once.
-        let (monitors, states, open) = tokio::join!(
-            self.store.monitors(),
-            self.store.states(),
-            AlertStore::open_alerts(&self.store),
-        );
-        let (monitors, down, open) = match (monitors, states, open) {
-            (Ok(monitors), Ok(states), Ok(open)) => (monitors, stored(states, Health::Down), open),
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                tracing::error!(error = %e, "alerting not resynchronized");
-                return Ok(());
+        let mut backoff = READ_BACKOFF;
+        let (monitors, down, open) = loop {
+            // Three queries whatever the number of monitors, read at once.
+            let (monitors, states, open) = tokio::join!(
+                self.store.monitors(),
+                self.store.states(),
+                AlertStore::open_alerts(&self.store),
+            );
+            match (monitors, states, open) {
+                (Ok(monitors), Ok(states), Ok(open)) => {
+                    break (monitors, stored(states, Health::Down), open);
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => tracing::error!(
+                    error = %e,
+                    backoff = ?backoff,
+                    "alerting not resynchronized, reading the store again after the backoff"
+                ),
             }
+            tokio::time::sleep(backoff).await;
+            backoff = backoff.saturating_mul(2).min(READ_MAX_BACKOFF);
         };
         let open: HashSet<MonitorId> = open.into_iter().map(|(id, _)| id).collect();
         for monitor in monitors {
@@ -605,8 +652,9 @@ mod tests {
     }
 
     /// The store as the forwarder's [`Repo`], which cannot read a monitor
-    /// while `failures` is set; everything else it reads, and all the
-    /// dispatcher writes, go to the store.
+    /// while `failures` is set, nor every monitor while `listing_failures`
+    /// is; everything else it reads, and all the dispatcher writes, go to
+    /// the store.
     #[derive(Debug, Clone)]
     struct Flaky {
         store: Store,
@@ -614,23 +662,38 @@ mod tests {
         failures: Arc<Mutex<usize>>,
         /// How many reads of a monitor were made.
         reads: Arc<AtomicUsize>,
+        /// How many more reads of every monitor, as a resync makes, fail.
+        listing_failures: Arc<Mutex<usize>>,
+        /// How many reads of every monitor were made.
+        listings: Arc<AtomicUsize>,
+    }
+
+    /// Takes one failure off `failures`: whether there was one left.
+    fn fails(failures: &Mutex<usize>) -> bool {
+        let mut failures = failures.lock().unwrap();
+        let failed = *failures > 0;
+        *failures = failures.saturating_sub(1);
+        failed
     }
 
     impl Repo for Flaky {
         fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send {
-            self.store.monitors()
+            let failed = fails(&self.listing_failures);
+            async move {
+                self.listings.fetch_add(1, Ordering::SeqCst);
+                if failed {
+                    Err(valycheck_store::Error::Unsupported("the store is down"))
+                } else {
+                    self.store.monitors().await
+                }
+            }
         }
 
         fn monitor(
             &self,
             id: &MonitorId,
         ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send {
-            let failed = {
-                let mut failures = self.failures.lock().unwrap();
-                let failed = *failures > 0;
-                *failures = failures.saturating_sub(1);
-                failed
-            };
+            let failed = fails(&self.failures);
             async move {
                 self.reads.fetch_add(1, Ordering::SeqCst);
                 if failed {
@@ -701,8 +764,8 @@ mod tests {
     }
 
     /// A running forwarder over a [`Flaky`] store that cannot read a monitor
-    /// `failures` more times, handed the transition to down of a monitor
-    /// stored down.
+    /// `failures` more times, nor every monitor `listing_failures` more
+    /// times, handed the transition to down of a monitor stored down.
     struct Forwarding {
         /// Keeps the database's directory, and so its file, alive.
         _dir: tempfile::TempDir,
@@ -710,12 +773,13 @@ mod tests {
         id: MonitorId,
         metrics: Metrics,
         reads: Arc<AtomicUsize>,
+        listings: Arc<AtomicUsize>,
         shutdown: CancellationToken,
         forwarder: tokio::task::JoinHandle<()>,
         dispatcher: tokio::task::JoinHandle<()>,
     }
 
-    async fn forwarded_after(failures: usize) -> Forwarding {
+    async fn forwarded_after(failures: usize, listing_failures: usize) -> Forwarding {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
         let monitor = api(&store).await;
@@ -738,11 +802,13 @@ mod tests {
             Dispatcher::new(RouteTree::default(), store.clone(), Quiet, clock, shutdown.clone());
         let dispatcher = tokio::spawn(dispatcher.run());
         let metrics = Metrics::default();
-        let reads = Arc::default();
+        let (reads, listings) = (Arc::default(), Arc::default());
         let flaky = Flaky {
             store: store.clone(),
             failures: Arc::new(Mutex::new(failures)),
             reads: Arc::clone(&reads),
+            listing_failures: Arc::new(Mutex::new(listing_failures)),
+            listings: Arc::clone(&listings),
         };
         let forwarder = Forwarder { store: flaky, dispatch, metrics: metrics.clone(), clock };
         let forwarding = tokio::spawn(forwarder.run(behind, shutdown.clone()));
@@ -752,6 +818,7 @@ mod tests {
             id: monitor.id,
             metrics,
             reads,
+            listings,
             shutdown,
             forwarder: forwarding,
             dispatcher,
@@ -792,7 +859,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_transition_whose_monitor_cannot_be_read_once_still_fires_its_alert() {
-        let f = forwarded_after(1).await;
+        let f = forwarded_after(1, 0).await;
         assert_eq!(f.fired().await, vec![f.id.clone()]);
         // Read again after the backoff, and lost to nothing.
         assert_eq!(f.reads.load(Ordering::SeqCst), 2);
@@ -803,9 +870,19 @@ mod tests {
     #[tokio::test]
     async fn a_transition_whose_monitor_stays_unreadable_is_counted_and_its_alert_fires_by_resync()
     {
-        let f = forwarded_after(usize::MAX).await;
+        let f = forwarded_after(usize::MAX, 0).await;
         assert_eq!(f.fired().await, vec![f.id.clone()]);
         assert_eq!(f.reads.load(Ordering::SeqCst), READ_ATTEMPTS);
+        assert_eq!(f.missed(), 1);
+        f.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_resync_whose_store_cannot_be_read_once_is_read_again_and_fires_the_alert() {
+        let f = forwarded_after(usize::MAX, 1).await;
+        assert_eq!(f.fired().await, vec![f.id.clone()]);
+        // The first resync read failed; the one after the backoff fired it.
+        assert_eq!(f.listings.load(Ordering::SeqCst), 2);
         assert_eq!(f.missed(), 1);
         f.stop().await;
     }
@@ -837,5 +914,47 @@ mod tests {
         let text = metrics.encode().unwrap();
         let line = "valycheck_notifications_total{receiver=\"c\",result=\"failure\"} 1";
         assert!(text.lines().any(|l| l == line), "{text}");
+    }
+
+    /// A config with a webhook receiver for each of `names`, every alert
+    /// routed to `to`.
+    fn routed(names: &[&str], to: &str) -> FileConfig {
+        let receivers: Vec<String> = names
+            .iter()
+            .map(|n| format!("[[receiver]]\nname = \"{n}\"\nwebhook = {{ url = \"https://h\" }}\n"))
+            .collect();
+        FileConfig::parse(&format!("{}[[route]]\nreceiver = \"{to}\"\n", receivers.concat()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reload_drops_a_removed_receiver_once_the_new_routes_are_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let (_windows, maintenance) = watch::channel(Windows::default());
+        let wiring = Wiring {
+            store: store.clone(),
+            metrics: Metrics::default(),
+            clock: Clock::system(),
+            maintenance,
+            shutdown: shutdown.clone(),
+        };
+        let (mut alerts, dispatcher) =
+            Alerts::start(&routed(&["old", "new"], "old"), "", wiring).unwrap();
+        let dispatcher = tokio::spawn(dispatcher);
+        let auth = valycheck_web::AuthConfig { secure_cookie: false };
+        let web = alerts.wire_web(AppState::new(store.clone(), auth));
+
+        alerts.reload(&routed(&["new"], "new"), &web).await;
+
+        // The dispatcher routes by the new config: only its receivers remain.
+        assert_eq!(alerts.receivers.current().keys().collect::<Vec<_>>(), ["new"]);
+        let err = alerts.receivers.send_test("old").await.unwrap_err();
+        assert!(err.to_string().contains("no receiver is called `old`"), "{err}");
+
+        shutdown.cancel();
+        dispatcher.await.unwrap();
+        store.close().await;
     }
 }

@@ -1040,3 +1040,45 @@ async fn a_log_stored_under_route_positions_still_suppresses_a_repeat() {
     assert_eq!(sends.len(), 2);
     assert_eq!(sends[1].group_key.as_str(), ">pager:{alertname=\"MonitorDown\",monitor=\"api\"}");
 }
+
+/// The latest instant reachable from now in whole seconds: one second more
+/// is past what the platform's `Instant` can hold.
+fn latest_instant() -> Instant {
+    let now = Instant::now();
+    let (mut fits, mut overflows) = (0_u64, u64::MAX);
+    while fits.saturating_add(1) < overflows {
+        let mid = fits.midpoint(overflows);
+        if now.checked_add(Duration::from_secs(mid)).is_some() {
+            fits = mid;
+        } else {
+            overflows = mid;
+        }
+    }
+    now.checked_add(Duration::from_secs(fits)).expect("fits")
+}
+
+const YEAR: Duration = Duration::from_hours(24 * 365);
+
+#[test]
+fn deadline_within_range_is_now_plus_ahead() {
+    let now = Instant::now();
+    let ahead = Duration::from_secs(90);
+    assert_eq!(deadline(now, ahead), now.checked_add(ahead).expect("90 s ahead"));
+}
+
+#[test]
+fn deadline_past_the_latest_instant_is_a_year_ahead() {
+    // Two years short of the edge: three years ahead overflows, one does not.
+    let near_edge =
+        latest_instant().checked_sub(Duration::from_hours(2 * 24 * 365)).expect("two years back");
+    let ahead = Duration::from_hours(3 * 24 * 365);
+    assert_eq!(near_edge.checked_add(ahead), None);
+    assert_eq!(deadline(near_edge, ahead), near_edge.checked_add(YEAR).expect("a year ahead"));
+}
+
+#[test]
+fn deadline_with_no_year_left_is_now() {
+    let edge = latest_instant();
+    assert_eq!(edge.checked_add(YEAR), None);
+    assert_eq!(deadline(edge, Duration::from_secs(1)), edge);
+}
