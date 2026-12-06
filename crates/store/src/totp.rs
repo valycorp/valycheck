@@ -4,17 +4,33 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::{Result, Store, codec::Columns};
+use crate::{Error, Result, Store, codec::Columns, error::is_foreign_key_violation};
+
+/// A recovery code hash breaking the rule the `totp_recovery_codes` check
+/// enforces. Checked before the query, as a violated check cannot say which
+/// value it was about; the check still refuses what slips past.
+fn code_broken(recovery_hashes: &[String]) -> Option<Error> {
+    recovery_hashes
+        .iter()
+        .find(|hash| hash.chars().count() != 64)
+        .map(|_| Error::Invalid { what: "recovery code hash", reason: "is not 64 characters" })
+}
 
 /// In one transaction on `$pool`: runs the statement `$first` and, only
 /// when it changed exactly one row, replaces every recovery code with
 /// `$hashes`; evaluates to whether it did. Rolled back, so nothing changes,
-/// when `$first` changed no row or a query fails. A macro, used inside
+/// when `$first` changed no row or a query fails. The one foreign key these
+/// statements can break is the key's reference to the admin account: its
+/// violation is reported as [`Error::NoAdmin`]. A macro, used inside
 /// `with_pool!`, so it is compiled once per backend like the rest.
 macro_rules! then_replace_recovery_codes {
     ($pool:ident, $first:expr, $hashes:expr) => {{
         let mut tx = $pool.begin().await?;
-        if $first.execute(&mut *tx).await?.rows_affected() == 1 {
+        let first = $first
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| if is_foreign_key_violation(&e) { Error::NoAdmin } else { e.into() })?;
+        if first.rows_affected() == 1 {
             sqlx::query("DELETE FROM totp_recovery_codes").execute(&mut *tx).await?;
             for hash in $hashes {
                 sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
@@ -41,10 +57,14 @@ pub struct StoredTotp {
     pub last_step: i64,
 }
 
-/// A TOTP shared key, raw bytes: a secret that cannot be hashed, so it is
-/// shown as `[redacted]`, has no `Clone` (copy it with
-/// [`TotpKey::expose`] where a copy is needed) and is wiped from memory
-/// when dropped.
+/// A TOTP shared key, as raw bytes.
+///
+/// It is a secret that cannot be hashed, so it is shown as `[redacted]`.
+///
+/// It has no `Clone`: copy it with [`TotpKey::expose`] where a copy is
+/// needed.
+///
+/// It is wiped from memory when dropped.
 pub struct TotpKey(Zeroizing<Vec<u8>>);
 
 impl TotpKey {
@@ -91,15 +111,23 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When a query fails, there is no admin, or a value breaks the tables'
-    /// checks (a key under 16 bytes, a hash that is not 64 characters); then
-    /// nothing changes.
+    /// [`Error::NoAdmin`] when there is no admin, [`Error::Invalid`] when
+    /// the key is under 16 bytes or a hash is not 64 characters; then
+    /// nothing changes. Otherwise when a query fails.
     pub async fn enable_totp(
         &self,
         secret: &[u8],
         step: i64,
         recovery_hashes: &[String],
     ) -> Result<bool> {
+        // Checked here first, as the `admin_totp` check cannot say which
+        // value it was about; it still refuses what slips past.
+        if secret.len() < 16 {
+            return Err(Error::Invalid { what: "TOTP key", reason: "is under 16 bytes" });
+        }
+        if let Some(broken) = code_broken(recovery_hashes) {
+            return Err(broken);
+        }
         let enable = "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO NOTHING";
         let done = with_pool!(self, pool => {
@@ -166,13 +194,16 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When a query fails or a hash is not 64 characters; then nothing
-    /// changes.
+    /// [`Error::Invalid`] when a hash is not 64 characters; then nothing
+    /// changes. Otherwise when a query fails.
     pub async fn replace_recovery_codes(
         &self,
         secret: &[u8],
         recovery_hashes: &[String],
     ) -> Result<bool> {
+        if let Some(broken) = code_broken(recovery_hashes) {
+            return Err(broken);
+        }
         let key = "UPDATE admin_totp SET secret = secret WHERE id = 1 AND secret = $1";
         let done = with_pool!(self, pool => {
             then_replace_recovery_codes!(pool, sqlx::query(key).bind(secret), recovery_hashes)
@@ -224,9 +255,11 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use super::{StoredTotp, TotpKey};
-    use crate::test_support::{TestDb, Violation, assert_violates, concurrently};
-    use crate::{Admin, Store};
+    use crate::test_support::{TestDb, concurrently};
+    use crate::{Admin, Error, Store};
 
     const SECRET: &[u8] = b"12345678901234567890";
 
@@ -260,11 +293,17 @@ pub(crate) mod tests {
     store_tests! {
         async fn totp_needs_an_admin_and_a_long_enough_key(db) {
             let store = db.fresh().await;
-            assert_violates(store.enable_totp(SECRET, 0, &[]).await, Violation::ForeignKey);
+            assert_matches!(store.enable_totp(SECRET, 0, &[]).await, Err(Error::NoAdmin));
             let store = with_admin(db).await;
-            assert_violates(store.enable_totp(b"short", 0, &[]).await, Violation::Check);
+            assert_matches!(
+                store.enable_totp(b"short", 0, &[]).await,
+                Err(Error::Invalid { what: "TOTP key", reason: "is under 16 bytes" })
+            );
             let bad_code = store.enable_totp(SECRET, 0, &["abc".to_owned()]).await;
-            assert_violates(bad_code, Violation::Check);
+            assert_matches!(
+                bad_code,
+                Err(Error::Invalid { what: "recovery code hash", reason: "is not 64 characters" })
+            );
             assert!(store.totp().await.unwrap().is_none());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
         }
@@ -364,7 +403,10 @@ pub(crate) mod tests {
             assert!(!store.use_recovery_code(&hash('b')).await.unwrap());
             assert!(store.use_recovery_code(&hash('c')).await.unwrap(), "new codes work");
             let short = store.replace_recovery_codes(SECRET, &["short".to_owned()]).await;
-            assert_violates(short, Violation::Check);
+            assert_matches!(
+                short,
+                Err(Error::Invalid { what: "recovery code hash", reason: "is not 64 characters" })
+            );
             assert_eq!(store.recovery_codes_left().await.unwrap(), 2, "a failed replace changes nothing");
             assert_eq!(store.totp().await.unwrap().unwrap().secret.expose(), SECRET);
         }

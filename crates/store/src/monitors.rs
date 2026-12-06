@@ -6,7 +6,8 @@ use valycheck_core::{
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, decode_row, source_from_db, source_to_db, text_key},
+    codec::{Columns, decode_row, json_to_db, source_from_db, source_to_db, text_key},
+    error::{is_unique_violation, is_violation_of},
 };
 
 /// `SELECT <the columns decode reads> FROM monitors`, followed by ` $rest`
@@ -30,13 +31,10 @@ struct Encoded {
 
 impl Encoded {
     fn new(monitor: &Monitor) -> Result<Self> {
-        let json = |what, value: Result<String, serde_json::Error>| {
-            value.map_err(|e| Error::encode(what, e))
-        };
         Ok(Self {
             interval: monitor.interval().to_string(),
-            labels: json("labels", serde_json::to_string(&monitor.labels()))?,
-            check: json("check", serde_json::to_string(&monitor.check))?,
+            labels: json_to_db("labels", monitor.labels())?,
+            check: json_to_db("check", &monitor.check)?,
         })
     }
 }
@@ -112,21 +110,12 @@ fn repair_legacy_pointers(check: &mut serde_json::Value) -> bool {
     repaired
 }
 
-/// Whether `e` is a unique-constraint violation.
-fn is_unique_violation(e: &sqlx::Error) -> bool {
-    e.as_database_error().is_some_and(sqlx::error::DatabaseError::is_unique_violation)
-}
-
 /// Whether `e` is a unique-constraint violation on `monitors.name` rather
 /// than on the id: Postgres names the constraint (`monitors_name_key`, the
 /// default name of the column's `UNIQUE`), SQLite only its message
 /// (`UNIQUE constraint failed: monitors.name`).
 fn is_name_violation(e: &sqlx::Error) -> bool {
-    e.as_database_error().is_some_and(|db| {
-        db.is_unique_violation()
-            && (db.constraint() == Some("monitors_name_key")
-                || db.message().contains("monitors.name"))
-    })
+    is_violation_of(e, "monitors_name_key", "monitors.name")
 }
 
 /// `e` as [`Error::NameTaken`] when it is a unique violation on the name of

@@ -61,6 +61,12 @@ pub fn int_key(row: &impl Columns, column: &str) -> Result<String> {
     Ok(format!("{column} = {}", row.col::<i64>(column)?))
 }
 
+/// Whether `text` is blank as the schema's `CHECK (trim(text) <> '')` reads
+/// it: SQL's `trim` strips spaces only, not every whitespace character.
+pub fn blank(text: &str) -> bool {
+    text.trim_matches(' ').is_empty()
+}
+
 /// A health as its `health` and `attempt` columns.
 pub fn health_to_db(health: Health) -> (&'static str, i64) {
     match health {
@@ -118,6 +124,15 @@ pub fn time_from_db(column: &'static str, micros: i64) -> Result<Timestamp> {
     Timestamp::from_microsecond(micros).map_err(|e| Error::corrupt(column, e))
 }
 
+/// A value as the JSON text of a column.
+///
+/// # Errors
+///
+/// [`Error::Encode`] for `what` when the value cannot be serialized.
+pub fn json_to_db<T: serde::Serialize + ?Sized>(what: &'static str, value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|e| Error::encode(what, e))
+}
+
 /// A duration as whole microseconds; sub-microsecond precision is dropped.
 pub fn duration_to_db(duration: Duration) -> Result<i64> {
     i64::try_from(duration.as_micros())
@@ -154,6 +169,16 @@ mod tests {
     fn inconsistent_health_is_corrupt() {
         for (name, attempt) in [("pending", 0), ("pending", 256), ("up", 1), ("sideways", 0)] {
             assert_matches!(health_from_db(name, attempt), Err(Error::Corrupt { .. }));
+        }
+    }
+
+    #[test]
+    fn blank_strips_spaces_only_as_the_schema_does() {
+        for blank_text in ["", "   "] {
+            assert!(blank(blank_text), "{blank_text:?}");
+        }
+        for text in ["x", " x ", "\tx", " \t ", "\n "] {
+            assert!(!blank(text), "{text:?}");
         }
     }
 

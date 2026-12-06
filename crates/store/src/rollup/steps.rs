@@ -4,8 +4,8 @@
 use crate::beats::decode;
 
 use super::{
-    Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport,
-    Result, Rollup, decode_rollup, floor, micros, time_to_db,
+    Buckets, CHUNK_BUCKETS, Duration, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport, Result,
+    Rollup, decode_rollup, floor, json_to_db, micros, time_to_db,
 };
 
 /// What the `prune` step deletes from each table: the rows before `$1`, at
@@ -136,8 +136,7 @@ macro_rules! rollup_steps {
             (monitor, bucket): &(String, i64),
             rollup: &Rollup,
         ) -> Result<()> {
-            let latency = serde_json::to_string(rollup.latency.counts().as_slice())
-                .map_err(|e| Error::encode("latency histogram", e))?;
+            let latency = json_to_db("latency histogram", rollup.latency.counts().as_slice())?;
             sqlx::query(per_level!(
                 level,
                 "INSERT INTO ",
@@ -257,8 +256,8 @@ pub(super) mod sqlite {
     use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
     use super::{
-        Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level,
-        PruneReport, Result, Rollup, decode, decode_rollup, floor, micros, time_to_db,
+        Buckets, CHUNK_BUCKETS, Duration, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport,
+        Result, Rollup, decode, decode_rollup, floor, json_to_db, micros, time_to_db,
     };
 
     /// `BEGIN IMMEDIATE`, so a concurrent run waits here instead of failing
@@ -274,8 +273,8 @@ pub(super) mod postgres {
     use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
     use super::{
-        Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level,
-        PruneReport, Result, Rollup, decode, decode_rollup, floor, micros, time_to_db,
+        Buckets, CHUNK_BUCKETS, Duration, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport,
+        Result, Rollup, decode, decode_rollup, floor, json_to_db, micros, time_to_db,
     };
 
     /// The key of the advisory lock that runs of the rollup and retention

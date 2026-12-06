@@ -7,8 +7,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::codec::{Columns, decode_row, int_key, time_from_db, time_to_db};
-use crate::{Error, Result, Store};
+use crate::codec::{Columns, blank, decode_row, int_key, json_to_db, time_from_db, time_to_db};
+use crate::{Error, Result, Store, error::is_violation_of};
 use jiff::Timestamp;
 
 /// What a token may be used for.
@@ -114,7 +114,25 @@ impl ApiToken {
 
 fn scopes_to_db(scopes: &[Scope]) -> Result<String> {
     let names: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
-    serde_json::to_string(&names).map_err(|e| Error::encode("scopes", e))
+    json_to_db("scopes", &names)
+}
+
+/// A token's name or hash breaking a rule the `api_tokens` checks enforce.
+/// Checked before the insert, as a violated check cannot say which value it
+/// was about; the checks still refuse what slips past.
+fn rule_broken(token: &NewToken) -> Option<Error> {
+    if blank(&token.name) {
+        Some(Error::Invalid { what: "token name", reason: "is blank" })
+    } else if !is_sha256_hex(&token.hash) {
+        Some(Error::Invalid { what: "token hash", reason: "is not 64 lowercase hex digits" })
+    } else {
+        None
+    }
+}
+
+/// Whether `hash` is 64 lowercase hex digits, the shape of a SHA-256.
+fn is_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The scope names in a stored `scopes` column.
@@ -162,12 +180,16 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`Error::NoScopes`] when `scopes` is empty; otherwise when the name is
-    /// blank, the hash is not 64 lowercase hex digits or is already stored,
-    /// or the insert fails.
+    /// [`Error::NoScopes`] when `scopes` is empty, [`Error::Invalid`] when
+    /// the name is blank or the hash is not 64 lowercase hex digits,
+    /// [`Error::HashTaken`] when another token is stored with the hash;
+    /// otherwise when the insert fails.
     pub async fn insert_token(&self, token: &NewToken) -> Result<i64> {
         if token.scopes.is_empty() {
             return Err(Error::NoScopes);
+        }
+        if let Some(broken) = rule_broken(token) {
+            return Err(broken);
         }
         let scopes = scopes_to_db(&token.scopes)?;
         let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
@@ -179,7 +201,13 @@ impl Store {
                 .bind(&scopes)
                 .bind(time_to_db(token.created_at))
                 .fetch_one(pool)
-                .await?
+                .await
+                // `hash` is the column's unique constraint; Postgres names it.
+                .map_err(|e| if is_violation_of(&e, "api_tokens_hash_key", "api_tokens.hash") {
+                    Error::HashTaken
+                } else {
+                    e.into()
+                })?
         });
         Ok(id)
     }
@@ -264,7 +292,6 @@ pub(crate) mod tests {
     use std::assert_matches;
 
     use super::*;
-    use crate::test_support::{Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -343,16 +370,25 @@ pub(crate) mod tests {
         async fn the_table_checks_refuse_bad_tokens(db) {
             let store = db.fresh().await;
             let blank = new(" ", 'a', &[Scope::Read], 0);
-            assert_violates(store.insert_token(&blank).await, Violation::Check);
+            assert_matches!(
+                store.insert_token(&blank).await,
+                Err(Error::Invalid { what: "token name", reason: "is blank" })
+            );
             let short = NewToken { hash: "ab".to_owned(), ..new("ci", 'a', &[Scope::Read], 0) };
-            assert_violates(store.insert_token(&short).await, Violation::Check);
+            assert_matches!(
+                store.insert_token(&short).await,
+                Err(Error::Invalid { what: "token hash", reason: "is not 64 lowercase hex digits" })
+            );
             let upper = new("ci", 'A', &[Scope::Read], 0);
-            assert_violates(store.insert_token(&upper).await, Violation::Check);
+            assert_matches!(
+                store.insert_token(&upper).await,
+                Err(Error::Invalid { what: "token hash", reason: "is not 64 lowercase hex digits" })
+            );
             let unscoped = new("ci", 'a', &[], 0);
             assert_matches!(store.insert_token(&unscoped).await, Err(Error::NoScopes));
             store.insert_token(&new("ci", 'a', &[Scope::Read], 0)).await.unwrap();
             let dup = new("dup", 'a', &[Scope::Read], 0);
-            assert_violates(store.insert_token(&dup).await, Violation::Unique);
+            assert_matches!(store.insert_token(&dup).await, Err(Error::HashTaken));
             assert_eq!(store.tokens().await.unwrap().len(), 1);
         }
     }

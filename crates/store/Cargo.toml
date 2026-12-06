@@ -13,6 +13,9 @@ publish = false
 # one session store over either backend, implements it through the macro.
 async-trait.workspace = true
 jiff.workspace = true
+# `Serialize`, the bound of the column conversions in `codec`; the JSON
+# itself is serde_json's.
+serde.workspace = true
 serde_json.workspace = true
 # `macros` only for `migrate!`, which embeds the migrations; queries are
 # runtime-checked, so no DATABASE_URL or offline query data is needed. TLS to

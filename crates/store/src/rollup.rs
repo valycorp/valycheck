@@ -24,7 +24,10 @@ use valycheck_core::{LatencyHistogram, MonitorId, Rollup};
 
 use crate::{
     Error, Pool, Result, Store,
-    codec::{Columns, decode_row, duration_from_db, int_key, text_key, time_from_db, time_to_db},
+    codec::{
+        Columns, decode_row, duration_from_db, int_key, json_to_db, text_key, time_from_db,
+        time_to_db,
+    },
 };
 
 const MINUTE_US: i64 = 60_000_000;

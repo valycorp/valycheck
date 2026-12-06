@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use crate::{Pool, Result, Store, codec::Columns};
+use crate::{
+    Error, Pool, Result, Store,
+    codec::{Columns, blank},
+};
 
 /// The one admin account.
 #[derive(Clone, PartialEq, Eq)]
@@ -20,6 +23,22 @@ impl fmt::Debug for Admin {
             .field("username", username)
             .field("password_hash", &"[redacted]")
             .finish()
+    }
+}
+
+/// `admin`'s username or password hash breaking a rule the `admin` checks
+/// enforce. Checked before the query, as a violated check cannot say which
+/// value it was about; the checks still refuse what slips past.
+fn rule_broken(admin: &Admin) -> Option<Error> {
+    if blank(&admin.username) {
+        Some(Error::Invalid { what: "admin username", reason: "is blank" })
+    } else if !admin.password_hash.starts_with("$argon2id$") {
+        Some(Error::Invalid {
+            what: "admin password hash",
+            reason: "is not an argon2id PHC string",
+        })
+    } else {
+        None
     }
 }
 
@@ -44,9 +63,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the query fails, or `admin` breaks the table's checks (an empty
-    /// username, a hash that is not argon2id).
+    /// [`Error::Invalid`] when the username is blank or the hash is not
+    /// argon2id; otherwise when the query fails.
     pub async fn create_admin(&self, admin: &Admin) -> Result<bool> {
+        if let Some(broken) = rule_broken(admin) {
+            return Err(broken);
+        }
         let sql = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
                    ON CONFLICT (id) DO NOTHING";
         let done = with_pool!(self, pool => {
@@ -66,9 +88,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When a query fails, or `admin` breaks the table's checks (an empty
-    /// username, a hash that is not argon2id); then nothing changes.
+    /// [`Error::Invalid`] when the username is blank or the hash is not
+    /// argon2id; then nothing changes. Otherwise when a query fails.
     pub async fn replace_admin(&self, admin: &Admin) -> Result<()> {
+        if let Some(broken) = rule_broken(admin) {
+            return Err(broken);
+        }
         let upsert = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO UPDATE SET username = excluded.username, \
                       password_hash = excluded.password_hash";
@@ -93,6 +118,8 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use tower_sessions::{
         ExpiredDeletion, SessionStore,
         cookie::time::{Duration, OffsetDateTime},
@@ -100,7 +127,7 @@ pub(crate) mod tests {
     };
 
     use super::Admin;
-    use crate::test_support::{Violation, assert_violates};
+    use crate::Error;
 
     const HASH: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaA";
 
@@ -136,9 +163,18 @@ pub(crate) mod tests {
 
         async fn the_table_checks_refuse_bad_values(db) {
             let store = db.fresh().await;
-            assert_violates(store.create_admin(&admin("  ")).await, Violation::Check);
+            assert_matches!(
+                store.create_admin(&admin("  ")).await,
+                Err(Error::Invalid { what: "admin username", reason: "is blank" })
+            );
             let plain = Admin { password_hash: "hunter2".to_owned(), ..admin("root") };
-            assert_violates(store.create_admin(&plain).await, Violation::Check);
+            assert_matches!(
+                store.create_admin(&plain).await,
+                Err(Error::Invalid {
+                    what: "admin password hash",
+                    reason: "is not an argon2id PHC string"
+                })
+            );
             assert_eq!(store.admin().await.unwrap(), None);
         }
 
@@ -179,7 +215,7 @@ pub(crate) mod tests {
             let store = db.fresh().await;
             store.replace_admin(&admin("root")).await.unwrap();
             let plain = Admin { password_hash: "hunter2".to_owned(), ..admin("root") };
-            assert_violates(store.replace_admin(&plain).await, Violation::Check);
+            assert_matches!(store.replace_admin(&plain).await, Err(Error::Invalid { what: "admin password hash", .. }));
             assert_eq!(store.admin().await.unwrap(), Some(admin("root")));
         }
     }

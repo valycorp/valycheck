@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 
-use crate::codec::{Columns, decode_row, int_key, time_from_db, time_to_db};
+use crate::codec::{Columns, decode_row, int_key, json_to_db, time_from_db, time_to_db};
 use crate::{Error, Result, Store};
 
 /// A one-off maintenance window as stored: its matchers are kept as the
@@ -38,16 +38,31 @@ fn decode(row: &impl Columns) -> Result<(i64, StoredWindow)> {
     )
 }
 
+/// A window's name or times breaking a rule the `maintenance_windows`
+/// checks enforce. Checked before the insert, as a violated check cannot say
+/// which value it was about; the checks still refuse what slips past.
+fn rule_broken(window: &StoredWindow) -> Option<Error> {
+    if window.name.is_empty() {
+        Some(Error::Invalid { what: "window name", reason: "is blank" })
+    } else if window.ends_at <= window.starts_at {
+        Some(Error::Invalid { what: "window end", reason: "is not after its start" })
+    } else {
+        None
+    }
+}
+
 impl Store {
     /// Stores `window` and returns its id.
     ///
     /// # Errors
     ///
-    /// When the window has no name or ends before it starts, or the insert
-    /// fails.
+    /// [`Error::Invalid`] when the window has no name or ends at or before
+    /// it starts; otherwise when the insert fails.
     pub async fn insert_window(&self, window: &StoredWindow) -> Result<i64> {
-        let matchers =
-            serde_json::to_string(&window.matchers).map_err(|e| Error::encode("matchers", e))?;
+        if let Some(broken) = rule_broken(window) {
+            return Err(broken);
+        }
+        let matchers = json_to_db("matchers", &window.matchers)?;
         let sql = "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
         let id = with_pool!(self, pool => {
@@ -94,8 +109,9 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use super::*;
-    use crate::test_support::{Violation, assert_violates};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -124,11 +140,26 @@ pub(crate) mod tests {
             assert_eq!(store.windows().await.unwrap(), [(late, window("late", 100, 200))]);
         }
 
+        async fn deleted_window_ids_are_not_reused(db) {
+            let store = db.fresh().await;
+            store.insert_window(&window("old", 0, 100)).await.unwrap();
+            let newest = store.insert_window(&window("newest", 200, 300)).await.unwrap();
+            assert!(store.delete_window(newest).await.unwrap());
+            let next = store.insert_window(&window("again", 400, 500)).await.unwrap();
+            assert!(next > newest, "{next} reuses {newest}");
+        }
+
         async fn a_window_ending_before_it_starts_or_without_a_name_is_refused(db) {
             let store = db.fresh().await;
             let backwards = store.insert_window(&window("backwards", 100, 100)).await;
-            assert_violates(backwards, Violation::Check);
-            assert_violates(store.insert_window(&window("", 0, 100)).await, Violation::Check);
+            assert_matches!(
+                backwards,
+                Err(Error::Invalid { what: "window end", reason: "is not after its start" })
+            );
+            assert_matches!(
+                store.insert_window(&window("", 0, 100)).await,
+                Err(Error::Invalid { what: "window name", reason: "is blank" })
+            );
         }
     }
 }
