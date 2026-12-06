@@ -1,14 +1,15 @@
 ---
 id: TASK-0311
 title: 'ARCH-4: the store-opening helpers are split between app and backup, so disable-totp opens its store through backup'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 08:28'
-updated_date: '2026-12-06 08:28'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - architecture
 dependencies: []
+parent_task_id: 'TASK-0321'
 modified_files:
   - src/backup.rs
   - src/main.rs

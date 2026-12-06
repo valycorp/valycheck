@@ -1,13 +1,15 @@
 ---
 id: TASK-0316
 title: 'binary: a SIGHUP reload never publishes the reloaded status pages and receivers to the web'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 09:01'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - concurrency
 dependencies: []
+parent_task_id: 'TASK-0319'
 modified_files:
   - src/app.rs
   - src/app/alerting.rs

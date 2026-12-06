@@ -1,13 +1,15 @@
 ---
 id: TASK-0309
 title: 'CL-3: A UI monitor is stored Paused before its task has stopped, so a beat in flight can overwrite the pause'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 08:23'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - cognitive-load
 dependencies: []
+parent_task_id: 'TASK-0320'
 modified_files:
   - crates/web/src/manage.rs
   - src/control.rs

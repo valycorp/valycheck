@@ -1,13 +1,15 @@
 ---
 id: TASK-0315
 title: 'CONC-1: Receivers::replace keeps every old sender the new config does not name, so a removed receiver keeps receiving notifications until the process restarts'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 09:00'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - concurrency
 dependencies: []
+parent_task_id: 'TASK-0319'
 modified_files:
   - src/app/alerting.rs
 priority: high

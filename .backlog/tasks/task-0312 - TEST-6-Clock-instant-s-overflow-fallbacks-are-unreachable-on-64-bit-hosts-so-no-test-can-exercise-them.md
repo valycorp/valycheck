@@ -1,13 +1,15 @@
 ---
 id: TASK-0312
 title: 'TEST-6: Clock::instant''s overflow fallbacks are unreachable on 64-bit hosts, so no test can exercise them'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 08:53'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - test
 dependencies: []
+parent_task_id: 'TASK-0322'
 modified_files:
   - crates/notify/src/dispatch.rs
 priority: low

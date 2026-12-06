@@ -1,13 +1,15 @@
 ---
 id: TASK-0310
 title: 'CONC-8: A resync is not retried when its own store reads fail, so a transition lost to an unreadable monitor stays lost'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 08:23'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - concurrency
 dependencies: []
+parent_task_id: 'TASK-0320'
 modified_files:
   - src/app/alerting.rs
 priority: medium

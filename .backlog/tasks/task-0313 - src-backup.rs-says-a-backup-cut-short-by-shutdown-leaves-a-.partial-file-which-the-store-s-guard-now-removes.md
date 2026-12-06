@@ -1,14 +1,15 @@
 ---
 id: TASK-0313
 title: 'src/backup.rs says a backup cut short by shutdown leaves a .partial file, which the store''s guard now removes'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 08:57'
-updated_date: '2026-12-06 08:58'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - readability
 dependencies: []
+parent_task_id: 'TASK-0321'
 modified_files:
   - src/backup.rs
 priority: low

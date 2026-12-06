@@ -1,13 +1,15 @@
 ---
 id: TASK-0317
 title: 'PERF-16: A lagged list subscriber''s snapshot re-reads a day of rollups for every monitor, per subscriber'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 09:49'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - performance
 dependencies: []
+parent_task_id: 'TASK-0323'
 modified_files:
   - crates/web/src/sse.rs
   - crates/web/src/list.rs

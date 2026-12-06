@@ -1,13 +1,15 @@
 ---
 id: TASK-0314
 title: 'Store tests no longer make the schema''s CHECK constraints refuse a value'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 08:57'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - test-quality
 dependencies: []
+parent_task_id: 'TASK-0322'
 modified_files:
   - crates/store/src/test_support.rs
   - crates/store/migrations/0003_auth.sql

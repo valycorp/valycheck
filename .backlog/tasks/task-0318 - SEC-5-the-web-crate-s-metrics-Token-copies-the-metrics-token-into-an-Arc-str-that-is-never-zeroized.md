@@ -1,13 +1,15 @@
 ---
 id: TASK-0318
 title: 'SEC-5: the web crate''s metrics::Token copies the metrics token into an Arc<str> that is never zeroized'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 10:08'
+updated_date: '2026-12-06 15:05'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0323'
 modified_files:
   - crates/web/src/metrics.rs
   - crates/web/src/lib.rs
