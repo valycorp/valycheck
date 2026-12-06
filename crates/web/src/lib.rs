@@ -235,8 +235,9 @@ impl AppState {
 /// The `Content-Security-Policy` of every response that sets none itself.
 /// Pages load scripts, styles and images from valycheck only (the images
 /// include the ones Basecoat's stylesheet carries inline, as `data:`), connect
-/// only back to it (the live views' event streams) and are never framed: the
-/// public status pages included, by decision (plans/PLAN.md, 2026-12-02).
+/// only back to it (the live views' event streams) and are never framed, the
+/// public status pages included, so there is no per-route exception to keep
+/// correct.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// Builds the application router: every route, behind the CSRF check and the
