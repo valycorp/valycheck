@@ -608,6 +608,56 @@ mod tests {
         assert_eq!(reason(&outcome), "the broker closed the connection after CONNECT");
     }
 
+    #[tokio::test]
+    async fn a_broker_resetting_the_connection_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let tcp = listener.accept().await.unwrap().0;
+            tcp.set_zero_linger().unwrap();
+            let mut conn = BufReader::new(tcp);
+            read(&mut conn, "test").await.unwrap();
+        });
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the reply to CONNECT failed: "), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_packet_over_the_size_limit_is_down() {
+        // A CONNACK of exactly the limit is read; one byte more is not.
+        let at_limit = packet(0x20, &vec![0; MAX_PACKET]).unwrap();
+        assert_eq!(at_limit[1..4], [0x80, 0x80, 0x40]);
+        let (addr, _) = broker(vec![at_limit]).await;
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let (addr, _) = broker(vec![vec![0x20, 0x81, 0x80, 0x40]]).await; // MAX_PACKET + 1
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        assert_eq!(reason(&outcome), "the broker sent a 1048577-byte packet, over the 1 MiB limit");
+    }
+
+    #[tokio::test]
+    async fn malformed_and_short_packets_are_down() {
+        let cases: [(Vec<Vec<u8>>, &str); 4] = [
+            (vec![vec![0x20, 0x80, 0x80, 0x80, 0x80]], "the broker sent a malformed packet length"),
+            (vec![vec![0x20, 0x01, 0x00]], "the broker sent a short CONNACK"),
+            (
+                vec![CONNACK_OK.to_vec(), vec![0x90, 0x02, 0x00, 0x01]],
+                "the broker sent a short SUBACK",
+            ),
+            (
+                vec![CONNACK_OK.to_vec(), [SUBACK_OK, &[0x30, 0x03, 0x00, 0x05, 0x61]].concat()],
+                "the broker sent a malformed PUBLISH",
+            ),
+        ];
+        for (replies, expected) in cases {
+            let (addr, _) = broker(replies).await;
+            let outcome = run(&check(&format!("mqtt://{addr}"), Some("home/door"), None)).await;
+            assert_eq!(reason(&outcome), expected);
+        }
+    }
+
     #[test]
     fn payloads_skip_the_topic_and_any_packet_id() {
         assert_eq!(payload(0x30, b"\0\x01aon"), Some(&b"on"[..]));
