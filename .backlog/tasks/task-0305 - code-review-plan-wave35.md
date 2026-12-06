@@ -1,10 +1,10 @@
 ---
 id: TASK-0305
 title: 'code-review-plan-wave35'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 01:20'
 labels:
   - code-review-wave
 dependencies:
@@ -42,4 +42,8 @@ Rollup and prune queries scan every retained beat on each run, since no index le
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0306 (crates/store/src/rollup.rs)
+
+Branch: code-review/TASK-0305
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0305
+
 <!-- SECTION:NOTES:END -->
