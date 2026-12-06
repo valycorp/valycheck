@@ -77,11 +77,13 @@ impl Sender {
 type Senders = BTreeMap<String, Sender>;
 
 /// A notifier for every receiver of `alerting`, the email ones sending
-/// through `mailer`, with `base_url` for links.
+/// through `mailer`, with `base_url` for links and `clock` for what they
+/// put on the wire as the time of a send.
 fn senders(
     alerting: &Alerting,
     mailer: Option<&Mailer>,
     base_url: &str,
+    clock: Clock,
 ) -> Result<Senders, String> {
     let email = mailer.map(|m| Arc::new(EmailNotifier::new(m.clone(), alerting, base_url)));
     let mut senders = Senders::new();
@@ -94,7 +96,7 @@ fn senders(
                 Sender::Webhook(WebhookNotifier::new(hook.clone(), base_url))
             }
             Receiver::Alertmanager(manager) => {
-                Sender::Alertmanager(AlertmanagerNotifier::new(manager.clone(), base_url))
+                Sender::Alertmanager(AlertmanagerNotifier::new(manager.clone(), base_url, clock))
             }
         };
         senders.insert(name.clone(), sender);
@@ -251,7 +253,7 @@ impl Alerts {
     ) -> Result<(Self, impl Future<Output = ()> + Send + 'static), String> {
         let Wiring { store, metrics, clock, maintenance, shutdown } = wiring;
         let mailer = file.smtp.as_ref().map(Mailer::new).transpose().map_err(|e| e.to_string())?;
-        let senders = senders(&file.alerting, mailer.as_ref(), base_url)?;
+        let senders = senders(&file.alerting, mailer.as_ref(), base_url, clock)?;
         let receivers = Receivers::new(senders, metrics, clock);
         let routes = file.alerting.routes().clone();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
@@ -302,7 +304,7 @@ impl Alerts {
             file.smtp.as_ref().map(Mailer::new).transpose().map_err(|e| e.to_string())
         };
         let built = mailer.and_then(|mailer| {
-            let senders = senders(&file.alerting, mailer.as_ref(), &self.base_url)?;
+            let senders = senders(&file.alerting, mailer.as_ref(), &self.base_url, self.clock)?;
             Ok((mailer, senders))
         });
         let (mailer, senders) = match built {
@@ -820,7 +822,8 @@ mod tests {
     #[tokio::test]
     async fn a_reload_keeps_the_dropped_receivers_and_sends_count_by_receiver() {
         let metrics = Metrics::default();
-        let built = |names: &[&str]| senders(&webhooks(names).alerting, None, "").unwrap();
+        let built =
+            |names: &[&str]| senders(&webhooks(names).alerting, None, "", Clock::system()).unwrap();
         let receivers = Receivers::new(built(&["a"]), metrics.clone(), Clock::system());
         let shared = receivers.clone();
 
