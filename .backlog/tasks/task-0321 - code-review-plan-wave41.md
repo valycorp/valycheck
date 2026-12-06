@@ -1,10 +1,10 @@
 ---
 id: TASK-0321
 title: 'code-review-plan-wave41'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-06 15:05'
-updated_date: '2026-12-06 15:05'
+updated_date: '2026-12-06 15:10'
 labels:
   - code-review-wave
 dependencies:
@@ -39,4 +39,8 @@ Backup/store-opening hygiene in src/backup.rs: move open_existing_sqlite to a ne
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0319 (src/app.rs), TASK-0323 (src/app.rs)
+
+Branch: code-review/TASK-0321
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0321
+
 <!-- SECTION:NOTES:END -->
