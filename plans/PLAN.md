@@ -613,6 +613,14 @@ own random token.
   with `JsonPointer::from_legacy`, write it back, and log at info how many monitors they rewrote. Loading a monitor
   is strict again: a `check_json` that does not parse is `Corrupt`, and so is a legacy row the repair cannot fix,
   which is left as it is.
+- 2026-12-06: sends no longer run one at a time in the dispatcher's task (code-review wave 33; it replaces that
+  sentence of the 2026-11-29 alert-dispatch decision). Up to 16 run at once, each in its own task and never two to
+  one receiver, so a receiver still sees its groups in order, and the dispatcher keeps handling transitions, resolves
+  and route changes while they run. A send's outcome comes back to the dispatcher as a report, which logs it and
+  closes its flush; alerts resolved while a send ran stay in the group for the next flush, and a notifier that
+  panics is logged as a failed send. Cancelling abandons every send in flight unlogged, as before. Why: one
+  unreachable receiver (33s a send by default) held back every other receiver's notifications and, once 256 inputs
+  were queued, every transition and resolve behind it, during an incident.
 
 ## Handoff: next session
 
