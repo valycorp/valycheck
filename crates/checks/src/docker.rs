@@ -341,6 +341,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_over_the_body_limit_is_down() {
+        // Padded with JSON whitespace: a body of exactly the limit is read
+        // and parsed, one byte more is not.
+        let mut at_limit = state("running", true, None);
+        at_limit.extend(std::iter::repeat_n(' ', MAX_BODY - at_limit.len()));
+        assert_eq!(at_limit.len(), MAX_BODY);
+        let outcome = run_unix(&Mock::new(200, &at_limit), "web").await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let over = format!("{at_limit} ");
+        let outcome = run_unix(&Mock::new(200, &over), "web").await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("asking Docker at "), "{reason}");
+        assert!(reason.contains(" failed: reading the answer: "), "{reason}");
+    }
+
+    #[tokio::test]
     async fn a_missing_socket_is_down() {
         let dir = tempfile::tempdir().unwrap();
         let host = DockerHost::unix(&dir.path().join("absent.sock")).unwrap();
