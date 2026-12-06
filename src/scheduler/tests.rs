@@ -830,6 +830,41 @@ async fn a_ui_monitor_is_paused_once_its_task_has_stopped() {
     store.close().await;
 }
 
+#[tokio::test]
+async fn a_ui_resume_queued_behind_a_pause_is_not_stored_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    // Checks hang, so u's restarted task stores no beat over the health.
+    let (calls, _ran) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: true, in_flight: Arc::default() };
+    let shutdown = CancellationToken::new();
+    let (mut scheduler, handle) = Scheduler::new(store.clone(), script, shutdown.clone());
+    let mut monitor = tcp("u", "u.test", 30, 0);
+    monitor.source = Source::Ui;
+    store.insert_monitor(&monitor).await.unwrap();
+    let u = monitor.id.clone();
+
+    // The UI pauses u, then resumes it before the scheduler has applied the
+    // pause, as `set_health` does each: store the health, then queue.
+    store.set_state(&u, Health::Paused).await.unwrap();
+    valycheck_web::MonitorControl::pause(&handle, u.clone()).await.unwrap();
+    store.set_state(&u, Health::Up).await.unwrap();
+    valycheck_web::MonitorControl::resume(&handle, u.clone()).await.unwrap();
+
+    let commands = queued(&mut scheduler);
+    assert_eq!(
+        commands,
+        [Command::Pause(u.clone()), Command::Restart(u.clone()), Command::Resume(u.clone())]
+    );
+    for command in commands {
+        scheduler.apply(command).await;
+    }
+    assert_eq!(store.state(&u).await.unwrap(), Some(Health::Up));
+    shutdown.cancel();
+    store.close().await;
+}
+
 /// Each of `monitor`'s events as its kind and the health it carries.
 fn healths(events: &[Event], monitor: &str) -> Vec<(&'static str, Health)> {
     events

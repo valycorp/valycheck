@@ -165,6 +165,11 @@ pub enum Command {
     /// config file, or one paused in the UI. The state is written once the
     /// task has ended, so none of its beats can be stored over it.
     Pause(MonitorId),
+    /// Store the monitor [`Health::Up`], then start it again from its stored
+    /// definition, or just stop it when it is no longer stored: a resume in
+    /// the UI. Applied in turn with [`Command::Pause`], so a pause queued
+    /// before it cannot store [`Health::Paused`] over the resume.
+    Resume(MonitorId),
     /// Stop the monitor.
     Remove(MonitorId),
 }
@@ -449,6 +454,16 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
                 self.stop(&id).await;
                 pause(&self.shared.repo, &id).await;
             }
+            Command::Resume(id) => match self.shared.repo.monitor(&id).await {
+                Ok(Some(monitor)) => {
+                    if let Err(e) = self.shared.repo.set_state(&id, Health::Up).await {
+                        tracing::error!(monitor = %id, error = %e, "cannot resume monitor");
+                    }
+                    self.start(monitor).await;
+                }
+                Ok(None) => self.stop(&id).await,
+                Err(e) => tracing::error!(monitor = %id, error = %e, "cannot resume"),
+            },
             Command::Remove(id) => self.stop(&id).await,
         }
     }

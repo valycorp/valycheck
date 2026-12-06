@@ -290,9 +290,11 @@ async fn update(
 /// checks or idles as that health says.
 ///
 /// The health is stored at once, so the next page shows it and it holds
-/// with the scheduler stopped. A pause is stored again by the scheduler once
-/// the running task has stopped, as a beat that task was storing lands over
-/// the first write. A resume has no such race: a paused task stores no beat.
+/// with the scheduler stopped, and the scheduler stores it again as it
+/// applies the change. A pause is stored once the running task has stopped,
+/// as a beat that task was storing lands over the first write; a resume is
+/// stored in turn after any pause queued before it, which would otherwise
+/// store Paused over it.
 async fn set_health(
     state: &AppState,
     id: String,
@@ -308,7 +310,7 @@ async fn set_health(
         if health == Health::Paused {
             control.pause(id.clone()).await?;
         } else {
-            control.restart(id.clone()).await?;
+            control.resume(id.clone()).await?;
         }
     }
     Ok(redirect(headers, &format!("{}/edit", monitor_path(&id))))

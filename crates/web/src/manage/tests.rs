@@ -26,6 +26,7 @@ enum Call {
     Add(MonitorId),
     Restart(MonitorId),
     Pause(MonitorId),
+    Resume(MonitorId),
     Remove(MonitorId),
 }
 
@@ -64,6 +65,10 @@ impl MonitorControl for Recorder {
 
     fn pause(&self, id: MonitorId) -> ControlFuture<'_> {
         self.record(Call::Pause(id))
+    }
+
+    fn resume(&self, id: MonitorId) -> ControlFuture<'_> {
+        self.record(Call::Resume(id))
     }
 
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
@@ -405,7 +410,7 @@ async fn pausing_and_resuming_a_ui_monitor_sets_its_health_and_restarts_it() {
     let response = app.post(&format!("/monitors/{id}/resume"), "").await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.store.state(&id).await.unwrap(), Some(Health::Up));
-    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+    assert_eq!(app.control.take(), [Call::Resume(id.clone())]);
 
     // Resuming a monitor that is not paused changes nothing.
     app.store.set_state(&id, Health::Down).await.unwrap();
@@ -544,7 +549,7 @@ async fn changes_are_stored_when_the_scheduler_has_stopped() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(body(response).await.contains(STOPPED));
     assert_eq!(app.store.state(&id).await.unwrap(), Some(Health::Up));
-    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+    assert_eq!(app.control.take(), [Call::Resume(id.clone())]);
 }
 
 #[tokio::test]
