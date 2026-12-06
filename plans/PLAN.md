@@ -628,7 +628,8 @@ own random token.
   matchers above it. Why: a route's position moved whenever one was inserted above it or siblings were reordered,
   which dropped the notification log of every group after it and re-sent every firing alert, on a reload and again
   on a restart. Now a route keeps its groups' logs through such edits and loses them when its matchers or its
-  receiver change. `Route::path` stays what names a route in errors. Stored `notifications` rows are not rewritten:
+  receiver change. A webhook body's `groupKey` and the group the web UI shows a send under follow the key, so they
+  read differently once, after the upgrade. `Route::path` stays what names a route in errors. Stored `notifications` rows are not rewritten:
   on start the dispatcher reads a key of the old form `<position>:{...}` as the key of the route now at that
   position when it still sends to the row's receiver, and drops it otherwise, so that group is notified again like
   any group without a log.
