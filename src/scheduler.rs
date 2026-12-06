@@ -8,7 +8,9 @@
 //! beat, steps the health and publishes [`Event`]s.
 //!
 //! A monitor task that fails, its check having panicked, is logged and
-//! started again after a backoff, so the monitor is checked again.
+//! started again after a backoff, so the monitor is checked again. One
+//! whose stored health cannot be read runs no check from an assumed state:
+//! it reads the health again, after a backoff, until it can.
 //!
 //! A push monitor runs no check: its task waits for a report from the push
 //! endpoint, delivered through [`Pushes`], and counts a failure whenever its
@@ -27,7 +29,7 @@
 //! under a paused clock.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{BuildHasher, RandomState},
     path::Path,
     sync::{Arc, Mutex},
@@ -60,6 +62,12 @@ const PUSH_CAPACITY: usize = 16;
 /// How long a monitor whose task failed (its check panicked) waits before
 /// it is started again, so a check that panics on every run does not spin.
 const RESTART_BACKOFF: Duration = Duration::from_secs(10);
+/// How long a monitor task whose stored health cannot be read waits before
+/// reading it again, doubling each time up to [`RESTART_BACKOFF`]. A store
+/// that is back after a moment delays the monitor's first check by a
+/// fraction of a check interval; one that stays away waits as a task
+/// restarted after a panic does.
+const RESTORE_BACKOFF: Duration = Duration::from_millis(250);
 
 /// Runs a monitor's check once.
 pub trait Runner: Send + Sync + 'static {
@@ -77,7 +85,8 @@ impl Runner for Checks {
     }
 }
 
-/// What the scheduler reads and writes: monitors, beats and health.
+/// What the scheduler and the alert forwarder read and write: monitors,
+/// beats and health.
 pub trait Repo: Send + Sync + 'static {
     /// Every monitor.
     fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send;
@@ -91,6 +100,17 @@ pub trait Repo: Send + Sync + 'static {
         &self,
         id: &MonitorId,
     ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send;
+    /// Every monitor's current health, by name, in one query; a monitor
+    /// before its first beat is left out.
+    fn states(
+        &self,
+    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send;
+    /// Sets the monitor's current health without a beat, as pausing does.
+    fn set_state(
+        &self,
+        id: &MonitorId,
+        health: Health,
+    ) -> impl Future<Output = valycheck_store::Result<()>> + Send;
     /// Records `beat` and makes its health the monitor's current health.
     fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send;
 }
@@ -114,6 +134,20 @@ impl Repo for Store {
         Self::state(self, id)
     }
 
+    fn states(
+        &self,
+    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send {
+        Self::states(self)
+    }
+
+    fn set_state(
+        &self,
+        id: &MonitorId,
+        health: Health,
+    ) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        Self::set_state(self, id, health)
+    }
+
     fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
         Self::append_beat(self, beat)
     }
@@ -127,6 +161,10 @@ pub enum Command {
     /// Stop the monitor and start it again from its stored definition, or
     /// just stop it when it is no longer stored.
     Restart(MonitorId),
+    /// Stop the monitor, then store it [`Health::Paused`]: one that left the
+    /// config file. The state is written once the task has ended, so none
+    /// of its beats can be stored over it.
+    Pause(MonitorId),
     /// Stop the monitor.
     Remove(MonitorId),
 }
@@ -407,6 +445,10 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
                 Ok(None) => self.stop(&id).await,
                 Err(e) => tracing::error!(monitor = %id, error = %e, "cannot restart"),
             },
+            Command::Pause(id) => {
+                self.stop(&id).await;
+                pause(&self.shared.repo, &id).await;
+            }
             Command::Remove(id) => self.stop(&id).await,
         }
     }
@@ -483,7 +525,10 @@ async fn watch<S: Repo, R: Runner>(
     inbox: Option<PushInbox>,
     cancel: &CancellationToken,
 ) {
-    let health = restore(&shared.repo, &monitor.id).await;
+    // Cancelled while it read the health: nothing ran, nothing is published.
+    let Some(health) = restore(&shared.repo, &monitor.id, cancel).await else {
+        return;
+    };
     shared.publish(Event::State { monitor: monitor.id.clone(), health });
     if health == Health::Paused {
         // A paused monitor runs no checks until it is restarted unpaused.
@@ -561,14 +606,32 @@ async fn next_outcome<S: Repo, R: Runner>(
     outcome
 }
 
-/// The monitor's health as stored, or Up for a new monitor.
-async fn restore<S: Repo>(repo: &S, id: &MonitorId) -> Health {
-    match repo.state(id).await {
-        Ok(health) => health.unwrap_or(Health::Up),
-        Err(e) => {
-            tracing::error!(monitor = %id, error = %e, "cannot restore health, starting up");
-            Health::Up
+/// The monitor's health as stored, or Up for a new monitor; `None` once
+/// `cancel` is cancelled. While the stored health cannot be read it is read
+/// again, after a backoff: the monitor must not run from an assumed state,
+/// since its first beat would store that state over the stored one,
+/// resuming a monitor the user paused and resolving the alert of one that
+/// is down.
+async fn restore<S: Repo>(repo: &S, id: &MonitorId, cancel: &CancellationToken) -> Option<Health> {
+    let mut backoff = RESTORE_BACKOFF;
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return None,
+            read = repo.state(id) => match read {
+                Ok(health) => return Some(health.unwrap_or(Health::Up)),
+                Err(e) => tracing::error!(
+                    monitor = %id,
+                    error = %e,
+                    backoff = ?backoff,
+                    "cannot restore health, reading it again after the backoff"
+                ),
+            },
         }
+        tokio::select! {
+            () = cancel.cancelled() => return None,
+            () = tokio::time::sleep(backoff) => {}
+        }
+        backoff = backoff.saturating_mul(2).min(RESTART_BACKOFF);
     }
 }
 
@@ -654,16 +717,20 @@ fn jitter(period: Duration, seed: u64) -> Duration {
 ///
 /// When the stored monitors or their health cannot be read.
 pub async fn sync_at_startup(store: &Store, file: &FileConfig) -> valycheck_store::Result<()> {
-    let mut active = Vec::new();
-    for monitor in store.monitors().await? {
-        if monitor.source == Source::File && store.state(&monitor.id).await? == Some(Health::Paused)
-        {
-            continue;
+    let (monitors, states) = tokio::try_join!(store.monitors(), store.states())?;
+    let paused = stored(states, Health::Paused);
+    let active: Vec<Monitor> = monitors
+        .into_iter()
+        .filter(|monitor| !(monitor.source == Source::File && paused.contains(&monitor.id)))
+        .collect();
+    // Nothing runs yet, so the commands for a running scheduler are dropped,
+    // but for the pauses: none has a task to stop first, so each is stored
+    // now, where the scheduler stores it as it applies [`Command::Pause`].
+    for command in sync_file_monitors(store, config::diff(&active, &file.monitors)).await {
+        if let Command::Pause(id) = command {
+            pause(store, &id).await;
         }
-        active.push(monitor);
     }
-    // Nothing runs yet: the scheduler starts from the store afterwards.
-    sync_file_monitors(store, config::diff(&active, &file.monitors)).await;
     Ok(())
 }
 
@@ -671,23 +738,43 @@ pub async fn sync_at_startup(store: &Store, file: &FileConfig) -> valycheck_stor
 /// that bring a running scheduler in line. A monitor that cannot be stored is
 /// logged and skipped.
 ///
-/// A removed monitor keeps its row, beats and rollups and is marked
-/// [`Health::Paused`]; when its name comes back it is upserted under the
-/// same id and set back to [`Health::Up`], its history intact.
+/// A removed monitor keeps its row, beats and rollups: it comes back as a
+/// [`Command::Pause`], which stores it [`Health::Paused`] once its task has
+/// stopped; when its name returns to the file it is upserted under the same
+/// id and set back to [`Health::Up`], its history intact.
 pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
+    let Diff { added, changed, removed } = diff;
     let mut commands = Vec::new();
-    for monitor in diff.added {
-        if let Err(e) = store.upsert_file_monitor(&monitor).await {
-            tracing::error!(monitor = %monitor.id, error = %e, "cannot add file monitor");
-            continue;
+    if !added.is_empty() {
+        // One read for them all: whether each is stored paused is all a
+        // monitor needs to know to be revived.
+        match store.states().await {
+            Ok(states) => {
+                let paused = stored(states, Health::Paused);
+                for monitor in added {
+                    if let Err(e) = store.upsert_file_monitor(&monitor).await {
+                        tracing::error!(monitor = %monitor.id, error = %e, "cannot add file monitor");
+                        continue;
+                    }
+                    // A monitor paused by leaving the file starts again from
+                    // Up; one in any other health keeps it.
+                    if paused.contains(&monitor.id)
+                        && let Err(e) = store.set_state(&monitor.id, Health::Up).await
+                    {
+                        tracing::error!(monitor = %monitor.id, error = %e, "cannot resume file monitor");
+                        continue;
+                    }
+                    commands.push(Command::Add(monitor));
+                }
+            }
+            // Started paused, a monitor back in the file would never be
+            // checked: none is added until its health can be read.
+            Err(e) => {
+                tracing::error!(error = %e, "cannot read the monitors' health; no file monitor added");
+            }
         }
-        if let Err(e) = revive(store, &monitor.id).await {
-            tracing::error!(monitor = %monitor.id, error = %e, "cannot resume file monitor");
-            continue;
-        }
-        commands.push(Command::Add(monitor));
     }
-    for monitor in diff.changed {
+    for monitor in changed {
         match store.upsert_file_monitor(&monitor).await {
             Ok(()) => commands.push(Command::Restart(monitor.id)),
             Err(e) => {
@@ -695,22 +782,20 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
             }
         }
     }
-    for id in diff.removed {
-        match store.set_state(&id, Health::Paused).await {
-            Ok(()) => commands.push(Command::Remove(id)),
-            Err(e) => tracing::error!(monitor = %id, error = %e, "cannot pause file monitor"),
-        }
-    }
+    commands.extend(removed.into_iter().map(Command::Pause));
     commands
 }
 
-/// Sets a monitor paused by leaving the config back to Up; a monitor in any
-/// other health keeps it.
-async fn revive(store: &Store, id: &MonitorId) -> valycheck_store::Result<()> {
-    if store.state(id).await? == Some(Health::Paused) {
-        store.set_state(id, Health::Up).await?;
+/// The monitors stored `health`, out of every monitor's stored health.
+fn stored(states: Vec<(MonitorId, Health)>, health: Health) -> HashSet<MonitorId> {
+    states.into_iter().filter_map(|(id, stored)| (stored == health).then_some(id)).collect()
+}
+
+/// Stores `id` [`Health::Paused`], logging when the store refuses.
+async fn pause<S: Repo>(repo: &S, id: &MonitorId) {
+    if let Err(e) = repo.set_state(id, Health::Paused).await {
+        tracing::error!(monitor = %id, error = %e, "cannot pause file monitor");
     }
-    Ok(())
 }
 
 /// Reloads `valycheck.toml` from `path` into `current` and applies what
