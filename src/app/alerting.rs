@@ -130,12 +130,25 @@ impl Receivers {
 
     /// Swaps in `senders`, keeping the old receivers that `senders` does
     /// not name: until the dispatcher has the new routes, a group may still
-    /// flush to one of them.
+    /// flush to one of them. [`Receivers::retain`] drops them once it has.
     fn replace(&self, mut senders: Senders) {
         self.current.send_modify(|current| {
             for (name, sender) in current.iter() {
                 senders.entry(name.clone()).or_insert_with(|| sender.clone());
             }
+            *current = Arc::new(senders);
+        });
+    }
+
+    /// Drops every receiver `configured` does not name: once the
+    /// dispatcher routes by the config that names them, no group flushes to
+    /// any other. A send the dispatcher started by the old routes but whose
+    /// task had not yet looked its receiver up then fails as an unknown
+    /// receiver, one the operator has removed.
+    fn retain(&self, configured: &BTreeMap<String, Receiver>) {
+        self.current.send_modify(|current| {
+            let mut senders = Senders::clone(current);
+            senders.retain(|name, _| configured.contains_key(name));
             *current = Arc::new(senders);
         });
     }
@@ -273,8 +286,9 @@ impl Alerts {
     }
 
     /// `state` with the web's view of alerting: the stored alert changes
-    /// for the alerts page, and the receivers, listed as they were at
-    /// start, with test sends through the running ones.
+    /// for the alerts page, and the receivers in force, with test sends
+    /// through the running ones. [`Alerts::reload`] lists the receivers it
+    /// applies there.
     pub fn wire_web(&self, state: AppState) -> AppState {
         state
             .with_alert_events(self.changes.clone())
@@ -292,10 +306,15 @@ impl Alerts {
     }
 
     /// Applies the receivers and routes of a reloaded `file`, when they
-    /// changed. The mailer is rebuilt, reading the password again, only when
-    /// the `[smtp]` table changed. When the new receivers cannot be built
-    /// the running ones stay, routes included, and the error is logged.
-    pub async fn reload(&mut self, file: &FileConfig) {
+    /// changed, and lists the new receivers in `web`. The mailer is rebuilt,
+    /// reading the password again, only when the `[smtp]` table changed.
+    /// When the new receivers cannot be built the running ones stay, routes
+    /// and listing included, and the error is logged.
+    ///
+    /// A receiver `file` no longer names keeps its sender until the
+    /// dispatcher has regrouped by the new routes, so a group flushing by
+    /// the old ones meanwhile still reaches it; then it is dropped.
+    pub async fn reload(&mut self, file: &FileConfig, web: &AppState) {
         if file.alerting == self.applied.alerting && file.smtp == self.applied.smtp {
             return;
         }
@@ -320,6 +339,8 @@ impl Alerts {
             tracing::warn!("the dispatcher has stopped; routes not reloaded");
             return;
         }
+        self.receivers.retain(file.alerting.receivers());
+        web.set_receivers(file.alerting.receivers());
         self.applied = Applied { alerting: file.alerting.clone(), smtp: file.smtp.clone(), mailer };
         let receivers = file.alerting.receivers().len();
         tracing::info!(receivers, "reloaded the receivers and their routes");
@@ -893,5 +914,47 @@ mod tests {
         let text = metrics.encode().unwrap();
         let line = "valycheck_notifications_total{receiver=\"c\",result=\"failure\"} 1";
         assert!(text.lines().any(|l| l == line), "{text}");
+    }
+
+    /// A config with a webhook receiver for each of `names`, every alert
+    /// routed to `to`.
+    fn routed(names: &[&str], to: &str) -> FileConfig {
+        let receivers: Vec<String> = names
+            .iter()
+            .map(|n| format!("[[receiver]]\nname = \"{n}\"\nwebhook = {{ url = \"https://h\" }}\n"))
+            .collect();
+        FileConfig::parse(&format!("{}[[route]]\nreceiver = \"{to}\"\n", receivers.concat()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reload_drops_a_removed_receiver_once_the_new_routes_are_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let (_windows, maintenance) = watch::channel(Windows::default());
+        let wiring = Wiring {
+            store: store.clone(),
+            metrics: Metrics::default(),
+            clock: Clock::system(),
+            maintenance,
+            shutdown: shutdown.clone(),
+        };
+        let (mut alerts, dispatcher) =
+            Alerts::start(&routed(&["old", "new"], "old"), "", wiring).unwrap();
+        let dispatcher = tokio::spawn(dispatcher);
+        let auth = valycheck_web::AuthConfig { secure_cookie: false };
+        let web = alerts.wire_web(AppState::new(store.clone(), auth));
+
+        alerts.reload(&routed(&["new"], "new"), &web).await;
+
+        // The dispatcher routes by the new config: only its receivers remain.
+        assert_eq!(alerts.receivers.current().keys().collect::<Vec<_>>(), ["new"]);
+        let err = alerts.receivers.send_test("old").await.unwrap_err();
+        assert!(err.to_string().contains("no receiver is called `old`"), "{err}");
+
+        shutdown.cancel();
+        dispatcher.await.unwrap();
+        store.close().await;
     }
 }
