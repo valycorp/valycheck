@@ -37,8 +37,8 @@ pub use websocket::WebSocketCheck;
 /// In TOML the kind is the single key of the table:
 /// `check = { http = { url = "https://example.com" } }`.
 ///
-/// Each kind's rules beyond its field types (a database, Redis, MQTT or
-/// WebSocket URL names its kind's scheme, a WebSocket check leaves the
+/// Each kind's rules beyond its field types (an HTTP, database, Redis, MQTT
+/// or WebSocket URL names its kind's scheme, a WebSocket check leaves the
 /// handshake's own headers alone, a push token is long enough, an MQTT topic
 /// filter is valid, an SMTP certificate expiry check has TLS) are enforced
 /// by the kind's constructor, which deserializing goes through too, so a
@@ -226,6 +226,11 @@ mod tests {
     fn rule_breaking_checks_cannot_be_deserialized_from_toml_or_json() {
         for (toml, json, error) in [
             (
+                r#"http = { url = "ftp://u:pw@h/x" }"#,
+                r#"{"http": {"url": "ftp://u:pw@h/x"}}"#,
+                "URL `ftp://u:***@h/x` must start with `http://` or `https://`",
+            ),
+            (
                 r#"postgres = { url = "mysql://u:pw@db/app" }"#,
                 r#"{"postgres": {"url": "mysql://u:pw@db/app"}}"#,
                 "URL `mysql://u:***@db/app` must start with `postgres://` or `postgresql://`",
@@ -277,7 +282,7 @@ mod tests {
             r#"mqtt = { url = "mqtts://broker", topic = "a/b" }"#,
             r#"websocket = { url = "wss://h/ws", headers = { Host = "h" } }"#,
             r#"push = { token = "s3cret-0123456789", grace = "5m" }"#,
-            r#"http = { url = "ftp://h" }"#,
+            r#"http = { url = "http://h", method = "HEAD", assert = [{ status = "2xx" }] }"#,
         ] {
             let check = parse_check(toml);
             let json = serde_json::to_string(&check).unwrap();

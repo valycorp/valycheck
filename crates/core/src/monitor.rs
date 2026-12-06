@@ -293,17 +293,18 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
             ]),
             source: Source::File,
             badges: false,
-            check: Check::Http(HttpCheck {
-                url: "https://api.example.com/health".to_owned(),
-                method: Method::Get,
-                headers: BTreeMap::new(),
-                timeout: "10s".parse().unwrap(),
-                tls: TlsPolicy::Verify,
-                follow_redirects: FollowRedirects::SameHost,
-                assertions: vec![
+            check: Check::Http({
+                let mut http = HttpCheck::new("https://api.example.com/health".to_owned()).unwrap();
+                http.method = Method::Get;
+                http.headers = BTreeMap::new();
+                http.timeout = "10s".parse().unwrap();
+                http.tls = TlsPolicy::Verify;
+                http.follow_redirects = FollowRedirects::SameHost;
+                http.assertions = vec![
                     Assertion::Status("2xx".parse().unwrap()),
                     Assertion::BodyContains("ok".to_owned()),
-                ],
+                ];
+                http
             }),
         };
         assert_eq!(monitor, expected);
@@ -584,7 +585,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
     #[test]
     fn a_json_pointer_without_a_leading_slash_is_rejected_at_load_time() {
         assert_rejected(
-            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", assert = [{ json_pointer = { pointer = \"status\", value = \"ok\" } }] } }",
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"http://h\", assert = [{ json_pointer = { pointer = \"status\", value = \"ok\" } }] } }",
             &["invalid JSON pointer `status`", "expected a JSON pointer such as"],
         );
     }
@@ -617,7 +618,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             &["unknown field `source`"],
         );
         assert_rejected(
-            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", timout = \"1s\" } }",
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"http://h\", timout = \"1s\" } }",
             &["unknown field `timout`", "`timeout`"],
         );
         assert_rejected(
@@ -625,11 +626,11 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             &["unknown variant `htp`", "`http`", "`push`"],
         );
         assert_rejected(
-            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", assert = [{ status_code = \"2xx\" }] } }",
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"http://h\", assert = [{ status_code = \"2xx\" }] } }",
             &["unknown variant `status_code`", "`status`"],
         );
         assert_rejected(
-            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", assert = [{ response_time = { max = \"1s\", min = \"0s\" } }] } }",
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"http://h\", assert = [{ response_time = { max = \"1s\", min = \"0s\" } }] } }",
             &["unexpected keys in table: min", "available keys: max"],
         );
     }
@@ -678,7 +679,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             &["invalid duration `soon`", "\"30s\""],
         );
         assert_rejected(
-            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", assert = [{ status = \"2xy\" }] } }",
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"http://h\", assert = [{ status = \"2xy\" }] } }",
             &["invalid status range `2xy`"],
         );
         assert_rejected(
@@ -690,7 +691,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             &["count"],
         );
         assert_rejected(
-            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"u\", method = \"get\" } }",
+            "[[monitor]]\nname = \"a\"\ninterval = \"30s\"\ncheck = { http = { url = \"http://h\", method = \"get\" } }",
             &["unknown variant `get`", "`GET`"],
         );
         assert_rejected(

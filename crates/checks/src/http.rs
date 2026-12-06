@@ -240,7 +240,7 @@ async fn follow(
     failed: impl Fn(reqwest::Error) -> Error + Copy,
 ) -> Result<Response, Error> {
     let headers = header_map(&check.headers).map_err(Error::Header)?;
-    let request = client.request(method.clone(), &check.url).headers(headers.clone());
+    let request = client.request(method.clone(), check.url()).headers(headers.clone());
     let mut response = request.timeout(left()).send().await.map_err(failed)?;
     // The URL the check names, as reqwest parsed it for the first request.
     let check_url = response.url().clone();
@@ -326,7 +326,6 @@ fn describe(err: &reqwest::Error) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{
-        collections::BTreeMap,
         io,
         net::SocketAddr,
         sync::{Arc, Mutex},
@@ -382,15 +381,10 @@ pub(crate) mod tests {
     }
 
     fn check(url: String, assertions: Vec<Assertion>) -> HttpCheck {
-        HttpCheck {
-            url,
-            method: Method::Get,
-            headers: BTreeMap::new(),
-            timeout: Interval::new(Duration::from_secs(5)).unwrap(),
-            tls: TlsPolicy::Verify,
-            follow_redirects: FollowRedirects::SameHost,
-            assertions,
-        }
+        let mut http = HttpCheck::new(url).unwrap();
+        http.timeout = Interval::new(Duration::from_secs(5)).unwrap();
+        http.assertions = assertions;
+        http
     }
 
     async fn get_path(path: &str, assertions: Vec<Assertion>) -> Outcome {
@@ -674,7 +668,9 @@ pub(crate) mod tests {
     }
 
     fn tls_check(addr: SocketAddr, tls: TlsPolicy, assertions: Vec<Assertion>) -> HttpCheck {
-        HttpCheck { tls, ..check(format!("https://{addr}/ok"), assertions) }
+        let mut http = check(format!("https://{addr}/ok"), assertions);
+        http.tls = tls;
+        http
     }
 
     #[tokio::test]

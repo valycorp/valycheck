@@ -351,7 +351,7 @@ impl MonitorForm {
 
     /// Fills the fields of an HTTP check from it.
     fn show_http(&mut self, http: &HttpCheck) {
-        self.url.clone_from(&http.url);
+        http.url().clone_into(&mut self.url);
         self.method = variant_name(&http.method);
         self.headers = header_lines(&http.headers);
         self.timeout = http.timeout.to_string();
@@ -496,19 +496,19 @@ impl MonitorForm {
             .filter(|(_, row)| !row.kind.trim().is_empty())
             .map(|(i, row)| parse_row(i.saturating_add(1), row))
             .collect::<Parsed<_>>()?;
-        Ok(HttpCheck {
-            url: required("URL", &self.url)?.to_owned(),
-            method: variant("Method", &self.method)?,
-            headers: pairs("Headers", &self.headers, ':')?,
-            timeout: optional(&self.timeout)
-                .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?,
-            tls: variant("TLS", &self.tls)?,
-            follow_redirects: optional(&self.follow_redirects)
-                .map(|f| variant("Redirects", f))
-                .transpose()?
-                .unwrap_or_default(),
-            assertions,
-        })
+        let url = required("URL", &self.url)?.to_owned();
+        let mut http = HttpCheck::new(url).map_err(|rule| rule_error(&rule))?;
+        http.method = variant("Method", &self.method)?;
+        http.headers = pairs("Headers", &self.headers, ':')?;
+        http.timeout = optional(&self.timeout)
+            .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?;
+        http.tls = variant("TLS", &self.tls)?;
+        http.follow_redirects = optional(&self.follow_redirects)
+            .map(|f| variant("Redirects", f))
+            .transpose()?
+            .unwrap_or_default();
+        http.assertions = assertions;
+        Ok(http)
     }
 
     fn smtp(&self) -> Parsed<SmtpCheck> {

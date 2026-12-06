@@ -364,14 +364,14 @@ pub(crate) mod tests {
             labels: Labels::new(),
             source: Source::Ui,
             badges: false,
-            check: Check::Http(HttpCheck {
-                url: "https://example.com".to_owned(),
-                method: Method::Head,
-                headers: BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]),
-                timeout: "5s".parse().unwrap(),
-                tls: TlsPolicy::Insecure,
-                follow_redirects: FollowRedirects::AnyHost,
-                assertions: vec![],
+            check: Check::Http({
+                let mut http = HttpCheck::new("https://example.com".to_owned()).unwrap();
+                http.method = Method::Head;
+                http.headers = BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]);
+                http.timeout = "5s".parse().unwrap();
+                http.tls = TlsPolicy::Insecure;
+                http.follow_redirects = FollowRedirects::AnyHost;
+                http
             }),
         })
         .unwrap()
@@ -395,15 +395,10 @@ pub(crate) mod tests {
             },
         ];
         let mut monitor = http_ui("ui-1", "legacy");
-        monitor.check = Check::Http(HttpCheck {
-            url: "https://example.com/health".to_owned(),
-            method: Method::Get,
-            headers: BTreeMap::new(),
-            timeout: "5s".parse().unwrap(),
-            tls: TlsPolicy::Verify,
-            follow_redirects: FollowRedirects::default(),
-            assertions,
-        });
+        let mut http = HttpCheck::new("https://example.com/health".to_owned()).unwrap();
+        http.timeout = "5s".parse().unwrap();
+        http.assertions = assertions;
+        monitor.check = Check::Http(http);
         let stored = serde_json::to_string(&monitor.check)
             .unwrap()
             .replace(r#""pointer":"/status""#, r#""pointer":"status""#)
