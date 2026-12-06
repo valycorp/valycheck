@@ -50,6 +50,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use valycheck_core::{Beat, Check, Health, Monitor, Verdict, label_name};
 use valycheck_store::{Scope, Store};
+use zeroize::Zeroizing;
 
 use crate::api::{HEALTHS, health_name};
 use crate::tokens::{self, Denied};
@@ -319,12 +320,13 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
 
 /// The bearer token the metrics endpoints take (`--metrics-token`). Its
 /// `Debug` never shows it; [`Token::expose`] is the one way to read it.
+/// Its copy of the text is zeroed when the last handle drops.
 #[derive(Clone)]
-pub(crate) struct Token(Arc<str>);
+pub(crate) struct Token(Arc<Zeroizing<String>>);
 
 impl Token {
     pub(crate) fn new(token: &str) -> Self {
-        Self(token.into())
+        Self(Arc::new(Zeroizing::new(token.to_owned())))
     }
 
     /// The token itself, to compare a request's against.
