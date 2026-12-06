@@ -183,7 +183,10 @@ mod tests {
 
     use axum::{
         Router,
-        extract::ws::{self, WebSocket, WebSocketUpgrade},
+        extract::{
+            Path,
+            ws::{self, WebSocket, WebSocketUpgrade},
+        },
         http::{HeaderMap, StatusCode},
         response::IntoResponse,
         routing::get,
@@ -198,13 +201,16 @@ mod tests {
     static CLOSED_CLEANLY: AtomicBool = AtomicBool::new(false);
 
     /// `/echo` echoes data messages, `/hello` greets first, `/close` closes
-    /// at once with a reason, `/silent` never says anything, `/plain` is
-    /// an ordinary page that does not upgrade and `/auth` upgrades only a
-    /// request with `Authorization: Bearer t0ken`, then sends the
-    /// `X-Probe` and `Host` it saw.
+    /// at once with a reason, `/drop` drops the connection without one,
+    /// `/sized/{len}` greets with a text of `len` bytes, `/silent` never
+    /// says anything, `/plain` is an ordinary page that does not upgrade
+    /// and `/auth` upgrades only a request with `Authorization: Bearer
+    /// t0ken`, then sends the `X-Probe` and `Host` it saw.
     fn app() -> Router {
         Router::new()
             .route("/auth", get(auth))
+            .route("/drop", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(drop_socket) }))
+            .route("/sized/{len}", get(sized))
             .route("/echo", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(echo) }))
             .route("/hello", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(hello) }))
             .route("/close", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(close) }))
@@ -247,6 +253,17 @@ mod tests {
     async fn close(mut socket: WebSocket) {
         let frame = ws::CloseFrame { code: 1013, reason: "try again later".into() };
         let _ = socket.send(ws::Message::Close(Some(frame))).await;
+    }
+
+    async fn drop_socket(socket: WebSocket) {
+        drop(socket);
+    }
+
+    async fn sized(Path(len): Path<usize>, ws: WebSocketUpgrade) -> axum::response::Response {
+        ws.on_upgrade(move |mut socket| async move {
+            let _ = socket.send(ws::Message::Text("x".repeat(len).into())).await;
+            while socket.recv().await.is_some() {}
+        })
     }
 
     async fn silent(mut socket: WebSocket) {
@@ -353,6 +370,27 @@ mod tests {
             reason(&outcome),
             "the server closed the connection before replying (code 1013: try again later)"
         );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_is_down() {
+        let addr = serve().await;
+        let outcome = run(&check(format!("ws://{addr}/drop"), None, Some("x"))).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the reply failed: "), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_size_limit_is_down() {
+        let addr = serve().await;
+        let at_limit = check(format!("ws://{addr}/sized/{MAX_BODY}"), None, Some("x"));
+        let outcome = run(&at_limit).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let over = MAX_BODY.saturating_add(1);
+        let outcome = run(&check(format!("ws://{addr}/sized/{over}"), None, Some("x"))).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the reply failed: "), "{reason}");
     }
 
     #[tokio::test]
