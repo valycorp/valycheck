@@ -25,6 +25,7 @@ const BASE_URL: &str = "https://status.example.com/";
 enum Call {
     Add(MonitorId),
     Restart(MonitorId),
+    Pause(MonitorId),
     Remove(MonitorId),
 }
 
@@ -59,6 +60,10 @@ impl MonitorControl for Recorder {
 
     fn restart(&self, id: MonitorId) -> ControlFuture<'_> {
         self.record(Call::Restart(id))
+    }
+
+    fn pause(&self, id: MonitorId) -> ControlFuture<'_> {
+        self.record(Call::Pause(id))
     }
 
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
@@ -393,7 +398,7 @@ async fn pausing_and_resuming_a_ui_monitor_sets_its_health_and_restarts_it() {
     let response = app.post(&format!("/monitors/{id}/pause"), "").await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.store.state(&id).await.unwrap(), Some(Health::Paused));
-    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+    assert_eq!(app.control.take(), [Call::Pause(id.clone())]);
     let html = body(app.get(&format!("/monitors/{id}/edit")).await).await;
     assert!(html.contains("/resume"), "{html}");
 
@@ -533,7 +538,7 @@ async fn changes_are_stored_when_the_scheduler_has_stopped() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(body(response).await.contains(STOPPED));
     assert_eq!(app.store.state(&id).await.unwrap(), Some(Health::Paused));
-    assert_eq!(app.control.take(), [Call::Restart(id.clone())]);
+    assert_eq!(app.control.take(), [Call::Pause(id.clone())]);
 
     let response = app.post(&format!("/monitors/{id}/resume"), "").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
