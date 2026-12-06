@@ -1,10 +1,10 @@
 ---
 id: TASK-0243
 title: 'CL-3: ends_after is documented as needing to exceed the route''s repeat, but no code checks it, so Alertmanager can resolve and re-fire an alert between repeats'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:00'
 labels:
   - code-review-rust
   - cl
@@ -33,7 +33,8 @@ With `repeat = \"24h\"` on any route that reaches an Alertmanager receiver and t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Alerting::new rejects a configuration where a route's effective repeat (own or inherited) is not shorter than the ends_after of the Alertmanager receiver it reaches, with a new AlertingError variant whose message names the route, the receiver, the repeat and the ends_after
-- [ ] #2 Tests cover: rejected when repeat >= ends_after, accepted when repeat < ends_after, and a child route that inherits the receiver and sets its own repeat
-- [ ] #3 The ends_after doc no longer asks the operator to keep the relation by hand; it says the configuration is rejected otherwise
+- [x] #1 Alerting::new rejects a configuration where a route's effective repeat (own or inherited) is not shorter than the ends_after of the Alertmanager receiver it reaches, with a new AlertingError variant whose message names the route, the receiver, the repeat and the ends_after
+- [x] #2 Tests cover: rejected when repeat >= ends_after, accepted when repeat < ends_after, and a child route that inherits the receiver and sets its own repeat
+- [x] #3 The ends_after doc no longer asks the operator to keep the relation by hand; it says the configuration is rejected otherwise
+
 <!-- AC:END -->

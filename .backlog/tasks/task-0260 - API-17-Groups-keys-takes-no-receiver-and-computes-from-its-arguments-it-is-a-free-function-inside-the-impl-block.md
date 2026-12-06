@@ -1,10 +1,10 @@
 ---
 id: TASK-0260
 title: 'API-17: Groups::keys takes no receiver and computes from its arguments; it is a free function inside the impl block'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:09'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:18'
 labels:
   - code-review-rust
   - api
@@ -30,5 +30,6 @@ dedup_key: 'API-17:crates/notify/src/group.rs:Groups::keys'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Groups::keys is a module-level function in group.rs (or a method that uses the receiver), and regroup calls it without the Groups:: qualifier
+- [x] #1 Groups::keys is a module-level function in group.rs (or a method that uses the receiver), and regroup calls it without the Groups:: qualifier
+
 <!-- AC:END -->

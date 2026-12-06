@@ -1,10 +1,10 @@
 ---
 id: TASK-0257
 title: 'TIME-6: AlertmanagerNotifier reads Timestamp::now itself for endsAt instead of the dispatcher''s clock'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:13'
 labels:
   - code-review-rust
   - time
@@ -30,6 +30,7 @@ dedup_key: 'TIME-6:crates/notify/src/alertmanager.rs:AlertmanagerNotifier'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 AlertmanagerNotifier receives the send time from the caller (the Notification, or a Clock handed to it by the dispatcher's owner) and no longer reads the wall clock or keeps a private now function pointer
-- [ ] #2 The existing tests get their endsAt from the injected time without setting a private field, and one runs the notifier under Clock::starting_at and asserts endsAt follows that clock
+- [x] #1 AlertmanagerNotifier receives the send time from the caller (the Notification, or a Clock handed to it by the dispatcher's owner) and no longer reads the wall clock or keeps a private now function pointer
+- [x] #2 The existing tests get their endsAt from the injected time without setting a private field, and one runs the notifier under Clock::starting_at and asserts endsAt follows that clock
+
 <!-- AC:END -->

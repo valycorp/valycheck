@@ -1,10 +1,10 @@
 ---
 id: TASK-0249
 title: 'CL-3: Group keys embed each route''s position, so inserting or reordering routes drops every notification log and re-sends all firing alerts'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:09'
 labels:
   - code-review-rust
   - cl
@@ -37,7 +37,8 @@ Changing the key is a change to a recorded plan decision, so the fix should reco
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A group keeps its identity, and so its notification log, when a route is inserted before it or sibling routes are reordered without changing what the route matches or where it sends; a test adds a route above an existing one through DispatchHandle::set_routes with an alert already notified and asserts nothing is sent again
-- [ ] #2 Stored notification rows written before the change still suppress a repeat after a restart: a test restarts the dispatcher on a store whose log rows were written under the old keys and asserts no new send (or a migration is described if the stored format changes)
-- [ ] #3 plans/PLAN.md records the group key decision that replaces the route position, with its date
+- [x] #1 A group keeps its identity, and so its notification log, when a route is inserted before it or sibling routes are reordered without changing what the route matches or where it sends; a test adds a route above an existing one through DispatchHandle::set_routes with an alert already notified and asserts nothing is sent again
+- [x] #2 Stored notification rows written before the change still suppress a repeat after a restart: a test restarts the dispatcher on a store whose log rows were written under the old keys and asserts no new send (or a migration is described if the stored format changes)
+- [x] #3 plans/PLAN.md records the group key decision that replaces the route position, with its date
+
 <!-- AC:END -->

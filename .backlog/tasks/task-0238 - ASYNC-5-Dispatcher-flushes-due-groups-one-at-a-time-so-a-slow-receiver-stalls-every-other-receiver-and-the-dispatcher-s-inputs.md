@@ -1,10 +1,10 @@
 ---
 id: TASK-0238
 title: 'ASYNC-5: Dispatcher flushes due groups one at a time, so a slow receiver stalls every other receiver and the dispatcher''s inputs'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:57'
 labels:
   - code-review-rust
   - async
@@ -36,8 +36,9 @@ The module doc (`:22-24`) states that sends run one at a time and that a slow re
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Due groups are sent with bounded concurrency, with at most one send in flight per receiver (so a receiver still sees its groups in a stable order) and an upper bound on sends in flight at once
-- [ ] #2 A paused-clock test has one receiver whose notifier never answers and a second, healthy receiver with a group due at the same time, and asserts the healthy receiver is sent to while the first send is still in flight
-- [ ] #3 A paused-clock test holds a send open and asserts DispatchHandle::transition and DispatchHandle::resolve for another monitor complete without waiting for it
-- [ ] #4 Cancellation still bounds the run: no new send starts once cancelled, in-flight sends are abandoned unlogged as today, and cancelling_abandons_a_send_in_flight passes
+- [x] #1 Due groups are sent with bounded concurrency, with at most one send in flight per receiver (so a receiver still sees its groups in a stable order) and an upper bound on sends in flight at once
+- [x] #2 A paused-clock test has one receiver whose notifier never answers and a second, healthy receiver with a group due at the same time, and asserts the healthy receiver is sent to while the first send is still in flight
+- [x] #3 A paused-clock test holds a send open and asserts DispatchHandle::transition and DispatchHandle::resolve for another monitor complete without waiting for it
+- [x] #4 Cancellation still bounds the run: no new send starts once cancelled, in-flight sends are abandoned unlogged as today, and cancelling_abandons_a_send_in_flight passes
+
 <!-- AC:END -->

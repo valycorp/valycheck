@@ -1,10 +1,10 @@
 ---
 id: TASK-0258
 title: 'SEC-11: HttpUrl checks only the shape of a receiver URL, so a URL the HTTP client rejects loads fine and fails at the first alert'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:16'
 labels:
   - code-review-rust
   - sec
@@ -31,7 +31,8 @@ These pass the check and are refused by the client: a port out of range (`https:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 HttpUrl::try_from parses the whole URL (url::Url::parse, already a workspace dependency, or an equivalent full parse) and rejects what the HTTP client would reject; the scheme is still limited to http and https and a host is still required
-- [ ] #2 Tests reject an out-of-range port, an unterminated IPv6 literal, a host with a forbidden character and an empty host with a port, each with a message that still does not echo the URL's userinfo, path, query or fragment
-- [ ] #3 The existing tests pass: http and https URLs with a path, basic auth in the URL, and the secret-hiding error tests
+- [x] #1 HttpUrl::try_from parses the whole URL (url::Url::parse, already a workspace dependency, or an equivalent full parse) and rejects what the HTTP client would reject; the scheme is still limited to http and https and a host is still required
+- [x] #2 Tests reject an out-of-range port, an unterminated IPv6 literal, a host with a forbidden character and an empty host with a port, each with a message that still does not echo the URL's userinfo, path, query or fragment
+- [x] #3 The existing tests pass: http and https URLs with a path, basic auth in the URL, and the secret-hiding error tests
+
 <!-- AC:END -->
