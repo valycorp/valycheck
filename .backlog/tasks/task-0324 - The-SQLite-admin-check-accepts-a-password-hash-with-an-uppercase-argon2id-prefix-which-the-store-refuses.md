@@ -1,13 +1,15 @@
 ---
 id: TASK-0324
 title: 'The SQLite admin check accepts a password hash with an uppercase argon2id prefix, which the store refuses'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-06 15:18'
+updated_date: '2026-12-06 15:57'
 labels:
   - code-review-rust
   - test-quality
 dependencies: []
+parent_task_id: 'TASK-0325'
 modified_files:
   - crates/store/migrations/0003_auth.sql
 priority: low
