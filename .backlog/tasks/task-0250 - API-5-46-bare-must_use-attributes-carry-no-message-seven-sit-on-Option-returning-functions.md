@@ -1,10 +1,10 @@
 ---
 id: TASK-0250
 title: 'API-5: 46 bare #[must_use] attributes carry no message; seven sit on Option-returning functions'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:55'
 labels:
   - code-review-rust
   - api-design
@@ -64,6 +64,13 @@ Filed as one task because it is one rule and one mechanical change; triage may s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No bare #[must_use] remains in crates/core/src outside test modules: each is #[must_use = "..."] with a message naming what the caller forgot, or is removed where the return type is already must_use (Option, Result)
-- [ ] #2 Messages are actions, not restatements of the signature (for example on step: the new health and transition are lost if the return value is dropped)
+- [x] #1 No bare #[must_use] remains in crates/core/src outside test modules: each is #[must_use = "..."] with a message naming what the caller forgot, or is removed where the return type is already must_use (Option, Result)
+- [x] #2 Messages are actions, not restatements of the signature (for example on step: the new health and transition are lost if the return value is dropped)
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Every bare #[must_use] in crates/core/src now carries a message (47 with the new HttpCheck::url). None was removed: the task's premise that Option is already #[must_use] in std does not hold (only Result and futures are), so dropping the attribute from the seven Option-returning functions would lose the warning and trip clippy::must_use_candidate (pedantic is on). AC #1 is met through its "with a message" branch for those.
+<!-- SECTION:NOTES:END -->

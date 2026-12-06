@@ -1,10 +1,10 @@
 ---
 id: TASK-0259
 title: 'READ-11: numeric limits pinned to external systems are repeated as literals in error text and docs'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:55'
 labels:
   - code-review-rust
   - structure
@@ -36,6 +36,13 @@ dedup_key: 'READ-11:crates/core/src/check:limit_literals'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each limit is a named const with a doc naming the external rule it is pinned to: Oid::MAX_ARCS, a MQTT topic-length const (u16::MAX), a ContainerName max length (255, Docker's name rule), and one place for the HTTP status-code bounds shared by parse_code and CLASSES
-- [ ] #2 Error messages and type docs that state a limit are built from the const (format! with the const), not written as a literal; the tests that match those messages assert against the const
+- [x] #1 Each limit is a named const with a doc naming the external rule it is pinned to: Oid::MAX_ARCS, a MQTT topic-length const (u16::MAX), a ContainerName max length (255, Docker's name rule), and one place for the HTTP status-code bounds shared by parse_code and CLASSES
+- [x] #2 Error messages and type docs that state a limit are built from the const (format! with the const), not written as a literal; the tests that match those messages assert against the const
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Named consts: Oid::MAX_ARCS (existing), MqttSubscription::MAX_TOPIC_BYTES (u16::MAX), ContainerName::MAX_LEN (255), StatusRange::MIN_CODE/MAX_CODE (100/599, used by parse_code and the first and last CLASSES rows). Messages are format!-ed from them; type docs link to them; the snmp, docker and status-range tests assert against the consts. No existing test matched the MQTT topic-length message.
+<!-- SECTION:NOTES:END -->

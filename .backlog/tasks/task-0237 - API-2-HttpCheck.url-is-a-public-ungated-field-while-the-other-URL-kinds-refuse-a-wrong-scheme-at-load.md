@@ -1,10 +1,10 @@
 ---
 id: TASK-0237
 title: 'API-2: HttpCheck.url is a public ungated field while the other URL kinds refuse a wrong scheme at load'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:07'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:55'
 labels:
   - code-review-rust
   - api-design
@@ -34,8 +34,14 @@ For HTTP the scheme is checked at run time instead: `crates/checks/src/endpoint.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 HttpCheck sets its URL through a fallible constructor that accepts http:// and https:// only, and deserializes through it (try_from), like WebSocketCheck
-- [ ] #2 http = { url = "ftp://h" } and url = "ws://h" are refused at load with a "URL `...` must start with `http://` or `https://`" error; the error shows the URL as redact_url does
-- [ ] #3 Debug still hides the URL password and header values; the round-trip tests in check.rs and check/http.rs pass with schemed URLs
+- [x] #1 HttpCheck sets its URL through a fallible constructor that accepts http:// and https:// only, and deserializes through it (try_from), like WebSocketCheck
+- [x] #2 http = { url = "ftp://h" } and url = "ws://h" are refused at load with a "URL `...` must start with `http://` or `https://`" error; the error shows the URL as redact_url does
+- [x] #3 Debug still hides the URL password and header values; the round-trip tests in check.rs and check/http.rs pass with schemed URLs
 
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+HttpCheck.url is private, set through HttpCheck::new (url_scheme with http/https) and read through url(); deserializing goes through HttpDef via try_from. Callers outside core (crates/checks/src/http.rs, crates/web manage/form.rs and test helpers, crates/store monitors tests) build through new() and set the public fields after, as the WebSocket check's callers do.
+<!-- SECTION:NOTES:END -->

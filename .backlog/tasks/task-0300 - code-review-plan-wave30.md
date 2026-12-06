@@ -1,10 +1,10 @@
 ---
 id: TASK-0300
 title: 'code-review-plan-wave30'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:30'
-updated_date: '2026-12-05 20:31'
+updated_date: '2026-12-06 10:01'
 labels:
   - code-review-wave
 dependencies:
@@ -55,4 +55,8 @@ HttpCheck.url is a public ungated field while the other URL kinds refuse a wrong
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0299 (crates/core/src/check/database.rs, crates/core/src/check/http.rs, crates/core/src/check/mqtt.rs, crates/core/src/check/push.rs, crates/core/src/check/redact.rs, crates/core/src/check/snmp.rs, crates/core/src/check/websocket.rs)
+
+Branch: code-review/TASK-0300
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0300
+
 <!-- SECTION:NOTES:END -->

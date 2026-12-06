@@ -1,10 +1,10 @@
 ---
 id: TASK-0256
 title: 'READ-4: the doc comment that describes compare() is attached to MAX_SHOWN'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 09:55'
 labels:
   - code-review-rust
   - structure
@@ -29,5 +29,6 @@ dedup_key: 'READ-4:crates/core/src/assert.rs:MAX_SHOWN'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The two lines that describe compare() sit on compare, and MAX_SHOWN keeps only the sentences about the bound and why it exists
+- [x] #1 The two lines that describe compare() sit on compare, and MAX_SHOWN keeps only the sentences about the bound and why it exists
+
 <!-- AC:END -->
