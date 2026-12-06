@@ -11,8 +11,9 @@
 //!   which valycheck never grants. `/push/` is exempt, as push clients are
 //!   scripts that authenticate with the token in the URL.
 //! - [`require_admin`] lets a request through when its path is public or its
-//!   session is the admin's. Anything else goes to the login page: a `303` for
-//!   a browser, or a `401` with `HX-Redirect` for htmx.
+//!   session is the admin's, and extends such a session ([`touch`]), at
+//!   most once an hour. Anything else goes to the login page: a `303` for a
+//!   browser, or a `401` with `HX-Redirect` for htmx.
 //!
 //! The public paths are `/healthz`, `/assets/*`, `/push/*`, `/metrics`,
 //! `/metrics/*`, `/status/*` (status pages), `/badge/*` (badges), `/api/*`
@@ -61,8 +62,25 @@ use crate::{AppState, BaseUrl};
 const SESSION_COOKIE: &str = "valycheck_session";
 /// The session key that marks a logged-in admin.
 const ADMIN_KEY: &str = "admin";
-/// A session ends after this long without a request.
+/// The session key holding when the admin's session was last extended, in
+/// Unix seconds.
+const TOUCHED_KEY: &str = "touched";
+/// A session ends after this long without an authenticated request.
+///
+/// tower-sessions (0.15) does not treat a request as activity: it sets a
+/// session's expiry when the session is written, that long from the moment
+/// of the write (`Expiry::OnInactivity`), and its store serves the session
+/// only while that expiry is ahead of the clock. So the timeout runs from
+/// the last write, and only because [`touch`] writes the session does a
+/// request extend it. Without that, an admin who signs in daily is sent to
+/// the login page exactly a week after signing in.
 const IDLE_TIMEOUT: CookieDuration = CookieDuration::days(7);
+/// How long, in seconds, since the last extension of a session before an
+/// authenticated request extends it again, so the session is written at
+/// most this often however many requests arrive. A session therefore
+/// outlives its last request by [`IDLE_TIMEOUT`] to [`IDLE_TIMEOUT`] plus
+/// this.
+const TOUCH_INTERVAL_SECS: i64 = 60 * 60;
 /// The shortest password the setup page accepts, in characters.
 const MIN_PASSWORD_CHARS: usize = 12;
 /// The longest password hashed or verified, in bytes, so a huge form field
@@ -132,16 +150,40 @@ pub(crate) async fn csrf(State(state): State<AppState>, request: Request, next: 
         .into_response()
 }
 
-/// Sends a request that is neither public nor the admin's to the login page.
-pub(crate) async fn require_admin(session: Session, request: Request, next: Next) -> Response {
+/// Sends a request that is neither public nor the admin's to the login
+/// page. One that is the admin's extends the session ([`touch`]).
+pub(crate) async fn require_admin(
+    State(state): State<AppState>,
+    session: Session,
+    request: Request,
+    next: Next,
+) -> Response {
     if is_public(request.uri().path()) {
         return next.run(request).await;
     }
     match is_admin(&session).await {
-        Ok(true) => next.run(request).await,
-        Ok(false) => to_login(request.headers()),
+        Ok(true) => {}
+        Ok(false) => return to_login(request.headers()),
+        Err(failure) => return failure.into_response(),
+    }
+    match touch(state.clock.as_ref(), &session).await {
+        Ok(()) => next.run(request).await,
         Err(failure) => failure.into_response(),
     }
+}
+
+/// Extends the admin's `session` when its last extension is
+/// [`TOUCH_INTERVAL_SECS`] or more before `now`, or it has none. The write
+/// leaves the session modified, so tower-sessions saves it once the
+/// response is made, which sets its expiry [`IDLE_TIMEOUT`] from then. A
+/// request closer to the last extension writes nothing.
+async fn touch(clock: &dyn Clock, session: &Session) -> Result<(), Failure> {
+    let now = second_factor::unix_seconds(clock.now());
+    let last = session.get::<i64>(TOUCHED_KEY).await.map_err(internal)?;
+    if last.is_some_and(|last| now.saturating_sub(last) < TOUCH_INTERVAL_SECS) {
+        return Ok(());
+    }
+    session.insert(TOUCHED_KEY, now).await.map_err(internal)
 }
 
 fn is_public(path: &str) -> bool {
@@ -194,12 +236,13 @@ async fn is_admin(session: &Session) -> Result<bool, Failure> {
 }
 
 /// Why a handler gave up, answered as an error page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Failure {
     /// The page does not exist (setup, once the admin does).
     NotFound,
-    /// The store or a blocking task failed.
-    Internal,
+    /// The store or a blocking task failed: the `500` page, its cause logged
+    /// by [`views::internal`].
+    Internal((StatusCode, Markup)),
 }
 
 impl IntoResponse for Failure {
@@ -208,20 +251,16 @@ impl IntoResponse for Failure {
             Self::NotFound => {
                 views::error_page(StatusCode::NOT_FOUND, "There is no page at this address.")
             }
-            Self::Internal => views::error_page(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong on our side.",
-            ),
+            Self::Internal(answer) => answer,
         }
         .into_response()
     }
 }
 
-/// [`Failure::Internal`], for `map_err`. The cause is logged here, where
-/// the error is handled, and not shown: it may name database internals.
+/// [`Failure::Internal`], for `map_err`. The cause is logged, not shown: it
+/// may name database internals.
 fn internal(cause: impl Display) -> Failure {
-    tracing::error!(error = %cause, "auth request failed");
-    Failure::Internal
+    Failure::Internal(views::internal("auth request failed", cause))
 }
 
 /// Where the current time comes from: the system clock, or a fixed one in
@@ -547,6 +586,17 @@ async fn setup(
     }
     sign_in(&state.store, &session).await?;
     Ok(Redirect::to("/").into_response())
+}
+
+/// A session cookie for an admin signed in now, without a login: for tests
+/// of routes behind the guard.
+#[cfg(test)]
+pub(crate) async fn admin_cookie(store: &Store) -> String {
+    let sessions = std::sync::Arc::new(store.sessions());
+    let session = Session::new(None, sessions, Some(Expiry::OnInactivity(IDLE_TIMEOUT)));
+    session.insert(ADMIN_KEY, true).await.unwrap();
+    session.save().await.unwrap();
+    format!("{SESSION_COOKIE}={}", session.id().unwrap())
 }
 
 #[cfg(test)]

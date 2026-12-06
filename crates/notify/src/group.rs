@@ -22,20 +22,25 @@ use crate::{Alert, AlertState, Annotations, Fingerprint, Route, RouteTree};
 
 /// The group key of a test notification ([`Notification::test`]).
 ///
-/// It is sent and logged under it. A real group key is `<route path>:{...}`, so it never
-/// reads `test`, and a log row with nothing firing never counts as a
-/// group's last send.
+/// It is sent and logged under it. A real group key ends in `:{...}`, so
+/// it never reads `test`, and a log row with nothing firing never counts as
+/// a group's last send.
 pub const TEST_GROUP_KEY: &str = "test";
 
 /// The `alertname` of a test notification's one alert.
 pub const TEST_ALERTNAME: &str = "TestNotification";
 
-/// Which group an alert is in: the route's path and the alert's values of
-/// the route's `group_by` labels, such as `1:{alertname="MonitorDown"}`.
+/// Which group an alert is in: its route and the alert's values of the
+/// route's `group_by` labels.
 ///
-/// Stable across restarts while the routes are: values are quoted by the
-/// crate's own escaping (`route::write_quoted`), never by `{:?}`, whose
-/// output follows the toolchain's Unicode tables.
+/// The route's part is what it matches (its matchers and each ancestor's,
+/// joined with `/`) then `>` and its receiver, so the key reads
+/// `team="core">pager:{alertname="MonitorDown"}`, or `>pager:{...}` for a
+/// route with no matchers above it. It stays the same across restarts and
+/// reloads and when routes are inserted or reordered, since it depends on
+/// no route's position. Values are quoted by the crate's own escaping
+/// (`route::write_quoted`), never by `{:?}`, whose output follows the
+/// toolchain's Unicode tables.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupKey(String);
 
@@ -47,7 +52,7 @@ impl GroupKey {
             .iter()
             .filter_map(|name| labels.get(name).map(|value| (name.clone(), value.clone())))
             .collect();
-        let mut key = format!("{}:{{", route.path());
+        let mut key = format!("{}:{{", route.id());
         for (n, (name, value)) in grouped.iter().enumerate() {
             if n > 0 {
                 key.push(',');
@@ -170,6 +175,16 @@ pub fn needs_update(
     later(last.at, repeat) <= now
 }
 
+/// The receiver and key of every group `routes` put `alert` in.
+pub(crate) fn group_keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
+    let labels = alert.labels();
+    routes
+        .matches(labels)
+        .into_iter()
+        .map(|route| (route.receiver().to_owned(), GroupKey::of(route, labels).0))
+        .collect()
+}
+
 /// `at` plus `by`, or the end of time when that overflows.
 pub(crate) fn later(at: Timestamp, by: Duration) -> Timestamp {
     at.checked_add(by).unwrap_or(Timestamp::MAX)
@@ -233,13 +248,6 @@ impl Groups {
         }
     }
 
-    /// The receiver and key of every group `routes` put `alert` in.
-    pub fn keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
-        let labels = alert.labels();
-        let groups = routes.matches(labels).into_iter();
-        groups.map(|route| (route.receiver().to_owned(), GroupKey::of(route, labels).0)).collect()
-    }
-
     /// Whether the group `key` exists.
     pub fn contains(&self, key: &GroupKey) -> bool {
         self.groups.contains_key(key)
@@ -251,9 +259,10 @@ impl Groups {
         all.map(|(fp, alert)| (*fp, alert.clone())).collect()
     }
 
-    /// When the next group is due, if any group exists.
-    pub fn next_due(&self) -> Option<Timestamp> {
-        self.groups.values().map(|g| g.next).min()
+    /// When the next group due is due among those of the receivers that are
+    /// not `busy` with a send, if any is.
+    pub fn next_due(&self, busy: &BTreeSet<String>) -> Option<Timestamp> {
+        self.groups.values().filter(|g| !busy.contains(&g.receiver)).map(|g| g.next).min()
     }
 
     /// The groups due at `now`.
@@ -288,15 +297,23 @@ impl Groups {
 
     /// Records that the group `key` was flushed at `now`: `done` when its
     /// receiver has what it needs (sent, or nothing to send), and then the
-    /// resolved alerts leave it. Not done, the same alerts go again next
-    /// time. The next flush is `group_interval` away; a group left empty is
-    /// gone.
-    pub fn flushed(&mut self, key: &GroupKey, done: bool, now: Timestamp) {
+    /// resolved alerts among `told` leave it. Not done, the same alerts go
+    /// again next time. The next flush is `group_interval` away; a group
+    /// left empty is gone.
+    pub fn flushed(
+        &mut self,
+        key: &GroupKey,
+        done: bool,
+        now: Timestamp,
+        told: &BTreeSet<Fingerprint>,
+    ) {
         let Some(group) = self.groups.get_mut(key) else {
             return;
         };
         if done {
-            group.alerts.retain(|_, alert| alert.state() == AlertState::Firing);
+            group
+                .alerts
+                .retain(|fp, alert| alert.state() == AlertState::Firing || !told.contains(fp));
             if group.alerts.is_empty() {
                 self.groups.remove(key);
                 return;
@@ -315,11 +332,7 @@ mod tests {
     use valycheck_core::Monitor;
 
     use super::*;
-    use crate::RouteDef;
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
+    use crate::{RouteDef, test_support::at};
 
     fn fps(n: &[u64]) -> Set<Fingerprint> {
         n.iter().copied().map(Fingerprint::from_stored).collect()
@@ -402,7 +415,7 @@ mod tests {
         let mut groups = Groups::default();
         groups.insert(&tree, &Alert::firing(&monitor("api", "core"), at(0)), at(0));
         let keys: Vec<String> = groups.groups.keys().map(ToString::to_string).collect();
-        assert_eq!(keys, [r#"1:{team="core"}"#, r#"2:{alertname="MonitorDown",monitor="api"}"#]);
+        assert_eq!(keys, [r#">a:{team="core"}"#, r#">b:{alertname="MonitorDown",monitor="api"}"#,]);
         let batch = groups.batch(&groups.due(at(30))[0]).unwrap();
         assert_eq!(batch.notification.receiver, "a");
         assert_eq!(batch.notification.group_labels, Labels::from([("team".into(), "core".into())]));
@@ -413,13 +426,13 @@ mod tests {
         let tree = routes("[[route]]\nreceiver = \"a\"\ngroup_by = [\"team\"]");
         let route = &tree.routes()[0];
         for (value, key) in [
-            ("core", r#"1:{team="core"}"#),
-            (r#"a"b"#, r#"1:{team="a\"b"}"#),
-            (r"c\d", r#"1:{team="c\\d"}"#),
-            ("caf\u{e9}", "1:{team=\"caf\u{e9}\"}"),
+            ("core", r#">a:{team="core"}"#),
+            (r#"a"b"#, r#">a:{team="a\"b"}"#),
+            (r"c\d", r#">a:{team="c\\d"}"#),
+            ("caf\u{e9}", ">a:{team=\"caf\u{e9}\"}"),
             // A combining accent, which `{:?}` escapes or not by toolchain.
-            ("e\u{301}", "1:{team=\"e\u{301}\"}"),
-            ("tab\there", r#"1:{team="tab\there"}"#),
+            ("e\u{301}", ">a:{team=\"e\u{301}\"}"),
+            ("tab\there", r#">a:{team="tab\there"}"#),
         ] {
             let labels = Labels::from([("team".to_owned(), value.to_owned())]);
             assert_eq!(GroupKey::of(route, &labels).0.as_str(), key, "{value:?}");
@@ -434,16 +447,16 @@ mod tests {
         );
         let mut groups = Groups::default();
         groups.insert(&tree, &Alert::firing(&monitor("api", "core"), at(0)), at(0));
-        assert_eq!(groups.next_due(), Some(at(30)));
+        assert_eq!(groups.next_due(&Set::new()), Some(at(30)));
         // An alert that started long ago (restored) makes the group due now.
         groups.insert(&tree, &Alert::firing(&monitor("db", "core"), at(-600)), at(10));
-        assert_eq!(groups.next_due(), Some(at(10)));
+        assert_eq!(groups.next_due(&Set::new()), Some(at(10)));
         let key = groups.due(at(10)).remove(0);
-        groups.flushed(&key, true, at(10));
-        assert_eq!(groups.next_due(), Some(at(310)));
+        groups.flushed(&key, true, at(10), &Set::new());
+        assert_eq!(groups.next_due(&Set::new()), Some(at(310)));
         // Once flushed, a new alert waits for the interval.
         groups.insert(&tree, &Alert::firing(&monitor("web", "core"), at(-600)), at(20));
-        assert_eq!(groups.next_due(), Some(at(310)));
+        assert_eq!(groups.next_due(&Set::new()), Some(at(310)));
     }
 
     #[test]
@@ -459,14 +472,24 @@ mod tests {
         let key = groups.due(at(30)).remove(0);
         let batch = groups.batch(&key).unwrap();
         assert_eq!((batch.firing.len(), batch.resolved.len()), (1, 1));
-        groups.flushed(&key, false, at(30));
+        groups.flushed(&key, false, at(30), &Set::new());
         assert_eq!(groups.batch(&key).unwrap().resolved.len(), 1);
-        groups.flushed(&key, true, at(330));
+        groups.flushed(&key, true, at(330), &batch.resolved);
         assert_eq!(groups.batch(&key).unwrap().notification.alerts, std::slice::from_ref(&api));
+        let mut web = Alert::firing(&monitor("web", "core"), at(0));
+        groups.insert(&tree, &web, at(350));
         let mut api = api;
         api.resolve(at(400));
         groups.insert(&tree, &api, at(400));
-        groups.flushed(&key, true, at(630));
-        assert_eq!(groups.next_due(), None);
+        let batch = groups.batch(&key).unwrap();
+        // Resolved after that batch was taken, as while its send ran: the
+        // receiver is not told about it, so it stays for the next flush.
+        web.resolve(at(450));
+        groups.insert(&tree, &web, at(450));
+        groups.flushed(&key, true, at(630), &batch.resolved);
+        assert_eq!(groups.batch(&key).unwrap().notification.alerts, std::slice::from_ref(&web));
+        let batch = groups.batch(&key).unwrap();
+        groups.flushed(&key, true, at(930), &batch.resolved);
+        assert_eq!(groups.next_due(&Set::new()), None);
     }
 }

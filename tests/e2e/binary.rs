@@ -1,8 +1,9 @@
 //! The binary as a whole: the example config, the web server's wiring, the
 //! admin subcommand, the status pages and signals.
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
+use toml::Value;
 use valycheck_core::{Health, MonitorId};
 
 use crate::{
@@ -27,9 +28,93 @@ fn the_example_config_passes_check_config() {
     assert!(stdout.contains("receivers = chat, oncall-mail\n"), "{stdout}");
 }
 
+/// The table at `key` in `table`.
+fn table<'a>(parent: &'a mut toml::Table, key: &str) -> &'a mut toml::Table {
+    parent.get_mut(key).expect(key).as_table_mut().expect("a table")
+}
+
+/// `url` addressed to `authority` instead: the scheme and the path with its
+/// query kept, the host, the port and any user info dropped.
+fn readdressed(url: &str, authority: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("an absolute url");
+    let path = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len())).1;
+    format!("{scheme}://{authority}{path}")
+}
+
+/// The check `kind`'s options connected to the loopback port `refused`, which
+/// nothing listens on, or, for Docker, to the socket `docker_host`.
+fn sandboxed_check(kind: &str, check: &mut toml::Table, refused: u16, docker_host: &str) {
+    let local = format!("127.0.0.1:{refused}");
+    match kind {
+        "http" | "websocket" | "postgres" | "mysql" | "redis" | "mqtt" => {
+            let url = check.get("url").and_then(Value::as_str).expect("a url");
+            check.insert("url".into(), readdressed(url, &local).into());
+        }
+        "tcp" | "smtp" | "snmp" => {
+            check.insert("host".into(), "127.0.0.1".into());
+            check.insert("port".into(), i32::from(refused).into());
+        }
+        "dns" => {
+            check.insert("resolver".into(), local.as_str().into());
+        }
+        "ping" => {
+            check.insert("host".into(), "127.0.0.1".into());
+        }
+        "docker" => {
+            check.insert("host".into(), docker_host.into());
+        }
+        // Nothing to connect to: a push monitor is called.
+        "push" => {}
+        other => panic!("the example has a {other} check the sandbox does not know"),
+    }
+}
+
+/// Every `url` directly under a table of `parent` addressed to `local`.
+fn local_urls(parent: &mut toml::Table, local: &str) {
+    let urls: Vec<(String, String)> = parent
+        .iter()
+        .filter_map(|(kind, table)| {
+            let url = table.get("url").and_then(Value::as_str)?;
+            Some((kind.clone(), readdressed(url, local)))
+        })
+        .collect();
+    for (kind, url) in urls {
+        table(parent, &kind).insert("url".into(), url.into());
+    }
+}
+
+/// The example config for the sandbox: as shipped, with every host a
+/// loopback one, so nothing leaves the machine whatever the network and
+/// whatever else runs on the host. The checks, the SMTP server and the
+/// receivers' webhooks connect to `refused`, a port nothing listens on; the
+/// Docker check asks the temporary socket `docker_host`.
+fn sandboxed_example(refused: u16, docker_host: &str) -> String {
+    let local = format!("127.0.0.1:{refused}");
+    let text = fs::read_to_string(example()).unwrap();
+    let mut config: toml::Table = toml::from_str(&text).unwrap();
+    let monitors = config.get_mut("monitor").expect("monitors").as_array_mut().unwrap();
+    for monitor in monitors {
+        let check = table(monitor.as_table_mut().expect("a monitor"), "check");
+        for (kind, check) in check {
+            let check = check.as_table_mut().expect("a check's options");
+            sandboxed_check(kind, check, refused, docker_host);
+        }
+    }
+    let smtp = table(&mut config, "smtp");
+    smtp.insert("host".into(), "127.0.0.1".into());
+    smtp.insert("port".into(), i32::from(refused).into());
+    let receivers = config.get_mut("receiver").expect("receivers").as_array_mut().unwrap();
+    for receiver in receivers {
+        // A webhook or an Alertmanager: an email receiver has no URL.
+        local_urls(receiver.as_table_mut().expect("a receiver"), &local);
+    }
+    toml::to_string(&config).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_example_config_runs_and_serves_metrics_monitors() {
-    let sandbox = Sandbox::new(&std::fs::read_to_string(example()).unwrap());
+    let (_docker, docker_host) = fixtures::docker_server();
+    let sandbox = Sandbox::new(&sandboxed_example(fixtures::closed_port().await, &docker_host));
     let mut app = Valycheck::start(sandbox, &[]).await;
     assert_eq!(get(app.addr, "/healthz", &[]).await.body, "ok");
     let response = get(app.addr, "/metrics/monitors", &[]).await;

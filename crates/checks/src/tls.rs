@@ -9,9 +9,10 @@
 use std::{
     fmt, io,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -22,8 +23,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use valycheck_core::TlsPolicy;
-
-use crate::not_after;
+use x509_cert::{Certificate, der::Decode};
 
 /// The application protocol the client offers in the handshake (ALPN).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +92,14 @@ pub(crate) async fn connect(
     TlsConnector::from(Arc::clone(config)).connect(name, tcp).await.map_err(Error::Handshake)
 }
 
+/// When the DER-encoded certificate `der` expires; `None` when it does not
+/// parse.
+pub(crate) fn not_after(der: &[u8]) -> Option<Timestamp> {
+    let cert = Certificate::from_der(der).ok()?;
+    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
+    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
+}
+
 /// When the server's certificate expires, if it sent one that parses.
 pub(crate) fn expiry(tls: &TlsStream<TcpStream>) -> Option<Timestamp> {
     let (_, session) = tls.get_ref();
@@ -158,19 +166,34 @@ impl ServerCertVerifier for AnyCertificate {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use jiff::{
+        civil::{self, Date},
+        tz::Offset,
+    };
     use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
-    use tokio_rustls::TlsAcceptor;
+    use tokio::{net::TcpListener, task::JoinHandle};
+    use tokio_rustls::{TlsAcceptor, server};
 
     use super::*;
 
-    /// When the fixture's self-signed certificate expires.
-    pub(crate) const NOT_AFTER: &str = "2100-01-02T00:00:00Z";
+    /// The day the fixture's self-signed certificate expires, at midnight UTC.
+    pub(crate) const NOT_AFTER: Date = civil::date(2100, 1, 2);
+
+    /// [`NOT_AFTER`] as the instant a check records for the fixture's
+    /// certificate.
+    pub(crate) fn fixture_expiry() -> Timestamp {
+        Offset::UTC.to_timestamp(NOT_AFTER.to_datetime(civil::Time::midnight())).unwrap()
+    }
 
     /// A TLS acceptor with a self-signed certificate for 127.0.0.1 that
     /// expires at [`NOT_AFTER`].
     pub(crate) fn acceptor() -> TlsAcceptor {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
-        params.not_after = rcgen::date_time_ymd(2100, 1, 2);
+        params.not_after = rcgen::date_time_ymd(
+            NOT_AFTER.year().into(),
+            NOT_AFTER.month().try_into().unwrap(),
+            NOT_AFTER.day().try_into().unwrap(),
+        );
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = params.self_signed(&key).unwrap();
         let config =
@@ -184,5 +207,26 @@ pub(crate) mod tests {
                 )
                 .unwrap();
         TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// Accepts one connection on 127.0.0.1, completes the handshake with
+    /// [`acceptor`] and hands the stream to `serve`; yields the address and
+    /// a handle to what `serve` returns, or to the default value when the
+    /// handshake fails.
+    pub(crate) async fn serve_tls_once<F, Fut>(serve: F) -> (String, JoinHandle<Fut::Output>)
+    where
+        F: FnOnce(server::TlsStream<TcpStream>) -> Fut + Send + 'static,
+        Fut: Future<Output: Default + Send> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            match acceptor().accept(tcp).await {
+                Ok(tls) => serve(tls).await,
+                Err(_) => Fut::Output::default(),
+            }
+        });
+        (addr, handle)
     }
 }

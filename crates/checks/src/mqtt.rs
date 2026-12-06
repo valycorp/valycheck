@@ -13,7 +13,6 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use jiff::Timestamp;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time,
@@ -21,7 +20,7 @@ use tokio::{
 use valycheck_core::{MqttCheck, Outcome, Verdict};
 
 use crate::{
-    down,
+    Certificate, down,
     endpoint::{ConnectError, Endpoint, Schemes, UrlError},
     tls::Alpn,
 };
@@ -144,15 +143,14 @@ pub(crate) async fn run(check: &MqttCheck) -> Outcome {
         (Err(_elapsed), _) => Verdict::Down { reason: format!("timed out after {timeout:?}") },
     };
     let latency = (verdict == Verdict::Up).then(|| start.elapsed());
-    Outcome { verdict, latency, cert_expires_at: progress.cert_expires_at }
+    Outcome { verdict, latency, cert_expires_at: progress.certificate.expires_at }
 }
 
 /// How far a session got, kept when it fails or times out.
 #[derive(Default)]
 struct Progress {
-    /// Set once TLS is up, so a check that fails after it still reports the
-    /// certificate's expiry, as the HTTP check does.
-    cert_expires_at: Option<Timestamp>,
+    /// Set once TLS is up, as [`Certificate`] explains.
+    certificate: Certificate,
     /// Set once `SUBSCRIBE` is sent, so a timeout reads as no message.
     subscribed: bool,
 }
@@ -170,11 +168,12 @@ fn target(url: &str) -> Result<Target, Error> {
     Ok(Target { endpoint, login })
 }
 
-/// Connects, over TLS for `mqtts://`, and runs the conversation.
+/// Connects, over TLS for `mqtts://`, and runs the conversation, recording
+/// the broker certificate's expiry in `progress` once TLS is up.
 async fn session(target: &Target, check: &MqttCheck, progress: &mut Progress) -> Result<(), Error> {
     let (stream, expires_at) =
         target.endpoint.connect(check.tls, Alpn::None).await.map_err(Error::Connect)?;
-    progress.cert_expires_at = expires_at;
+    progress.certificate.expires_at = expires_at;
     conversation(BufReader::new(stream), target, check, progress).await
 }
 
@@ -290,16 +289,37 @@ fn subscribe(topic: &str) -> Result<Vec<u8>, Error> {
     packet(0x82, &body)
 }
 
+/// The most bytes of a client id that MQTT 3.1.1 makes every server accept
+/// (MQTT-3.1.3-5); a server may refuse a longer one.
+const MAX_ID_BYTES: usize = 23;
+
+/// What every client id starts with.
+const ID_PREFIX: &str = "valycheck";
+
+/// The hex digits a client id ends with, and the bits of the mixed reading
+/// they print, four per digit. [`ID_PREFIX`] plus that many digits must stay
+/// within [`MAX_ID_BYTES`], which the next line checks: wider, and a
+/// conforming broker refuses the connection.
+const ID_HEX_DIGITS: usize = 12;
+const ID_MASK: u64 = (1 << (4 * ID_HEX_DIGITS)) - 1;
+const _: () = assert!(ID_PREFIX.len() + ID_HEX_DIGITS <= MAX_ID_BYTES);
+
+/// The 64-bit golden-ratio constant (2^64 / φ), a well-known multiplier for
+/// spreading consecutive integers over the whole range; here it keeps the
+/// ids of successive runs apart.
+const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+
 /// A client id unique enough that two checks of one broker never share one,
-/// which would make the broker drop the older connection. At most 23
-/// letters and digits, which every MQTT 3.1.1 broker must accept.
+/// which would make the broker drop the older connection: ASCII letters and
+/// digits, no longer than [`MAX_ID_BYTES`].
 fn client_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    // The reading's low 64 bits; the id keeps only the bits of [`ID_MASK`].
     let nanos = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or_default();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let mixed = nanos ^ count.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(std::process::id());
-    format!("valycheck{:012x}", mixed & 0xFFFF_FFFF_FFFF)
+    let mixed = nanos ^ count.wrapping_mul(MIX) ^ u64::from(std::process::id());
+    format!("{ID_PREFIX}{:0width$x}", mixed & ID_MASK, width = ID_HEX_DIGITS)
 }
 
 /// Appends `text` with its two-byte length.
@@ -387,7 +407,7 @@ mod tests {
     use crate::{
         container::{Container, until_up},
         tests::reason,
-        tls::tests::{NOT_AFTER, acceptor},
+        tls::tests::{fixture_expiry, serve_tls_once},
     };
 
     const PASSWORD: &str = "s3cret-pw";
@@ -425,20 +445,10 @@ mod tests {
         (addr, handle)
     }
 
-    /// A [`broker`] behind TLS, with a self-signed certificate for 127.0.0.1
-    /// that expires at [`NOT_AFTER`]; the handle yields nothing when the
-    /// handshake fails.
+    /// A [`broker`] behind TLS, with the self-signed certificate of
+    /// [`serve_tls_once`]; the handle yields nothing when the handshake fails.
     async fn tls_broker(replies: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<(u8, Vec<u8>)>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let handle = tokio::spawn(async move {
-            let tcp = listener.accept().await.unwrap().0;
-            match acceptor().accept(tcp).await {
-                Ok(tls) => answer(BufReader::new(tls), replies).await,
-                Err(_) => Vec::new(),
-            }
-        });
-        (addr, handle)
+        serve_tls_once(move |tls| answer(BufReader::new(tls), replies)).await
     }
 
     /// Answers each packet on `conn` with the next of `replies` until the
@@ -456,10 +466,6 @@ mod tests {
             }
         }
         received
-    }
-
-    fn fixture_expiry() -> Timestamp {
-        NOT_AFTER.parse().unwrap()
     }
 
     #[tokio::test]
@@ -513,22 +519,26 @@ mod tests {
         assert_eq!(*first, 0x10);
         // "MQTT", level 4, a clean session, a keep-alive of 1s.
         assert_eq!(connect[..12], *b"\0\x04MQTT\x04\x02\0\x01\0\x15");
-        assert!(connect[12..].starts_with(b"valycheck"), "{connect:?}");
-        assert_eq!(connect.len(), 33, "{connect:?}");
-        assert!(connect[12..].iter().all(u8::is_ascii_alphanumeric), "{connect:?}");
+        let id = &connect[12..];
+        assert!(id.starts_with(ID_PREFIX.as_bytes()), "{connect:?}");
+        assert_eq!(id.len(), ID_PREFIX.len() + ID_HEX_DIGITS, "{connect:?}");
+        assert!(id.len() <= MAX_ID_BYTES, "{connect:?}");
+        assert!(id.iter().all(u8::is_ascii_alphanumeric), "{connect:?}");
         assert_eq!(received[1], (0xE0, vec![]));
     }
 
     #[tokio::test]
     async fn the_url_logs_in() {
         let (addr, received) = broker(vec![CONNACK_OK.to_vec()]).await;
-        run(&check(&format!("mqtt://app:p%40ss@{addr}"), None, None)).await;
+        let outcome = run(&check(&format!("mqtt://app:p%40ss@{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         let connect = &received.await.unwrap()[0].1;
         assert_eq!(connect[7], 0xC2);
         assert!(connect.ends_with(b"\0\x03app\0\x04p@ss"), "{connect:?}");
 
         let (addr, received) = broker(vec![CONNACK_OK.to_vec()]).await;
-        run(&check(&format!("mqtt://app@{addr}"), None, None)).await;
+        let outcome = run(&check(&format!("mqtt://app@{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         let connect = &received.await.unwrap()[0].1;
         assert_eq!(connect[7], 0x82);
         assert!(connect.ends_with(b"\0\x03app"), "{connect:?}");
@@ -596,6 +606,56 @@ mod tests {
         });
         let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
         assert_eq!(reason(&outcome), "the broker closed the connection after CONNECT");
+    }
+
+    #[tokio::test]
+    async fn a_broker_resetting_the_connection_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let tcp = listener.accept().await.unwrap().0;
+            tcp.set_zero_linger().unwrap();
+            let mut conn = BufReader::new(tcp);
+            read(&mut conn, "test").await.unwrap();
+        });
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the reply to CONNECT failed: "), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_packet_over_the_size_limit_is_down() {
+        // A CONNACK of exactly the limit is read; one byte more is not.
+        let at_limit = packet(0x20, &vec![0; MAX_PACKET]).unwrap();
+        assert_eq!(at_limit[1..4], [0x80, 0x80, 0x40]);
+        let (addr, _) = broker(vec![at_limit]).await;
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let (addr, _) = broker(vec![vec![0x20, 0x81, 0x80, 0x40]]).await; // MAX_PACKET + 1
+        let outcome = run(&check(&format!("mqtt://{addr}"), None, None)).await;
+        assert_eq!(reason(&outcome), "the broker sent a 1048577-byte packet, over the 1 MiB limit");
+    }
+
+    #[tokio::test]
+    async fn malformed_and_short_packets_are_down() {
+        let cases: [(Vec<Vec<u8>>, &str); 4] = [
+            (vec![vec![0x20, 0x80, 0x80, 0x80, 0x80]], "the broker sent a malformed packet length"),
+            (vec![vec![0x20, 0x01, 0x00]], "the broker sent a short CONNACK"),
+            (
+                vec![CONNACK_OK.to_vec(), vec![0x90, 0x02, 0x00, 0x01]],
+                "the broker sent a short SUBACK",
+            ),
+            (
+                vec![CONNACK_OK.to_vec(), [SUBACK_OK, &[0x30, 0x03, 0x00, 0x05, 0x61]].concat()],
+                "the broker sent a malformed PUBLISH",
+            ),
+        ];
+        for (replies, expected) in cases {
+            let (addr, _) = broker(replies).await;
+            let outcome = run(&check(&format!("mqtt://{addr}"), Some("home/door"), None)).await;
+            assert_eq!(reason(&outcome), expected);
+        }
     }
 
     #[test]

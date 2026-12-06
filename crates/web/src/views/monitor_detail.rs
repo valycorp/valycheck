@@ -11,6 +11,7 @@ use maud::{Markup, html};
 use valycheck_core::{Beat, Check, Health, Monitor, MonitorId, Rollup, Verdict};
 
 use super::charts::{Bucket, sparkline, uptime_bars};
+use super::format_time;
 use super::layout;
 use super::monitor_form::monitor_path;
 use super::monitors::{EVENTS_URL, format_latency, format_percent, pill};
@@ -243,10 +244,6 @@ pub(crate) fn beat_row(beat: &Beat) -> Markup {
             }
         }
     }
-}
-
-fn format_time(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
 }
 
 #[cfg(test)]

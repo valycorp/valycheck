@@ -14,6 +14,10 @@ use crate::{Interval, RuleError};
 /// does. It is set only through [`MqttCheck::new`], deserializing included,
 /// so it always has one of those schemes.
 ///
+/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
+///
 /// In TOML the subscription's fields sit beside the others, as `topic` and
 /// `contains`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +52,7 @@ impl MqttCheck {
     }
 
     /// The broker's URL.
-    #[must_use]
+    #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -80,13 +84,18 @@ pub struct MqttSubscription {
 }
 
 impl MqttSubscription {
+    /// The longest topic filter MQTT allows, in bytes (MQTT section 4.7.3):
+    /// its length travels as a two-byte prefix, so a broker cannot receive a
+    /// longer one.
+    pub const MAX_TOPIC_BYTES: u16 = u16::MAX;
+
     /// A subscription to `topic` whose message payload must hold `contains`
     /// (any message will do when it is `None`).
     ///
     /// # Errors
     ///
-    /// The rule `topic` breaks: it is empty, longer than 65535 bytes, holds a
-    /// NUL, or uses `#` or `+` other than as a whole level (`#` only last).
+    /// The rule `topic` breaks: it is empty, longer than
+    /// [`Self::MAX_TOPIC_BYTES`], holds a NUL, or uses `#` or `+` other than as a whole level (`#` only last).
     pub fn new(topic: String, contains: Option<String>) -> Result<Self, RuleError> {
         topic_rules(&topic)?;
         Ok(Self { topic, contains })
@@ -112,13 +121,13 @@ impl MqttSubscription {
     }
 
     /// The topic filter subscribed to.
-    #[must_use]
+    #[must_use = "reading the topic filter has no effect on its own"]
     pub fn topic(&self) -> &str {
         &self.topic
     }
 
     /// Text the message's payload must contain; `None` when any will do.
-    #[must_use]
+    #[must_use = "reading the expected text has no effect on its own"]
     pub fn contains(&self) -> Option<&str> {
         self.contains.as_deref()
     }
@@ -130,8 +139,9 @@ fn topic_rules(topic: &str) -> Result<(), RuleError> {
     if topic.is_empty() {
         return Err(RuleError::new("the topic must not be empty"));
     }
-    if topic.len() > usize::from(u16::MAX) {
-        return err("is longer than 65535 bytes");
+    let max = MqttSubscription::MAX_TOPIC_BYTES;
+    if topic.len() > usize::from(max) {
+        return err(&format!("is longer than {max} bytes"));
     }
     if topic.contains('\0') {
         return err("must not contain a NUL character");

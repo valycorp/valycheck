@@ -3462,6 +3462,7 @@ version = "0.4.0"
 dependencies = [
  "async-trait",
  "jiff",
+ "serde",
  "serde_json",
  "sqlx",
  "tempfile",

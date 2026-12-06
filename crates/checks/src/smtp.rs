@@ -20,6 +20,7 @@ use tokio::{
 use valycheck_core::{Outcome, SmtpCheck, SmtpTls, Verdict, cert_expires_after};
 
 use crate::{
+    Certificate,
     tls::{self, Alpn},
     within,
 };
@@ -108,9 +109,11 @@ impl std::error::Error for Error {}
 /// Talks to the check's server and judges what it found.
 pub(crate) async fn run(check: &SmtpCheck) -> Outcome {
     let start = Instant::now();
-    match within(check.timeout.as_duration(), None, session(check)).await {
-        Ok(cert_expires_at) => judge(check, start, cert_expires_at, Timestamp::now()),
-        Err(outcome) => outcome,
+    let mut certificate = Certificate::default();
+    let session = session(check, &mut certificate);
+    match within(check.timeout.as_duration(), None, session).await {
+        Ok(()) => judge(check, start, certificate.expires_at, Timestamp::now()),
+        Err(outcome) => certificate.reported_by(outcome),
     }
 }
 
@@ -133,31 +136,30 @@ fn judge(
     Outcome { verdict, latency: Some(start.elapsed()), cert_expires_at }
 }
 
-/// The whole conversation; it yields when the certificate expires, over
-/// TLS. The error is the reason the check is down.
-async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, Error> {
+/// The whole conversation, recording the certificate's expiry in
+/// `certificate` over TLS. The error is the reason the check is down.
+async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(), Error> {
     let (host, port) = (check.host.as_str(), check.port());
     let tcp = TcpStream::connect((host, port))
         .await
         .map_err(|source| Error::Connect { addr: format!("{host}:{port}"), source })?;
     let ehlo = ehlo_command(tcp.local_addr());
-    let certificate = check.security.certificate();
+    let policy = check.security.certificate();
     match check.security.tls() {
         SmtpTls::None => {
             let mut conn = BufReader::new(tcp);
             hello(&mut conn, &ehlo).await?;
             quit(&mut conn).await;
-            Ok(None)
+            Ok(())
         }
         SmtpTls::Tls => {
-            let tls = tls::connect(tcp, &check.host, certificate, Alpn::None)
-                .await
-                .map_err(Error::Tls)?;
-            let expires_at = tls::expiry(&tls);
+            let tls =
+                tls::connect(tcp, &check.host, policy, Alpn::None).await.map_err(Error::Tls)?;
+            certificate.expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             hello(&mut conn, &ehlo).await?;
             quit(&mut conn).await;
-            Ok(expires_at)
+            Ok(())
         }
         SmtpTls::Starttls => {
             let mut conn = BufReader::new(tcp);
@@ -168,14 +170,14 @@ async fn session(check: &SmtpCheck) -> Result<Option<Timestamp>, Error> {
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
             nothing_buffered(&conn, "STARTTLS reply")?;
-            let tls = tls::connect(conn.into_inner(), &check.host, certificate, Alpn::None)
+            let tls = tls::connect(conn.into_inner(), &check.host, policy, Alpn::None)
                 .await
                 .map_err(Error::Tls)?;
-            let expires_at = tls::expiry(&tls);
+            certificate.expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             command(&mut conn, &ehlo, 250).await?;
             quit(&mut conn).await;
-            Ok(expires_at)
+            Ok(())
         }
     }
 }
@@ -324,7 +326,7 @@ mod tests {
     use super::*;
     use crate::{
         tests::reason,
-        tls::tests::{NOT_AFTER, acceptor},
+        tls::tests::{acceptor, fixture_expiry},
     };
 
     /// How the fixture server answers.
@@ -332,8 +334,7 @@ mod tests {
     struct Fixture {
         /// Sent on connecting (after the handshake, with implicit TLS).
         greeting: &'static str,
-        /// The reply to `EHLO` before TLS; with STARTTLS offered, the
-        /// fixture adds it.
+        /// The reply to `EHLO`; with STARTTLS offered, the fixture adds it.
         ehlo: &'static str,
         /// Whether `EHLO` offers STARTTLS before TLS.
         offer_starttls: bool,
@@ -411,8 +412,7 @@ mod tests {
             seen.push(line);
             let reply = match verb.as_str() {
                 "EHLO" if phase == Phase::Plain && fixture.offer_starttls => EHLO_STARTTLS,
-                "EHLO" if phase == Phase::Plain => fixture.ehlo,
-                "EHLO" => EHLO,
+                "EHLO" => fixture.ehlo,
                 "STARTTLS" if phase == Phase::Plain => {
                     conn.get_mut().write_all(fixture.starttls.as_bytes()).await.ok()?;
                     if fixture.starttls.starts_with("220") {
@@ -455,10 +455,6 @@ mod tests {
         assert_eq!(ehlo_command(Err(io::ErrorKind::Other.into())), "EHLO localhost");
     }
 
-    fn fixture_expiry() -> Timestamp {
-        NOT_AFTER.parse().unwrap()
-    }
-
     #[tokio::test]
     async fn a_plain_greeting_and_ehlo_is_up() {
         let (port, seen) = serve(PLAIN).await;
@@ -485,6 +481,41 @@ mod tests {
         assert_eq!(run(&check(port, SmtpTls::None)).await.verdict, Verdict::Up);
     }
 
+    /// A greeting of `lines` lines, leaked to fit [`Fixture::greeting`].
+    fn greeting_of(lines: usize) -> &'static str {
+        let mut greeting = "220-fixture.test\r\n".repeat(lines.saturating_sub(1));
+        greeting.push_str("220 welcome\r\n");
+        greeting.leak()
+    }
+
+    #[tokio::test]
+    async fn a_greeting_over_the_line_limit_is_down() {
+        let (port, _) = serve(Fixture { greeting: greeting_of(MAX_LINES), ..PLAIN }).await;
+        let outcome = run(&check(port, SmtpTls::None)).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let over = MAX_LINES.saturating_add(1);
+        let (port, _) = serve(Fixture { greeting: greeting_of(over), ..PLAIN }).await;
+        let outcome = run(&check(port, SmtpTls::None)).await;
+        assert_eq!(reason(&outcome), "the greeting is longer than 100 lines");
+    }
+
+    #[tokio::test]
+    async fn a_server_resetting_the_connection_after_ehlo_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tcp.set_zero_linger().unwrap();
+            let mut conn = BufReader::new(tcp);
+            conn.get_mut().write_all(PLAIN.greeting.as_bytes()).await.unwrap();
+            conn.read_line(&mut String::new()).await.unwrap();
+        });
+        let outcome = run(&check(port, SmtpTls::None)).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the EHLO reply failed: "), "{reason}");
+    }
+
     #[tokio::test]
     async fn starttls_upgrades_and_records_the_certificate() {
         let (port, seen) = serve(STARTTLS).await;
@@ -504,6 +535,16 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
         assert_eq!(seen.await.unwrap(), ["EHLO [127.0.0.1]", "QUIT"]);
+    }
+
+    /// The expiry is the connection's, so a conversation that fails after
+    /// the handshake still reports it.
+    #[tokio::test]
+    async fn implicit_tls_keeps_the_certificate_expiry_when_ehlo_is_refused() {
+        let (port, _) = serve(Fixture { ehlo: "550 go away\r\n", ..IMPLICIT }).await;
+        let outcome = run(&check(port, SmtpTls::Tls)).await;
+        assert_eq!(reason(&outcome), "unexpected EHLO reply `550 go away`");
+        assert_eq!(outcome.cert_expires_at, Some(fixture_expiry()));
     }
 
     #[tokio::test]

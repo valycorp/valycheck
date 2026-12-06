@@ -27,7 +27,7 @@ pub enum Event {
 
 impl Event {
     /// The monitor the event is about.
-    #[must_use]
+    #[must_use = "reading the monitor id has no effect on its own"]
     pub const fn monitor(&self) -> &MonitorId {
         match self {
             Self::State { monitor, .. } | Self::Transition { monitor, .. } => monitor,

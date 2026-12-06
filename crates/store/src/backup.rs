@@ -30,7 +30,9 @@ impl Store {
     /// into place once complete, so `dest` never holds half a backup, a file
     /// that appears at `dest` during the copy is never replaced, and two
     /// backups to one `dest` never touch each other's copy. A `.partial`
-    /// file left by an interrupted run is left alone.
+    /// file left by an interrupted run is left alone; this run's own is
+    /// removed on every exit, and when that removal fails it is logged with
+    /// its path.
     ///
     /// # Errors
     ///
@@ -49,47 +51,81 @@ impl Store {
         if fs::try_exists(dest).await.map_err(fail)? {
             return Err(fail(io::Error::new(io::ErrorKind::AlreadyExists, "file exists")));
         }
+        // `partial` owns the file from here: it is removed when `partial` is
+        // dropped, on every exit below, by a panic, or by the future being
+        // dropped mid-copy.
         let partial = reserve_partial(dest).await.map_err(fail)?;
-        let Some(name) = partial.to_str() else {
-            let _ = fs::remove_file(&partial).await;
+        let Some(name) = partial.as_ref().to_str() else {
             return Err(fail(io::Error::new(io::ErrorKind::InvalidInput, "path is not UTF-8")));
         };
         if let Err(e) = sqlx::query("VACUUM INTO ?").bind(name).execute(pool).await {
-            let _ = fs::remove_file(&partial).await;
             return Err(e.into());
         }
-        put_in_place(&partial, dest).await.map_err(fail)
+        partial.put_in_place(dest).await.map_err(fail)
+    }
+}
+
+/// The reserved `.partial` file of a backup, from [`reserve_partial`] until
+/// its copy is linked into place. Dropping it removes the file, whatever
+/// drops it: a return, a `?`, a panic, or the backup's future being dropped.
+#[derive(Debug, PartialEq, Eq)]
+struct Partial(PathBuf);
+
+impl AsRef<Path> for Partial {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Partial {
+    /// Links the finished copy to `dest`. Linking fails with
+    /// `AlreadyExists` when `dest` exists, where a rename would replace it;
+    /// then `dest` is kept and the copy removed. A `partial` that cannot be
+    /// removed once `dest` is in place is left behind: the backup itself
+    /// succeeded.
+    async fn put_in_place(self, dest: &Path) -> io::Result<()> {
+        fs::hard_link(&self.0, dest).await
+    }
+
+    /// Removes the file unless it is gone already; an error names the file.
+    fn remove(&self) -> io::Result<()> {
+        match std::fs::remove_file(&self.0) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
+                e.kind(),
+                format!("cannot remove the partial backup {}: {e}", self.0.display()),
+            )),
+            done => done,
+        }
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        // A drop must not panic, so a failure is reported only: a full copy
+        // of the database then stays beside the backup.
+        if let Err(e) = self.remove() {
+            tracing::warn!(error = %e, "leaving a partial backup file behind");
+        }
     }
 }
 
 /// Creates a new, empty file beside `dest` for the copy, named
-/// `<dest>.<pid>-<n>.partial`; `VACUUM INTO` accepts an empty file. The
-/// exclusive create means no other backup, in this process or another,
-/// writes or deletes it.
-async fn reserve_partial(dest: &Path) -> io::Result<PathBuf> {
+/// `<dest>.<pid>-<n>.partial`, owned by the [`Partial`] it returns;
+/// `VACUUM INTO` accepts an empty file. The exclusive create means no other
+/// backup, in this process or another, writes or deletes it.
+async fn reserve_partial(dest: &Path) -> io::Result<Partial> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut last = None;
     for _ in 0..PARTIAL_ATTEMPTS {
         let tag = format!("{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let partial = partial_path(dest, &tag);
         match fs::OpenOptions::new().write(true).create_new(true).open(&partial).await {
-            Ok(_) => return Ok(partial),
+            Ok(_) => return Ok(Partial(partial)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
         }
     }
     Err(last.unwrap_or_else(|| io::Error::other("no free .partial name")))
-}
-
-/// Links the finished copy `partial` to `dest` and removes `partial`.
-/// Linking fails with `AlreadyExists` when `dest` exists, where a rename
-/// would replace it; then `partial` is removed and `dest` kept. A
-/// `partial` that cannot be removed once `dest` is in place is left
-/// behind: the backup itself succeeded.
-async fn put_in_place(partial: &Path, dest: &Path) -> io::Result<()> {
-    let linked = fs::hard_link(partial, dest).await;
-    let _ = fs::remove_file(partial).await;
-    linked
 }
 
 /// `dest` with `.<tag>.partial` appended to its file name.
@@ -230,10 +266,45 @@ mod tests {
         std::fs::write(&partial, "the copy").unwrap();
         // Created after `backup` checked `dest`, before the copy is put in place.
         std::fs::write(&dest, "keep me").unwrap();
-        let err = put_in_place(&partial, &dest).await.unwrap_err();
+        let err = Partial::put_in_place(partial, &dest).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "keep me");
-        assert!(!partial.exists());
+        assert_eq!(partials(dir.path()), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_backup_dropped_mid_copy_leaves_no_partial_file() {
+        let (store, dir) = test_support::fresh().await;
+        let dest = dir.path().join("copy.db");
+        let mut backup = Box::pin(store.backup(&dest));
+        // Polls the backup by hand, once per turn, until its `.partial` file
+        // is reserved, then drops the future with the copy under way.
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            std::future::poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                let polled = std::future::Future::poll(backup.as_mut(), cx).is_pending();
+                assert!(polled, "the backup finished before it was dropped");
+                std::task::Poll::Ready(partials(dir.path()).len() == 1)
+            }),
+        )
+        .await
+        .unwrap();
+        drop(backup);
+        assert_eq!(partials(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_partial_that_cannot_be_removed_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory cannot be removed as a file.
+        let stubborn = partial_path(&dir.path().join("copy.db"), "7-0");
+        std::fs::create_dir(&stubborn).unwrap();
+        let err = Partial(stubborn.clone()).remove().unwrap_err();
+        let shown = err.to_string();
+        assert!(shown.contains(&stubborn.display().to_string()), "{shown}");
+        // Dropping it reports the failure too, and does not panic.
+        drop(Partial(stubborn));
     }
 
     #[tokio::test]

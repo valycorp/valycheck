@@ -3,13 +3,14 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use valycheck_core::{Health, Labels, Monitor, Transition};
 
 use super::*;
 use crate::dispatch::fake::SendHistory;
+use crate::test_support::at;
 use crate::{Alert, Clock, Dispatcher, GroupKey, NamedReceiver, RouteDef};
 
 #[derive(Debug, Deserialize)]
@@ -51,7 +52,7 @@ fn notification(receiver: &str) -> Notification {
         receiver: receiver.to_owned(),
         group_key: GroupKey::from_stored("1:{monitor=\"api\"}".to_owned()),
         group_labels: Labels::from([("monitor".to_owned(), "api".to_owned())]),
-        alerts: vec![Alert::firing(&monitor(), Timestamp::from_second(1_800_000_000).unwrap())],
+        alerts: vec![Alert::firing(&monitor(), at(0))],
     }
 }
 
@@ -152,10 +153,22 @@ async fn a_server_that_never_answers_fails_the_send_at_the_deadline() {
     drop(listener);
 }
 
-/// A port on localhost nothing listens on.
-async fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+/// A port on localhost that nothing listens on for as long as the returned
+/// pair of connected sockets lives, so every connection to it is refused at
+/// once. The pair holds the port, which the kernel counts as in use: no other
+/// process gets it as an ephemeral port or binds it. A port released by a
+/// dropped listener, as these tests used, was free for any other process to
+/// take before the connection.
+async fn refused_port() -> (u16, (TcpStream, TcpStream)) {
+    let socket = TcpSocket::new_v4().unwrap();
+    // Set by default on Unix; with it another socket could share the port.
+    socket.set_reuseaddr(false).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    (port, (client, server))
 }
 
 #[test]
@@ -291,20 +304,26 @@ async fn a_rejected_recipient_fails_the_send() {
 
 #[tokio::test]
 async fn a_refused_connection_fails_the_send() {
-    let port = closed_port().await;
+    let (port, _held) = refused_port().await;
     let (smtp, alerting) = config(port, "", "");
     let notifier = EmailNotifier::new(Mailer::new(&smtp).unwrap(), &alerting, "");
-    let err = notifier.notify(&notification("mail")).await.unwrap_err();
+    // Refused at once: it never waits for the SMTP timeout.
+    let fired = notification("mail");
+    let send = notifier.notify(&fired);
+    let err = tokio::time::timeout(Duration::from_secs(10), send).await.unwrap().unwrap_err();
     let SendError::Transport(message) = &err else { panic!("{err:?}") };
     assert!(message.starts_with(&format!("SMTP 127.0.0.1:{port}: Connection error")), "{err}");
     assert!(err.is_transient());
     let err = notifier.notify(&notification("hook")).await.unwrap_err();
     assert_eq!(err, SendError::UnknownReceiver("hook".to_owned()));
+    // Refused to the end: the port was never free for another process to take.
+    let again = TcpStream::connect(("127.0.0.1", port)).await.unwrap_err();
+    assert_eq!(again.kind(), std::io::ErrorKind::ConnectionRefused);
 }
 
 #[tokio::test]
 async fn a_connection_error_is_recorded_in_the_send_history() {
-    let port = closed_port().await;
+    let (port, _held) = refused_port().await;
     let (smtp, alerting) = config(port, "", "[[route]]\nreceiver = \"mail\"\ngroup_wait = \"1s\"");
     let notifier = EmailNotifier::new(Mailer::new(&smtp).unwrap(), &alerting, "");
     let history = Arc::new(SendHistory::default());

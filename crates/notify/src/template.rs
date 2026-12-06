@@ -295,7 +295,8 @@ mod tests {
     use valycheck_core::Monitor;
 
     use super::*;
-    use crate::{GroupKey, NamedReceiver, Receiver};
+    use crate::test_support::{at, parse};
+    use crate::{GroupKey, Receiver};
 
     fn monitor(name: &str) -> Monitor {
         let toml = format!(
@@ -303,10 +304,6 @@ mod tests {
              check = {{ tcp = {{ host = \"{name}.internal\", port = 443 }} }}"
         );
         toml::from_str(&toml).unwrap()
-    }
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
     }
 
     /// Two alerts grouped by `env`: api firing, and db too unless
@@ -337,15 +334,6 @@ mod tests {
             Receiver::Email(email) => Ok(email),
             other => Err(format!("not an email receiver: {other:?}")),
         }
-    }
-
-    fn parse(toml: &str) -> Result<Receiver, String> {
-        #[derive(Debug, Deserialize)]
-        struct File {
-            receiver: Vec<NamedReceiver>,
-        }
-        let mut file: File = toml::from_str(toml).map_err(|e| e.to_string())?;
-        Ok(file.receiver.remove(0).receiver)
     }
 
     #[test]

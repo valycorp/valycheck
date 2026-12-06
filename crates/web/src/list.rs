@@ -76,13 +76,7 @@ async fn list(
             let names: Vec<&str> = names.into_iter().collect();
             Ok(monitors::list(&rows, &view, &names))
         }
-        Err(e) => {
-            tracing::error!(error = %e, "cannot list monitors");
-            Err(views::error_page(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong on our side.",
-            ))
-        }
+        Err(e) => Err(views::internal("cannot list monitors", e)),
     }
 }
 

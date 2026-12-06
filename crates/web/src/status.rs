@@ -5,6 +5,10 @@
 //! page shows only what [`views::status::Entry`] carries: a monitor's name,
 //! its health, its 24-hour uptime and its hourly uptime bars. Ids, labels,
 //! check targets and latencies never reach the page.
+//!
+//! The pages are whatever [`AppState`] holds, and a config reload replaces
+//! them after the server has started: a page left out answers the `404`, and
+//! one that changed shows its new title and selects by its new matchers.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -175,11 +179,25 @@ impl fmt::Display for Slug {
     }
 }
 
+/// The status pages, and their entries as last read from the store.
+///
+/// [`AppState::set_status_pages`] replaces both together: a new set of pages
+/// starts with an empty cache, so no entry selected by an old page's
+/// matchers outlives that page.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StatusPages {
+    /// The pages, in the order the config lists them.
+    pub pages: Arc<[StatusPage]>,
+    /// Their entries as last read.
+    pub cache: Arc<EntriesCache>,
+}
+
 /// Each status page's entries as last read from the store, and when.
 ///
 /// Keyed by slug, and only configured pages' slugs reach it, so it holds at
 /// most one entry per `[[status_page]]`. An entry is served for
-/// [`ENTRIES_TTL`], then read again; nothing else invalidates it. Each page
+/// [`ENTRIES_TTL`], then read again; nothing else invalidates it, but the
+/// cache itself is dropped with its pages (see [`StatusPages`]). Each page
 /// has its own async lock, held across the read, so concurrent misses on one
 /// page cause one store read and the others are served its result.
 #[derive(Debug, Default)]
@@ -230,11 +248,12 @@ impl EntriesCache {
 /// `GET /status/{slug}`: the page, or a public `404`. Its entries are read
 /// at most once per [`ENTRIES_TTL`].
 async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
-    let Some(page) = state.status_pages.iter().find(|page| page.slug.as_str() == slug) else {
+    let status_pages = state.status_pages.get();
+    let Some(page) = status_pages.pages.iter().find(|page| page.slug.as_str() == slug) else {
         return views::status::not_found().into_response();
     };
     let read = || entries(&state.store, page, Timestamp::now());
-    match state.status_cache.get_or_read(&page.slug, Instant::now, read).await {
+    match status_pages.cache.get_or_read(&page.slug, Instant::now, read).await {
         Ok(entries) => views::status::page(page, &entries).into_response(),
         Err(e) => {
             tracing::error!(slug = %page.slug, error = %e, "cannot render a status page");
@@ -381,6 +400,38 @@ matchers = ["env = prod"]"#,
         let (status, html) = get(app, "/status/all").await;
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("first") && !html.contains("second"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn replaced_pages_drop_the_cached_entries_of_the_pages_they_replace() {
+        let (state, _dir) = state().await;
+        let store = state.store.clone();
+        let mut old_pick = monitor("old-pick").into_parts();
+        old_pick.labels = Labels::from([("env".to_owned(), "prod".to_owned())]);
+        store.insert_monitor(&Monitor::new(old_pick).unwrap()).await.unwrap();
+        let mut new_pick = monitor("new-pick").into_parts();
+        new_pick.labels = Labels::from([("env".to_owned(), "staging".to_owned())]);
+        store.insert_monitor(&Monitor::new(new_pick).unwrap()).await.unwrap();
+        let state = state.with_status_pages(vec![page(
+            "slug = \"all\"\ntitle = \"Old\"\nmatchers = [\"env = prod\"]",
+        )]);
+        let app = router(state.clone());
+        let (status, html) = get(app.clone(), "/status/all").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("old-pick") && !html.contains("new-pick"), "{html}");
+
+        // The same slug, now selecting other monitors: within the TTL of the
+        // first read, nothing the old page selected is served.
+        let changed = page(
+            r#"slug = "all"
+title = "Production"
+matchers = ["env = staging"]"#,
+        );
+        state.set_status_pages(vec![changed]);
+        let (status, html) = get(app, "/status/all").await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("<h1>Production</h1>"), "{html}");
+        assert!(html.contains("new-pick") && !html.contains("old-pick"), "{html}");
     }
 
     /// Reads `cache`'s `slug` at `now`, counting store reads in `reads`.

@@ -13,11 +13,7 @@
 mod alerting;
 mod tasks;
 
-use std::{
-    error::Error,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{error::Error, path::PathBuf, sync::Arc};
 
 use tokio::{
     net::TcpListener,
@@ -39,9 +35,6 @@ use crate::{
     maintenance::Maintenance,
     scheduler::{self, Checks, Handle, Scheduler},
 };
-
-/// The database file, inside the data directory.
-pub const DB_FILE: &str = "valycheck.db";
 
 /// Runs valycheck until SIGINT or SIGTERM.
 ///
@@ -120,7 +113,14 @@ struct Signals {
     terminate: Signal,
 }
 
-impl Signals {
+/// The signals [`stop`] waits for, named as they arrive; [`Signals`] is the
+/// process's own, and a test feeds its own.
+trait NextSignal {
+    /// The next signal, by name.
+    async fn next(&mut self) -> &'static str;
+}
+
+impl NextSignal for Signals {
     /// The next SIGINT or SIGTERM, by name.
     async fn next(&mut self) -> &'static str {
         tokio::select! {
@@ -135,7 +135,11 @@ impl Signals {
 /// signal or by [`DRAIN_DEADLINE`], when the tasks still running are
 /// aborted. Returns why a task ended on its own, else the first failure
 /// the drain met.
-async fn stop(tasks: &mut Tasks, signals: &mut Signals, shutdown: &CancellationToken) -> Outcome {
+async fn stop<S: NextSignal>(
+    tasks: &mut Tasks,
+    signals: &mut S,
+    shutdown: &CancellationToken,
+) -> Outcome {
     let early = tokio::select! {
         signal = signals.next() => {
             tracing::info!(signal, "shutting down");
@@ -181,24 +185,6 @@ pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
             .map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
     }
     Ok(Store::connect(&database).await?)
-}
-
-/// Opens the SQLite database at `path` for a command that works on an
-/// existing one: the open itself fails on a missing file instead of
-/// creating it, so no separate existence check can race it.
-///
-/// # Errors
-///
-/// When there is no database at `path`, `path` cannot be inspected (the
-/// I/O error is named), or the store cannot be opened.
-pub async fn open_existing_sqlite(path: &Path) -> Result<Store, Box<dyn Error>> {
-    let opened = Store::open_existing(path).await;
-    // Only explains a failed open; nothing is opened on what it finds.
-    opened.map_err(|e| match path.try_exists() {
-        Ok(false) => format!("no database at {}", path.display()).into(),
-        Err(io) => format!("cannot look for the database {}: {io}", path.display()).into(),
-        Ok(true) => e.into(),
-    })
 }
 
 /// What [`run`] builds before it starts the tasks around them.
@@ -314,29 +300,15 @@ impl Reloader {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::pending,
+        io,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
     use super::*;
-
-    #[tokio::test]
-    async fn an_existing_database_open_creates_nothing_and_names_why_it_failed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join(DB_FILE);
-        let err = open_existing_sqlite(&missing).await.unwrap_err().to_string();
-        assert!(err.contains("no database"), "{err}");
-        assert!(!missing.exists());
-
-        // Under a regular file the path cannot be inspected: that is said,
-        // not reported as a missing database.
-        let not_a_dir = tmp.path().join("file");
-        std::fs::write(&not_a_dir, "").unwrap();
-        let err = open_existing_sqlite(&not_a_dir.join(DB_FILE)).await.unwrap_err().to_string();
-        assert!(
-            err.contains("cannot look for the database") && !err.contains("no database"),
-            "{err}"
-        );
-
-        Store::open(&missing).await.unwrap().close().await;
-        open_existing_sqlite(&missing).await.unwrap().close().await;
-    }
 
     #[tokio::test]
     async fn a_data_directory_that_cannot_be_created_is_named() {
@@ -351,5 +323,167 @@ mod tests {
         let err = open_store(&settings).await.unwrap_err().to_string();
         let expected = format!("cannot create data directory {}: ", data_dir.display());
         assert!(err.starts_with(&expected), "{err}");
+    }
+
+    /// A [`NextSignal`] the test feeds: each value sent is the next signal,
+    /// and with none it waits, as it would for no signal to arrive.
+    #[derive(Debug)]
+    struct FedSignals(tokio::sync::mpsc::UnboundedReceiver<&'static str>);
+
+    impl FedSignals {
+        fn new() -> (Self, tokio::sync::mpsc::UnboundedSender<&'static str>) {
+            let (sent, received) = tokio::sync::mpsc::unbounded_channel();
+            (Self(received), sent)
+        }
+    }
+
+    impl NextSignal for FedSignals {
+        async fn next(&mut self) -> &'static str {
+            self.0.recv().await.expect("the test keeps the sender")
+        }
+    }
+
+    /// Sets `dropped` once dropped: proof that the task holding it ended,
+    /// joined or aborted.
+    struct OnDrop(Arc<AtomicBool>);
+
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A `pending()` task named `name` that sets `dropped` once it ends.
+    fn never_ending(name: &'static str, tasks: &mut Tasks) -> Arc<AtomicBool> {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = OnDrop(Arc::clone(&dropped));
+        tasks.spawn_job(name, async move {
+            let _guard = guard;
+            pending::<()>().await;
+        });
+        dropped
+    }
+
+    /// Every line the log subscriber wrote.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Log {
+        /// A subscriber writing warnings and above into the log.
+        fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+            tracing_subscriber::fmt()
+                .with_writer(self.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish()
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl io::Write for Log {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_failing_during_the_drain_after_a_signal_fails_the_stop() {
+        let (mut signals, sent) = FedSignals::new();
+        sent.send("SIGTERM").expect("feed a signal");
+        let shutdown = CancellationToken::new();
+        let mut tasks = Tasks::default();
+        tasks.spawn("web server", {
+            let shutdown = shutdown.clone();
+            async move {
+                shutdown.cancelled().await;
+                Err("address in use".to_owned())
+            }
+        });
+
+        let stopped = stop(&mut tasks, &mut signals, &shutdown).await;
+
+        assert_eq!(stopped, Err("web server failed: address in use".to_owned()));
+        assert!(shutdown.is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_still_running_at_the_deadline_is_aborted_and_logged() {
+        let (mut signals, sent) = FedSignals::new();
+        sent.send("SIGTERM").expect("feed a signal");
+        let shutdown = CancellationToken::new();
+        let mut tasks = Tasks::default();
+        let web_server = never_ending("web server", &mut tasks);
+        let log = Log::default();
+        let _logged = log.subscriber().set_default();
+
+        let started = tokio::time::Instant::now();
+        let stopped = stop(&mut tasks, &mut signals, &shutdown).await;
+
+        assert_eq!(started.elapsed(), DRAIN_DEADLINE);
+        assert_eq!(stopped, Ok(()));
+        assert!(web_server.load(Ordering::SeqCst), "the web server was aborted");
+        let text = log.text();
+        assert!(
+            text.contains("still stopping at the drain deadline: aborting the rest deadline=8s"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_signal_aborts_the_rest_of_the_drain() {
+        let (mut signals, sent) = FedSignals::new();
+        sent.send("SIGTERM").expect("feed a signal");
+        sent.send("SIGINT").expect("feed a second signal");
+        let shutdown = CancellationToken::new();
+        let mut tasks = Tasks::default();
+        let web_server = never_ending("web server", &mut tasks);
+
+        let started = tokio::time::Instant::now();
+        let stopped = stop(&mut tasks, &mut signals, &shutdown).await;
+
+        assert!(started.elapsed() < DRAIN_DEADLINE);
+        assert_eq!(stopped, Ok(()));
+        assert!(web_server.load(Ordering::SeqCst), "the web server was aborted");
+    }
+
+    #[tokio::test]
+    async fn a_task_ending_on_its_own_fails_the_stop_and_stops_the_others() {
+        let (mut signals, _quiet) = FedSignals::new();
+        let shutdown = CancellationToken::new();
+        let mut tasks = Tasks::default();
+        tasks.spawn("web server", async { Err("address in use".to_owned()) });
+        let scheduler = OnDrop(Arc::new(AtomicBool::new(false)));
+        let upkeep = OnDrop(Arc::new(AtomicBool::new(false)));
+        let stopped = [Arc::clone(&scheduler.0), Arc::clone(&upkeep.0)];
+        for (name, guard) in [("scheduler", scheduler), ("upkeep", upkeep)] {
+            let shutdown = shutdown.clone();
+            tasks.spawn_job(name, async move {
+                let _guard = guard;
+                shutdown.cancelled().await;
+            });
+        }
+
+        let ended = stop(&mut tasks, &mut signals, &shutdown).await;
+
+        assert_eq!(ended, Err("web server failed: address in use".to_owned()));
+        assert!(
+            stopped.iter().all(|dropped| dropped.load(Ordering::SeqCst)),
+            "the scheduler and the upkeep were joined"
+        );
     }
 }

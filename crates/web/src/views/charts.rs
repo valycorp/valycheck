@@ -16,6 +16,8 @@ use jiff::Timestamp;
 use maud::{Markup, html};
 use valycheck_core::Rollup;
 
+use super::{format_minute, monitors::format_percent};
+
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 /// Width of one uptime bar, in SVG user units. A hairline gap between bars
@@ -135,7 +137,7 @@ fn uptime_label(buckets: &[Bucket]) -> String {
 }
 
 fn bar_tooltip(bucket: &Bucket, status: BarStatus) -> String {
-    let start = format_start(bucket.start);
+    let start = format_minute(bucket.start);
     let r = &bucket.rollup;
     match status {
         BarStatus::NoData => format!("{start}: no data"),
@@ -252,21 +254,6 @@ fn format_coord(value: f64) -> String {
         Some(whole) => whole.to_owned(),
         None => text,
     }
-}
-
-/// A percentage with two decimals, except a whole 100 % or 0 %.
-fn format_percent(percent: f64) -> String {
-    if percent >= 100.0 {
-        "100%".to_owned()
-    } else if percent <= 0.0 {
-        "0%".to_owned()
-    } else {
-        format!("{percent:.2}%")
-    }
-}
-
-fn format_start(start: Timestamp) -> String {
-    start.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 #[cfg(test)]
@@ -394,6 +381,23 @@ mod tests {
             .collect();
         assert_eq!(tips[1], "2026-11-29 11:00 UTC: 95.00% up (57 of 60 checks)");
         assert_eq!(tips[3], "2026-11-29 13:00 UTC: maintenance or paused");
+    }
+
+    #[test]
+    fn one_failed_check_never_reads_as_100_percent() {
+        let almost_all_up = Rollup { up: 99_999, down: 1, ..Rollup::default() };
+        let svg = uptime_bars(&buckets(&[almost_all_up])).into_string();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let strip = doc.root_element();
+        let label = strip.attribute("aria-label").unwrap();
+        assert_eq!(label, "Uptime 99.99%");
+        assert_eq!(strip.first_element_child().unwrap().text(), Some(label));
+        let bar = strip.descendants().find(|n| n.has_tag_name("rect")).unwrap();
+        let tooltip = bar.first_element_child().unwrap().text().unwrap();
+        assert_eq!(tooltip, "2026-11-29 10:00 UTC: 99.99% up (99999 of 100000 checks)");
+        // The tooltip's check count ends in 100, so the percentage is what
+        // is read: none of them may be 100 %.
+        assert!(!svg.contains("100%"), "{svg}");
     }
 
     #[test]

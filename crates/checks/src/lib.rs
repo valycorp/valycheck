@@ -28,10 +28,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use tokio::time;
 use valycheck_core::{Check, Outcome, Verdict};
-use x509_cert::{Certificate, der::Decode};
 
 /// How long a TCP connect, a DNS lookup, a Docker API call, an SNMP GET or a
 /// whole ping run may take before the check counts as down.
@@ -65,13 +64,9 @@ pub async fn run(check: &Check) -> Outcome {
     }
 }
 
-/// When the DER-encoded certificate `der` expires; `None` when it does not
-/// parse.
-fn not_after(der: &[u8]) -> Option<Timestamp> {
-    let cert = Certificate::from_der(der).ok()?;
-    let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
-    Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
-}
+// The outcome helpers below stay in the crate root on purpose: they are the
+// vocabulary every check module shares, and four short functions are not
+// worth a module of their own.
 
 /// A passing outcome that took `latency`.
 const fn up(latency: Duration) -> Outcome {
@@ -84,6 +79,26 @@ fn down(reason: impl Into<String>) -> Outcome {
         verdict: Verdict::Down { reason: reason.into() },
         latency: None,
         cert_expires_at: None,
+    }
+}
+
+/// What a check's session learned of the server's TLS certificate: when it
+/// expires, from the moment the handshake succeeds. `None` until then, and
+/// always for a plain connection.
+///
+/// A session records the expiry here as soon as TLS is up instead of
+/// returning it: the check's deadline can drop the session's future at any
+/// point, and an outcome cut short then must still report the expiry, as
+/// must one whose session failed after its handshake.
+#[derive(Debug, Default)]
+pub(crate) struct Certificate {
+    pub(crate) expires_at: Option<Timestamp>,
+}
+
+impl Certificate {
+    /// `outcome`, reporting the expiry recorded so far.
+    pub(crate) fn reported_by(self, outcome: Outcome) -> Outcome {
+        Outcome { cert_expires_at: self.expires_at, ..outcome }
     }
 }
 

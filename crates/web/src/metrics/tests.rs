@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -7,7 +6,7 @@ use jiff::Timestamp;
 use tower::ServiceExt;
 use valycheck_core::{
     Beat, Check, Health, HttpCheck, Monitor, MonitorId, Outcome, PingCheck, PushCheck, Source,
-    TcpCheck, TlsPolicy, Verdict,
+    TcpCheck, Verdict,
 };
 
 use valycheck_store::Scope;
@@ -93,15 +92,7 @@ async fn monitors_snapshot() {
     let api = monitor(
         "api",
         &[("team", "core"), ("app.kubernetes.io/name", "api \"v2\"")],
-        Check::Http(HttpCheck {
-            url: "https://api.example.com/health".to_owned(),
-            method: valycheck_core::Method::Get,
-            headers: BTreeMap::new(),
-            timeout: "10s".parse().unwrap(),
-            tls: TlsPolicy::Verify,
-            follow_redirects: valycheck_core::FollowRedirects::SameHost,
-            assertions: Vec::new(),
-        }),
+        Check::Http(HttpCheck::new("https://api.example.com/health".to_owned()).unwrap()),
     );
     let db = monitor(
         "db",

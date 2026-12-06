@@ -1,8 +1,8 @@
 //! The SNMP check: an SNMP v2c `GET` of one OID over UDP, the value the agent
 //! answers compared with the check's expectation.
 //!
-//! The messages are BER, encoded and decoded here: one request shape and the
-//! value types of RFC 3416 are far less code than an SNMP crate's tree.
+//! The messages are BER, encoded and decoded here: the `GET` request and the
+//! value types of RFC 3416. The check uses no SNMP crate.
 
 use std::{
     fmt::{self, Write as _},
@@ -278,6 +278,11 @@ fn integer(value: i64) -> Vec<u8> {
 
 /// The content of a BER OBJECT IDENTIFIER: the first two arcs as one
 /// subidentifier, then the rest, each in base 128.
+///
+/// BER packs the first two arcs into one subidentifier (X.690, 8.19.4):
+/// `40 * a + b` when the first arc is 0 or 1, and `80 + b` when it is 2. The
+/// multiplication gives both, since `40 * 2` is 80. The numbers are the wire
+/// format's own: another value is an OID no agent understands.
 fn encode_oid(arcs: &[u32]) -> Vec<u8> {
     let (first, rest) = match arcs {
         [a, b, rest @ ..] => (u64::from(*a).saturating_mul(40).saturating_add(u64::from(*b)), rest),
@@ -304,6 +309,12 @@ fn encode_oid(arcs: &[u32]) -> Vec<u8> {
 }
 
 /// The arcs of a BER OBJECT IDENTIFIER's content.
+///
+/// The first subidentifier holds two arcs (see [`encode_oid`]): below 40 it
+/// is root arc 0, from 40 to 80 root arc 1 less 40, and from 80 up root arc
+/// 2 less 80. A subidentifier is therefore allowed up to `2 * u32::MAX`,
+/// twice an arc's maximum: the first must decode before the split, and the
+/// `u32::try_from` after it then rejects every arc that does not fit.
 fn decode_oid(bytes: &[u8]) -> Result<Vec<u32>, Error> {
     let mut subids = Vec::new();
     let mut current: u64 = 0;

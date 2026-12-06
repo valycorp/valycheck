@@ -3,7 +3,7 @@
 use valycheck_core::{Beat, Health, MonitorId, Outcome, Verdict};
 
 use crate::{
-    Result, Store,
+    Error, Result, Store,
     codec::{
         Columns, decode_row, duration_from_db, duration_to_db, health_from_db, health_to_db,
         int_key, text_key, time_from_db, time_to_db,
@@ -61,8 +61,9 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the monitor does not exist, a value cannot be stored, or the
-    /// query fails.
+    /// [`Error::NoMonitor`] when the monitor does not exist,
+    /// [`Error::Encode`] when a value cannot be stored, or when a query
+    /// fails.
     pub async fn append_beat(&self, beat: &Beat) -> Result<()> {
         let message = match &beat.outcome.verdict {
             Verdict::Up => None,
@@ -83,13 +84,15 @@ impl Store {
                 .bind(health)
                 .bind(attempt)
                 .execute(&mut *tx)
-                .await?;
+                .await
+                .map_err(|e| Error::monitor_gone(e, &beat.monitor))?;
             sqlx::query(UPSERT_STATE)
                 .bind(beat.monitor.as_str())
                 .bind(health)
                 .bind(attempt)
                 .execute(&mut *tx)
-                .await?;
+                .await
+                .map_err(|e| Error::monitor_gone(e, &beat.monitor))?;
             tx.commit().await?;
         });
         Ok(())
@@ -118,7 +121,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the monitor does not exist or the query fails.
+    /// [`Error::NoMonitor`] when the monitor does not exist, or when the
+    /// query fails.
     pub async fn set_state(&self, id: &MonitorId, health: Health) -> Result<()> {
         let (name, attempt) = health_to_db(health);
         with_pool!(self, pool => {
@@ -127,7 +131,8 @@ impl Store {
                 .bind(name)
                 .bind(attempt)
                 .execute(pool)
-                .await?;
+                .await
+                .map_err(|e| Error::monitor_gone(e, id))?;
         });
         Ok(())
     }
@@ -149,17 +154,49 @@ impl Store {
             .transpose()
         })
     }
+
+    /// Every monitor's current health, by name, in one query; a monitor
+    /// before its first beat is left out.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored health no longer decodes.
+    pub async fn states(&self) -> Result<Vec<(MonitorId, Health)>> {
+        let sql = "SELECT monitor_id, health, attempt FROM monitor_state";
+        let decoded: Vec<Result<(MonitorId, Health)>> = with_pool!(self, pool => {
+            sqlx::query(sql)
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(|row| {
+                    let health = decode_row(
+                        row,
+                        "monitor_state",
+                        |row| text_key(row, "monitor_id"),
+                        |row| health_from_db(&row.col::<String>("health")?, row.col("attempt")?),
+                    );
+                    let id = row.col::<String>("monitor_id")?;
+                    health.map(|health| (MonitorId::new(id), health))
+                })
+                .collect()
+        });
+        let mut states = decoded.into_iter().collect::<Result<Vec<_>>>()?;
+        // Sorted here rather than by the database, whose text order depends
+        // on the backend and, on Postgres, the collation.
+        states.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+        Ok(states)
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
     use std::time::Duration;
 
     use jiff::Timestamp;
 
     use super::*;
     use crate::monitors::tests::tcp;
-    use crate::test_support::{Violation, assert_violates};
 
     fn beat(monitor: &str, second: i64, verdict: Verdict, health: Health) -> Beat {
         Beat {
@@ -210,22 +247,31 @@ pub(crate) mod tests {
             {
                 store.insert_monitor(&tcp("a")).await.unwrap();
                 assert_eq!(store.state(&id).await.unwrap(), None);
+                assert_eq!(store.states().await.unwrap(), []);
                 let pending = Health::Pending { attempt: 2 };
                 store.append_beat(&beat("a", 0, down("timeout"), pending)).await.unwrap();
                 assert_eq!(store.state(&id).await.unwrap(), Some(pending));
+                assert_eq!(store.states().await.unwrap(), [(id.clone(), pending)]);
                 store.set_state(&id, Health::Paused).await.unwrap();
                 store.close().await;
             }
             let store = db.reopen().await;
             assert_eq!(store.state(&id).await.unwrap(), Some(Health::Paused));
+            assert_eq!(store.states().await.unwrap(), [(id, Health::Paused)]);
         }
 
         async fn beats_and_state_need_a_monitor_and_go_with_it(db) {
             let store = db.fresh().await;
             let orphan = beat("ghost", 0, Verdict::Up, Health::Up);
-            assert_violates(store.append_beat(&orphan).await, Violation::ForeignKey);
+            assert_matches!(
+                store.append_beat(&orphan).await,
+                Err(Error::NoMonitor(monitor)) if monitor == orphan.monitor
+            );
             let ghost = MonitorId::new("ghost");
-            assert_violates(store.set_state(&ghost, Health::Up).await, Violation::ForeignKey);
+            assert_matches!(
+                store.set_state(&ghost, Health::Up).await,
+                Err(Error::NoMonitor(id)) if id == ghost
+            );
             assert_eq!(store.state(&ghost).await.unwrap(), None);
 
             let id = MonitorId::new("a");

@@ -2,14 +2,20 @@
 //! parsed into host, port, TLS flag and credentials, and the TCP connection
 //! to it, upgraded to TLS when the scheme is the secure one.
 
-use std::{fmt, io, str::Utf8Error};
+use std::{
+    fmt, io,
+    pin::Pin,
+    str::Utf8Error,
+    task::{Context, Poll},
+};
 
 use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpStream,
 };
+use tokio_rustls::client::TlsStream;
 use url::Url;
 use valycheck_core::TlsPolicy;
 
@@ -86,10 +92,64 @@ impl fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
-/// A connection to an endpoint, plain or over TLS.
-pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+/// A connection to an endpoint: plain TCP, or TCP over TLS. The TLS stream
+/// is boxed: it is far larger than a TCP one, and every check's future would
+/// carry the difference.
+pub(crate) enum Stream {
+    Plain(TcpStream),
+    Tls(Box<TlsStream<TcpStream>>),
+}
 
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(tcp) => Pin::new(tcp).poll_read(cx, buf),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Plain(tcp) => Pin::new(tcp).poll_write(cx, buf),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(tcp) => Pin::new(tcp).poll_flush(cx),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(tcp) => Pin::new(tcp).poll_shutdown(cx),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_shutdown(cx),
+        }
+    }
+}
+
+impl Stream {
+    /// When the server's certificate expires: over TLS, if it sent one that
+    /// parses; never over plain TCP.
+    fn expiry(&self) -> Option<Timestamp> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Tls(tls) => tls::expiry(tls),
+        }
+    }
+}
 
 impl Endpoint {
     /// Parses `url`, whose scheme must be one of `schemes`.
@@ -123,17 +183,17 @@ impl Endpoint {
         &self,
         policy: TlsPolicy,
         alpn: Alpn,
-    ) -> Result<(Box<dyn Stream>, Option<Timestamp>), ConnectError> {
+    ) -> Result<(Stream, Option<Timestamp>), ConnectError> {
         let tcp = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(|source| {
             ConnectError::Tcp { addr: format!("{}:{}", self.host, self.port), source }
         })?;
         if !self.tls {
-            return Ok((Box::new(tcp), None));
+            return Ok((Stream::Plain(tcp), None));
         }
-        let stream =
-            tls::connect(tcp, &self.host, policy, alpn).await.map_err(ConnectError::Tls)?;
-        let expires_at = tls::expiry(&stream);
-        Ok((Box::new(stream), expires_at))
+        let tls = tls::connect(tcp, &self.host, policy, alpn).await.map_err(ConnectError::Tls)?;
+        let stream = Stream::Tls(Box::new(tls));
+        let expires_at = stream.expiry();
+        Ok((stream, expires_at))
     }
 }
 

@@ -346,10 +346,22 @@ pub(crate) fn format_latency(latency: Duration) -> String {
     }
 }
 
-/// Two decimals, rounded down, so 99.999% never reads as 100%.
+/// Two decimals, rounded down, so 99.999% never reads as 100%; a whole
+/// 100 % or 0 % has no decimals.
 pub(crate) fn format_percent(percent: f64) -> String {
-    let floored = (percent * 100.0).floor() / 100.0;
-    if floored >= 100.0 { "100%".to_owned() } else { format!("{floored:.2}%") }
+    if percent >= 100.0 {
+        return "100%".to_owned();
+    }
+    if percent <= 0.0 {
+        return "0%".to_owned();
+    }
+    // The nudge undoes the rounding of the product: 4.35 comes out as
+    // 434.999…, and flooring that prints a hundredth too little. It is far
+    // below the smallest gap two uptages can have (100 % spread over
+    // u32::MAX checks is 2.3e-6 hundredths), so nothing below 100 % is
+    // nudged up to it.
+    let floored = percent.mul_add(100.0, 1e-9).floor() / 100.0;
+    format!("{floored:.2}%")
 }
 
 #[cfg(test)]
@@ -477,9 +489,26 @@ mod tests {
     fn numbers_are_formatted_for_people() {
         assert_eq!(format_latency(Duration::from_micros(400)), "<1 ms");
         assert_eq!(format_latency(Duration::from_millis(42)), "42 ms");
+    }
+
+    #[test]
+    fn percent_is_rounded_down_and_never_reaches_100_from_below() {
         assert_eq!(format_percent(100.0), "100%");
         assert_eq!(format_percent(99.999), "99.99%");
         assert_eq!(format_percent(50.0), "50.00%");
+        assert_eq!(format_percent(0.0), "0%");
+        assert_eq!(format_percent(-1.0), "0%");
+        // Every hundredth below 100 % reads below it, and a whole hundredth
+        // is not printed one lower.
+        for hundredths in 1..10_000 {
+            let percent = f64::from(hundredths) / 100.0;
+            let text = format_percent(percent);
+            assert_ne!(text, "100%", "{percent}");
+            let (whole, hundredth) = (hundredths / 100, hundredths % 100);
+            assert_eq!(text, format!("{whole}.{hundredth:02}%"), "{percent}");
+        }
+        // One failed check in a hundred thousand: the last hundredth below 100 %.
+        assert_eq!(format_percent(100.0 * f64::from(99_999_u32) / 100_000.0), "99.99%");
     }
 
     #[test]

@@ -116,16 +116,11 @@ impl PageQuery {
 
 type Answer = Result<Markup, (StatusCode, Markup)>;
 
-fn internal(e: &valycheck_store::Error) -> (StatusCode, Markup) {
-    tracing::error!(error = %e, "cannot show a monitor");
-    views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
-}
-
 async fn load(store: &Store, id: &MonitorId) -> Result<Monitor, (StatusCode, Markup)> {
     match store.monitor(id).await {
         Ok(Some(monitor)) => Ok(monitor),
         Ok(None) => Err(views::error_page(StatusCode::NOT_FOUND, "There is no such monitor.")),
-        Err(e) => Err(internal(&e)),
+        Err(e) => Err(views::internal("cannot read a monitor", e)),
     }
 }
 
@@ -144,7 +139,8 @@ async fn detail(
         let beats = read_beats(&state.store, &id, query.page()).await?;
         Ok::<_, valycheck_store::Error>((current, charts, beats))
     };
-    let (current, charts, beats) = result.await.map_err(|e| internal(&e))?;
+    let (current, charts, beats) =
+        result.await.map_err(|e| views::internal("cannot show a monitor", e))?;
     Ok(monitor_detail::page(&Detail {
         monitor: &monitor,
         current: &current,
@@ -165,7 +161,7 @@ async fn charts(
     let monitor = load(&state.store, &id).await?;
     let charts = read_charts(&state.store, &id, query.range(), Timestamp::now())
         .await
-        .map_err(|e| internal(&e))?;
+        .map_err(|e| views::internal("cannot render a monitor's charts", e))?;
     Ok(monitor_detail::charts(&monitor.id, &charts))
 }
 
@@ -177,7 +173,9 @@ async fn beats(
 ) -> Answer {
     let id = MonitorId::new(id);
     let monitor = load(&state.store, &id).await?;
-    let beats = read_beats(&state.store, &id, query.page()).await.map_err(|e| internal(&e))?;
+    let beats = read_beats(&state.store, &id, query.page())
+        .await
+        .map_err(|e| views::internal("cannot render a monitor's beats", e))?;
     Ok(monitor_detail::beats(&monitor.id, &beats))
 }
 

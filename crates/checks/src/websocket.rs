@@ -27,7 +27,7 @@ use url::Url;
 use valycheck_core::{Outcome, WebSocketCheck};
 
 use crate::{
-    down,
+    Certificate, down,
     endpoint::{ConnectError, Endpoint, Schemes},
     finish,
     http::{HeaderError, MAX_BODY, header_map},
@@ -90,18 +90,15 @@ pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
         Err(reason) => return down(format!("invalid WebSocket URL: {reason}")),
     };
     let start = Instant::now();
-    // Set once TLS is up, so a check that fails after it still reports the
-    // certificate's expiry, as the HTTP check does.
-    let mut cert_expires_at = None;
+    let mut certificate = Certificate::default();
     let session = async {
         let (stream, expires_at) =
             endpoint.connect(check.tls, Alpn::Http1).await.map_err(Error::Connect)?;
-        cert_expires_at = expires_at;
+        certificate.expires_at = expires_at;
         exchange(check, &endpoint.url, stream).await
     };
-    let mut outcome = finish(check.timeout.as_duration(), start, session).await;
-    outcome.cert_expires_at = cert_expires_at;
-    outcome
+    let outcome = finish(check.timeout.as_duration(), start, session).await;
+    certificate.reported_by(outcome)
 }
 
 /// The upgrade handshake on `stream`, then the message and the reply the
@@ -186,32 +183,34 @@ mod tests {
 
     use axum::{
         Router,
-        extract::ws::{self, WebSocket, WebSocketUpgrade},
+        extract::{
+            Path,
+            ws::{self, WebSocket, WebSocketUpgrade},
+        },
         http::{HeaderMap, StatusCode},
         response::IntoResponse,
         routing::get,
     };
-    use jiff::Timestamp;
     use tokio::{net::TcpListener, time};
     use valycheck_core::{Interval, TlsPolicy, Verdict};
 
     use super::*;
-    use crate::{
-        http::tests::{NOT_AFTER, serve_tls_app},
-        tests::reason,
-    };
+    use crate::{http::tests::serve_tls_app, tests::reason, tls::tests::fixture_expiry};
 
     /// Set by the `/hello` route once a check's close frame arrived.
     static CLOSED_CLEANLY: AtomicBool = AtomicBool::new(false);
 
     /// `/echo` echoes data messages, `/hello` greets first, `/close` closes
-    /// at once with a reason, `/silent` never says anything, `/plain` is
-    /// an ordinary page that does not upgrade and `/auth` upgrades only a
-    /// request with `Authorization: Bearer t0ken`, then sends the
-    /// `X-Probe` and `Host` it saw.
+    /// at once with a reason, `/drop` drops the connection without one,
+    /// `/sized/{len}` greets with a text of `len` bytes, `/silent` never
+    /// says anything, `/plain` is an ordinary page that does not upgrade
+    /// and `/auth` upgrades only a request with `Authorization: Bearer
+    /// t0ken`, then sends the `X-Probe` and `Host` it saw.
     fn app() -> Router {
         Router::new()
             .route("/auth", get(auth))
+            .route("/drop", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(drop_socket) }))
+            .route("/sized/{len}", get(sized))
             .route("/echo", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(echo) }))
             .route("/hello", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(hello) }))
             .route("/close", get(|ws: WebSocketUpgrade| async move { ws.on_upgrade(close) }))
@@ -254,6 +253,17 @@ mod tests {
     async fn close(mut socket: WebSocket) {
         let frame = ws::CloseFrame { code: 1013, reason: "try again later".into() };
         let _ = socket.send(ws::Message::Close(Some(frame))).await;
+    }
+
+    async fn drop_socket(socket: WebSocket) {
+        drop(socket);
+    }
+
+    async fn sized(Path(len): Path<usize>, ws: WebSocketUpgrade) -> axum::response::Response {
+        ws.on_upgrade(move |mut socket| async move {
+            let _ = socket.send(ws::Message::Text("x".repeat(len).into())).await;
+            while socket.recv().await.is_some() {}
+        })
     }
 
     async fn silent(mut socket: WebSocket) {
@@ -363,6 +373,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dropped_connection_is_down() {
+        let addr = serve().await;
+        let outcome = run(&check(format!("ws://{addr}/drop"), None, Some("x"))).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the reply failed: "), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_size_limit_is_down() {
+        let addr = serve().await;
+        let at_limit = check(format!("ws://{addr}/sized/{MAX_BODY}"), None, Some("x"));
+        let outcome = run(&at_limit).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
+
+        let over = MAX_BODY.saturating_add(1);
+        let outcome = run(&check(format!("ws://{addr}/sized/{over}"), None, Some("x"))).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with("reading the reply failed: "), "{reason}");
+    }
+
+    #[tokio::test]
     async fn a_page_that_does_not_upgrade_is_down() {
         let addr = serve().await;
         let outcome = run(&check(format!("ws://{addr}/plain"), None, None)).await;
@@ -440,8 +471,7 @@ mod tests {
         insecure.tls = TlsPolicy::Insecure;
         let outcome = run(&insecure).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
-        let (year, month, day) = NOT_AFTER;
-        let expected: Timestamp = format!("{year}-{month:02}-{day:02}T00:00:00Z").parse().unwrap();
+        let expected = fixture_expiry();
         assert_eq!(outcome.cert_expires_at, Some(expected));
 
         insecure.expect = Some("not echoed".to_owned());

@@ -17,6 +17,10 @@ use crate::{Interval, RuleError};
 /// The URL and headers are set only through [`WebSocketCheck::new`],
 /// deserializing included, so the URL is always `ws://` or `wss://` and no
 /// header replaces one of [`WebSocketCheck::HANDSHAKE_HEADERS`].
+///
+/// [`Serialize`] writes the URL, the headers and `send` in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "WebSocketDef", into = "WebSocketDef")]
 pub struct WebSocketCheck {
@@ -68,14 +72,14 @@ impl WebSocketCheck {
     }
 
     /// The URL to connect to, `ws://` or `wss://`.
-    #[must_use]
+    #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
     }
 
     /// Extra headers sent with the upgrade request; none of
     /// [`Self::HANDSHAKE_HEADERS`].
-    #[must_use]
+    #[must_use = "reading the headers has no effect on its own"]
     pub const fn headers(&self) -> &BTreeMap<String, String> {
         &self.headers
     }

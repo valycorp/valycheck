@@ -20,6 +20,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
+    time::Duration,
 };
 
 use tokio::sync::{
@@ -27,7 +28,7 @@ use tokio::sync::{
     watch,
 };
 use tokio_util::sync::CancellationToken;
-use valycheck_core::{Event, Health, MonitorId, Transition};
+use valycheck_core::{Event, Health, Monitor, MonitorId, Transition};
 use valycheck_notify::{
     Alert, AlertStore, Alerting, AlertmanagerNotifier, Clock, DispatchHandle, Dispatcher,
     EmailNotifier, Fingerprint, Mailer, Notification, Notifier, Receiver, SendError, SendLog, Smtp,
@@ -36,11 +37,22 @@ use valycheck_notify::{
 use valycheck_store::Store;
 use valycheck_web::{AlertChanged, AppState, Metrics, TestFuture, TestSender};
 
-use crate::config::FileConfig;
+use crate::{config::FileConfig, scheduler::Repo};
 
 /// How many alert changes may wait for a slow alerts page; one that falls
 /// further behind re-reads the store anyway.
 const CHANGES_CAPACITY: usize = 64;
+
+/// How many times the forwarder reads the monitor of a transition while the
+/// store cannot read it, in all. Once they are used up the transition counts
+/// as missed, and the open alerts are resynchronized from the store instead.
+const READ_ATTEMPTS: usize = 3;
+/// How long the forwarder waits before reading the monitor of a transition
+/// again, doubling with each failure up to [`READ_MAX_BACKOFF`]. Short next
+/// to a store that is away for a moment, after which the read succeeds; the
+/// resync that follows a last failure corrects the rest.
+const READ_BACKOFF: Duration = Duration::from_millis(250);
+const READ_MAX_BACKOFF: Duration = Duration::from_secs(2);
 
 /// One receiver's notifier.
 #[derive(Debug, Clone)]
@@ -65,11 +77,13 @@ impl Sender {
 type Senders = BTreeMap<String, Sender>;
 
 /// A notifier for every receiver of `alerting`, the email ones sending
-/// through `mailer`, with `base_url` for links.
+/// through `mailer`, with `base_url` for links and `clock` for what they
+/// put on the wire as the time of a send.
 fn senders(
     alerting: &Alerting,
     mailer: Option<&Mailer>,
     base_url: &str,
+    clock: Clock,
 ) -> Result<Senders, String> {
     let email = mailer.map(|m| Arc::new(EmailNotifier::new(m.clone(), alerting, base_url)));
     let mut senders = Senders::new();
@@ -82,7 +96,7 @@ fn senders(
                 Sender::Webhook(WebhookNotifier::new(hook.clone(), base_url))
             }
             Receiver::Alertmanager(manager) => {
-                Sender::Alertmanager(AlertmanagerNotifier::new(manager.clone(), base_url))
+                Sender::Alertmanager(AlertmanagerNotifier::new(manager.clone(), base_url, clock))
             }
         };
         senders.insert(name.clone(), sender);
@@ -239,7 +253,7 @@ impl Alerts {
     ) -> Result<(Self, impl Future<Output = ()> + Send + 'static), String> {
         let Wiring { store, metrics, clock, maintenance, shutdown } = wiring;
         let mailer = file.smtp.as_ref().map(Mailer::new).transpose().map_err(|e| e.to_string())?;
-        let senders = senders(&file.alerting, mailer.as_ref(), base_url)?;
+        let senders = senders(&file.alerting, mailer.as_ref(), base_url, clock)?;
         let receivers = Receivers::new(senders, metrics, clock);
         let routes = file.alerting.routes().clone();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
@@ -290,7 +304,7 @@ impl Alerts {
             file.smtp.as_ref().map(Mailer::new).transpose().map_err(|e| e.to_string())
         };
         let built = mailer.and_then(|mailer| {
-            let senders = senders(&file.alerting, mailer.as_ref(), &self.base_url)?;
+            let senders = senders(&file.alerting, mailer.as_ref(), &self.base_url, self.clock)?;
             Ok((mailer, senders))
         });
         let (mailer, senders) = match built {
@@ -331,17 +345,18 @@ impl Alerts {
 }
 
 /// What hands the scheduler's events to the dispatcher.
-struct Forwarder {
-    store: Store,
+struct Forwarder<S> {
+    store: S,
     dispatch: DispatchHandle,
     /// Counts the events missed when it falls behind.
     metrics: Metrics,
     clock: Clock,
 }
 
-impl Forwarder {
+impl<S: Repo + AlertStore> Forwarder<S> {
     /// Hands each of `events` to the dispatcher until `shutdown` or until
-    /// the dispatcher stops. Events missed by falling behind are counted and
+    /// the dispatcher stops. Events missed by falling behind, or because the
+    /// store could not read the monitor of a transition, are counted and
     /// followed by a [`Self::resync`], since a lost transition would leave
     /// an alert unfired or unresolved.
     async fn run(self, mut events: broadcast::Receiver<Event>, shutdown: CancellationToken) {
@@ -353,12 +368,7 @@ impl Forwarder {
             let handed = match event {
                 Ok(event) => self.hand(event).await,
                 Err(RecvError::Lagged(missed)) => {
-                    tracing::warn!(
-                        missed,
-                        "alerting fell behind and missed scheduler events; resynchronizing from the store"
-                    );
-                    self.metrics.record_missed_events(missed);
-                    self.resync().await
+                    self.missed(missed, "alerting fell behind and missed scheduler events").await
                 }
                 Err(RecvError::Closed) => return,
             };
@@ -374,20 +384,64 @@ impl Forwarder {
     /// as a resolve of its open alert, as neither emits a transition.
     async fn hand(&self, event: Event) -> Result<(), Stopped> {
         match event {
-            Event::Transition { monitor, transition } => match self.store.monitor(&monitor).await {
+            Event::Transition { monitor, transition } => match self.read(&monitor).await {
                 Ok(Some(monitor)) => self.dispatch.transition(&monitor, transition).await,
                 // Deleted meanwhile: its alerts went with it.
                 Ok(None) => Ok(()),
                 Err(e) => {
-                    tracing::error!(monitor = %monitor, error = %e, "transition not alerted");
-                    Ok(())
+                    tracing::error!(
+                        monitor = %monitor,
+                        error = %e,
+                        attempts = READ_ATTEMPTS,
+                        "the monitor of a transition cannot be read"
+                    );
+                    self.missed(1, "a transition was not handed on, as its monitor cannot be read from the store").await
                 }
             },
             Event::State { monitor, health: Health::Paused | Health::Maintenance } => {
                 self.dispatch.resolve(&monitor, self.clock.now()).await
             }
-            _ => Ok(()),
+            // Nothing to alert: a beat is published before its transition,
+            // and a monitor that starts up, pending or down again keeps the
+            // open alert its being down already gave it.
+            Event::Beat(_)
+            | Event::State { health: Health::Up | Health::Pending { .. } | Health::Down, .. } => {
+                Ok(())
+            }
         }
+    }
+
+    /// The monitor with `id` as stored: read again after a backoff while
+    /// the store cannot read it, so one failed read does not lose a
+    /// transition. The error of the last read, once [`READ_ATTEMPTS`] are
+    /// used up.
+    async fn read(&self, id: &MonitorId) -> valycheck_store::Result<Option<Monitor>> {
+        let mut backoff = READ_BACKOFF;
+        // The last attempt is made after the loop: no backoff follows it.
+        for attempt in 1..READ_ATTEMPTS {
+            match self.store.monitor(id).await {
+                Ok(monitor) => return Ok(monitor),
+                Err(e) => tracing::error!(
+                    monitor = %id,
+                    error = %e,
+                    attempt,
+                    attempts = READ_ATTEMPTS,
+                    backoff = ?backoff,
+                    "cannot read the monitor of a transition, reading it again after the backoff"
+                ),
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = backoff.saturating_mul(2).min(READ_MAX_BACKOFF);
+        }
+        self.store.monitor(id).await
+    }
+
+    /// Counts `missed` events lost, logging `why`, and brings the open
+    /// alerts back in line with the stored health.
+    async fn missed(&self, missed: u64, why: &'static str) -> Result<(), Stopped> {
+        tracing::warn!(missed, "{why}; resynchronizing from the store");
+        self.metrics.record_missed_events(missed);
+        self.resync().await
     }
 
     /// Brings the open alerts in line with the stored health, the source
@@ -397,24 +451,22 @@ impl Forwarder {
     /// and a resolve with nothing open, so a transition still on its way
     /// changes nothing twice.
     async fn resync(&self) -> Result<(), Stopped> {
-        let (monitors, open) =
-            match (self.store.monitors().await, AlertStore::open_alerts(&self.store).await) {
-                (Ok(monitors), Ok(open)) => (monitors, open),
-                (Err(e), _) | (_, Err(e)) => {
-                    tracing::error!(error = %e, "alerting not resynchronized");
-                    return Ok(());
-                }
-            };
+        // Three queries whatever the number of monitors, read at once.
+        let (monitors, states, open) = tokio::join!(
+            self.store.monitors(),
+            self.store.states(),
+            AlertStore::open_alerts(&self.store),
+        );
+        let (monitors, down, open) = match (monitors, states, open) {
+            (Ok(monitors), Ok(states), Ok(open)) => (monitors, stored(states, Health::Down), open),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                tracing::error!(error = %e, "alerting not resynchronized");
+                return Ok(());
+            }
+        };
         let open: HashSet<MonitorId> = open.into_iter().map(|(id, _)| id).collect();
         for monitor in monitors {
-            let down = match self.store.state(&monitor.id).await {
-                Ok(health) => health == Some(Health::Down),
-                Err(e) => {
-                    tracing::error!(monitor = %monitor.id, error = %e, "alert not resynchronized");
-                    continue;
-                }
-            };
-            match (down, open.contains(&monitor.id)) {
+            match (down.contains(&monitor.id), open.contains(&monitor.id)) {
                 (true, false) => {
                     let at = self.clock.now();
                     let down = Transition { from: Health::Up, to: Health::Down, at };
@@ -428,9 +480,17 @@ impl Forwarder {
     }
 }
 
+/// The monitors stored `health`, out of every monitor's stored health.
+fn stored(states: Vec<(MonitorId, Health)>, health: Health) -> HashSet<MonitorId> {
+    states.into_iter().filter_map(|(id, stored)| (stored == health).then_some(id)).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use jiff::Timestamp;
     use valycheck_core::{Beat, Check, Labels, Monitor, Outcome, Source, TcpCheck, Verdict};
@@ -544,6 +604,212 @@ mod tests {
         store.close().await;
     }
 
+    /// The store as the forwarder's [`Repo`], which cannot read a monitor
+    /// while `failures` is set; everything else it reads, and all the
+    /// dispatcher writes, go to the store.
+    #[derive(Debug, Clone)]
+    struct Flaky {
+        store: Store,
+        /// How many more reads of a monitor fail.
+        failures: Arc<Mutex<usize>>,
+        /// How many reads of a monitor were made.
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Repo for Flaky {
+        fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send {
+            self.store.monitors()
+        }
+
+        fn monitor(
+            &self,
+            id: &MonitorId,
+        ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send {
+            let failed = {
+                let mut failures = self.failures.lock().unwrap();
+                let failed = *failures > 0;
+                *failures = failures.saturating_sub(1);
+                failed
+            };
+            async move {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                if failed {
+                    Err(valycheck_store::Error::Unsupported("the store is down"))
+                } else {
+                    self.store.monitor(id).await
+                }
+            }
+        }
+
+        fn state(
+            &self,
+            id: &MonitorId,
+        ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send {
+            self.store.state(id)
+        }
+
+        fn states(
+            &self,
+        ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send
+        {
+            self.store.states()
+        }
+
+        fn set_state(
+            &self,
+            id: &MonitorId,
+            health: Health,
+        ) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+            self.store.set_state(id, health)
+        }
+
+        fn append_beat(
+            &self,
+            beat: &Beat,
+        ) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+            self.store.append_beat(beat)
+        }
+    }
+
+    impl AlertStore for Flaky {
+        async fn save_alert(
+            &self,
+            monitor: &MonitorId,
+            alert: &Alert,
+        ) -> valycheck_store::Result<()> {
+            AlertStore::save_alert(&self.store, monitor, alert).await
+        }
+
+        async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+            AlertStore::open_alerts(&self.store).await
+        }
+
+        async fn latest_alerts(
+            &self,
+            fingerprints: &[Fingerprint],
+        ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
+            AlertStore::latest_alerts(&self.store, fingerprints).await
+        }
+
+        async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
+            AlertStore::record_send(&self.store, send).await
+        }
+
+        async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
+            AlertStore::last_sends(&self.store).await
+        }
+    }
+
+    /// A running forwarder over a [`Flaky`] store that cannot read a monitor
+    /// `failures` more times, handed the transition to down of a monitor
+    /// stored down.
+    struct Forwarding {
+        /// Keeps the database's directory, and so its file, alive.
+        _dir: tempfile::TempDir,
+        store: Store,
+        id: MonitorId,
+        metrics: Metrics,
+        reads: Arc<AtomicUsize>,
+        shutdown: CancellationToken,
+        forwarder: tokio::task::JoinHandle<()>,
+        dispatcher: tokio::task::JoinHandle<()>,
+    }
+
+    async fn forwarded_after(failures: usize) -> Forwarding {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let monitor = api(&store).await;
+        // Stored down, as the scheduler stores a beat before publishing it.
+        let verdict = Verdict::Down { reason: "refused".to_owned() };
+        let beat = Beat {
+            monitor: monitor.id.clone(),
+            at: Timestamp::now(),
+            outcome: Outcome { verdict, latency: None, cert_expires_at: None },
+            health: Health::Down,
+        };
+        store.append_beat(&beat).await.unwrap();
+        let (events, behind) = broadcast::channel(2);
+        let down = Transition { from: Health::Up, to: Health::Down, at: Timestamp::now() };
+        events.send(Event::Transition { monitor: monitor.id.clone(), transition: down }).unwrap();
+
+        let shutdown = CancellationToken::new();
+        let clock = Clock::system();
+        let (dispatcher, dispatch) =
+            Dispatcher::new(RouteTree::default(), store.clone(), Quiet, clock, shutdown.clone());
+        let dispatcher = tokio::spawn(dispatcher.run());
+        let metrics = Metrics::default();
+        let reads = Arc::default();
+        let flaky = Flaky {
+            store: store.clone(),
+            failures: Arc::new(Mutex::new(failures)),
+            reads: Arc::clone(&reads),
+        };
+        let forwarder = Forwarder { store: flaky, dispatch, metrics: metrics.clone(), clock };
+        let forwarding = tokio::spawn(forwarder.run(behind, shutdown.clone()));
+        Forwarding {
+            _dir: dir,
+            store,
+            id: monitor.id,
+            metrics,
+            reads,
+            shutdown,
+            forwarder: forwarding,
+            dispatcher,
+        }
+    }
+
+    impl Forwarding {
+        /// The monitors with an open alert, once there is one.
+        async fn fired(&self) -> Vec<MonitorId> {
+            let fired = async {
+                loop {
+                    let open = AlertStore::open_alerts(&self.store).await.unwrap();
+                    if !open.is_empty() {
+                        return open.into_iter().map(|(id, _)| id).collect();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), fired).await.expect("no alert fired")
+        }
+
+        /// How many events the forwarder counted as missed.
+        fn missed(&self) -> u64 {
+            let text = self.metrics.encode().unwrap();
+            text.lines()
+                .find_map(|line| line.strip_prefix("valycheck_alerting_missed_events_total "))
+                .and_then(|count| count.parse().ok())
+                .unwrap_or(0)
+        }
+
+        async fn stop(self) {
+            self.shutdown.cancel();
+            self.forwarder.await.unwrap();
+            self.dispatcher.await.unwrap();
+            self.store.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transition_whose_monitor_cannot_be_read_once_still_fires_its_alert() {
+        let f = forwarded_after(1).await;
+        assert_eq!(f.fired().await, vec![f.id.clone()]);
+        // Read again after the backoff, and lost to nothing.
+        assert_eq!(f.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(f.missed(), 0);
+        f.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_transition_whose_monitor_stays_unreadable_is_counted_and_its_alert_fires_by_resync()
+    {
+        let f = forwarded_after(usize::MAX).await;
+        assert_eq!(f.fired().await, vec![f.id.clone()]);
+        assert_eq!(f.reads.load(Ordering::SeqCst), READ_ATTEMPTS);
+        assert_eq!(f.missed(), 1);
+        f.stop().await;
+    }
+
     /// A config with a webhook receiver for each of `names`.
     fn webhooks(names: &[&str]) -> FileConfig {
         let receivers: Vec<String> = names
@@ -556,7 +822,8 @@ mod tests {
     #[tokio::test]
     async fn a_reload_keeps_the_dropped_receivers_and_sends_count_by_receiver() {
         let metrics = Metrics::default();
-        let built = |names: &[&str]| senders(&webhooks(names).alerting, None, "").unwrap();
+        let built =
+            |names: &[&str]| senders(&webhooks(names).alerting, None, "", Clock::system()).unwrap();
         let receivers = Receivers::new(built(&["a"]), metrics.clone(), Clock::system());
         let shared = receivers.clone();
 

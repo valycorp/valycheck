@@ -10,10 +10,9 @@
 
 use std::{
     error::Error,
-    fmt, io,
+    io,
     num::NonZero,
     path::{Path, PathBuf},
-    str::FromStr,
     time::Duration,
 };
 
@@ -22,7 +21,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use valycheck_store::{Database, Store};
 
-use crate::config::{Retention, Settings};
+use crate::config::Settings;
 
 /// Why backups are refused with a Postgres store.
 const NOT_POSTGRES: &str = "backups are made of the SQLite store only; \
@@ -39,51 +38,6 @@ const SUFFIX: &str = ".db";
 /// What [`Store::backup`] appends to a backup's name while writing it.
 const PARTIAL: &str = ".partial";
 
-/// The scheduled backup settings.
-#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
-pub struct BackupSettings {
-    /// How often to back up into `<data_dir>/backups`, such as `1d` or
-    /// `6h` (at least `1m`); no scheduled backups without it.
-    #[arg(long, env = "VALYCHECK_BACKUP_INTERVAL")]
-    pub backup_interval: Option<Every>,
-    /// How many scheduled backups to keep; older ones are deleted.
-    #[arg(long, env = "VALYCHECK_BACKUP_KEEP", default_value = "7")]
-    pub backup_keep: NonZero<usize>,
-}
-
-/// How often scheduled backups run: a duration of at least a minute, so
-/// two backups never share a file name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Every(Retention);
-
-impl Every {
-    /// The shortest interval.
-    const MIN: Duration = Duration::from_mins(1);
-
-    /// The length of time as a [`Duration`].
-    pub const fn as_duration(&self) -> Duration {
-        self.0.as_duration()
-    }
-}
-
-impl FromStr for Every {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let every = Self(s.parse()?);
-        if every.as_duration() < Self::MIN {
-            return Err(format!("{s:?} is too short; back up at most once a minute"));
-        }
-        Ok(every)
-    }
-}
-
-impl fmt::Display for Every {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
-    }
-}
-
 /// Runs `valycheck backup <dest>`: copies the SQLite database to `dest`,
 /// which must not exist.
 ///
@@ -96,10 +50,28 @@ pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>
     let Database::Sqlite(db) = database else {
         return Err(NOT_POSTGRES.into());
     };
-    let store = crate::app::open_existing_sqlite(db).await?;
+    let store = open_existing_sqlite(db).await?;
     let result = store.backup(dest).await;
     store.close().await;
     Ok(result?)
+}
+
+/// Opens the SQLite database at `path` for a command that works on an
+/// existing one: the open itself fails on a missing file instead of
+/// creating it, so no separate existence check can race it.
+///
+/// # Errors
+///
+/// When there is no database at `path`, `path` cannot be inspected (the
+/// I/O error is named), or the store cannot be opened.
+pub async fn open_existing_sqlite(path: &Path) -> Result<Store, Box<dyn Error>> {
+    let opened = Store::open_existing(path).await;
+    // Only explains a failed open; nothing is opened on what it finds.
+    opened.map_err(|e| match path.try_exists() {
+        Ok(false) => format!("no database at {}", path.display()).into(),
+        Err(io) => format!("cannot look for the database {}: {io}", path.display()).into(),
+        Ok(true) => e.into(),
+    })
 }
 
 /// Refuses scheduled backups of a Postgres store, at startup rather than
@@ -239,10 +211,10 @@ fn expired(mut names: Vec<String>, keep: NonZero<usize>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app;
+    use crate::config::DB_FILE;
 
     fn sqlite(data: &tempfile::TempDir) -> Database {
-        Database::Sqlite(data.path().join(app::DB_FILE))
+        Database::Sqlite(data.path().join(DB_FILE))
     }
 
     fn keep(n: usize) -> NonZero<usize> {
@@ -300,26 +272,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_backup_count_is_parsed_and_zero_is_refused() {
-        let parse = |flag: &str| <Settings as clap::Parser>::try_parse_from(["valycheck", flag]);
-        assert_eq!(parse("--backup-keep=3").unwrap().backup.backup_keep, keep(3));
-        assert!(parse("--backup-keep=0").is_err());
-    }
+    #[tokio::test]
+    async fn an_existing_database_open_creates_nothing_and_names_why_it_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join(DB_FILE);
+        let err = open_existing_sqlite(&missing).await.unwrap_err().to_string();
+        assert!(err.contains("no database"), "{err}");
+        assert!(!missing.exists());
 
-    #[test]
-    fn the_interval_is_at_least_a_minute() {
-        assert_eq!("1m".parse::<Every>().unwrap().as_duration(), Duration::from_mins(1));
-        assert_eq!("1d".parse::<Every>().unwrap().to_string(), "1d");
-        for bad in ["59s", "0s", "-1h", "often"] {
-            assert!(bad.parse::<Every>().is_err(), "{bad}");
-        }
+        // Under a regular file the path cannot be inspected: that is said,
+        // not reported as a missing database.
+        let not_a_dir = tmp.path().join("file");
+        std::fs::write(&not_a_dir, "").unwrap();
+        let err = open_existing_sqlite(&not_a_dir.join(DB_FILE)).await.unwrap_err().to_string();
+        assert!(
+            err.contains("cannot look for the database") && !err.contains("no database"),
+            "{err}"
+        );
+
+        Store::open(&missing).await.unwrap().close().await;
+        open_existing_sqlite(&missing).await.unwrap().close().await;
     }
 
     #[tokio::test]
     async fn scheduled_runs_keep_the_newest_n() {
         let data = tempfile::tempdir().unwrap();
-        let store = Store::open(&data.path().join(app::DB_FILE)).await.unwrap();
+        let store = Store::open(&data.path().join(DB_FILE)).await.unwrap();
         let dir = data.path().join(DIR);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
@@ -355,7 +333,7 @@ mod tests {
         let dest = data.path().join("copy.db");
         let err = once(&sqlite(&data), &dest).unwrap_err();
         assert!(err.to_string().contains("no database"), "{err}");
-        assert!(!data.path().join(app::DB_FILE).exists());
+        assert!(!data.path().join(DB_FILE).exists());
         assert!(!dest.exists());
     }
 
@@ -365,7 +343,7 @@ mod tests {
         let dest = data.path().join("copy.db");
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let store = Store::open(&data.path().join(app::DB_FILE)).await.unwrap();
+            let store = Store::open(&data.path().join(DB_FILE)).await.unwrap();
             store.close().await;
         });
         once(&sqlite(&data), &dest).unwrap();

@@ -62,7 +62,8 @@ pub enum Cmp {
     Ge,
 }
 
-/// An inclusive range of HTTP status codes within 100-599.
+/// An inclusive range of HTTP status codes within
+/// [`StatusRange::MIN_CODE`]-[`StatusRange::MAX_CODE`].
 ///
 /// Written as a class (`"2xx"`), a single code (`"200"`) or a range
 /// (`"200-299"`).
@@ -76,25 +77,38 @@ pub struct StatusRange {
 const EXPECTED: &str =
     "expected a class like \"2xx\", a code like \"200\" or a range like \"200-299\"";
 
-/// The status classes and the codes each covers.
-const CLASSES: [(&str, u16, u16); 5] =
-    [("1xx", 100, 199), ("2xx", 200, 299), ("3xx", 300, 399), ("4xx", 400, 499), ("5xx", 500, 599)];
+/// The status classes and the codes each covers, from
+/// [`StatusRange::MIN_CODE`] to [`StatusRange::MAX_CODE`].
+const CLASSES: [(&str, u16, u16); 5] = [
+    ("1xx", StatusRange::MIN_CODE, 199),
+    ("2xx", 200, 299),
+    ("3xx", 300, 399),
+    ("4xx", 400, 499),
+    ("5xx", 500, StatusRange::MAX_CODE),
+];
 
 impl StatusRange {
+    /// The lowest status code HTTP defines, the first of class 1xx (RFC 9110,
+    /// section 15).
+    pub const MIN_CODE: u16 = 100;
+    /// The highest status code HTTP defines, the last of class 5xx (RFC 9110,
+    /// section 15).
+    pub const MAX_CODE: u16 = 599;
+
     /// The lowest code in the range.
-    #[must_use]
+    #[must_use = "reading the lower bound has no effect on its own"]
     pub const fn lo(self) -> u16 {
         self.lo
     }
 
     /// The highest code in the range.
-    #[must_use]
+    #[must_use = "reading the upper bound has no effect on its own"]
     pub const fn hi(self) -> u16 {
         self.hi
     }
 
     /// Whether `code` is in the range.
-    #[must_use]
+    #[must_use = "a status code never compared with the range is never judged"]
     pub const fn contains(self, code: u16) -> bool {
         self.lo <= code && code <= self.hi
     }
@@ -106,10 +120,11 @@ fn parse_code(input: &str, code: &str) -> Result<u16, ParseError> {
         return Err(err(format!("`{code}` is not a three-digit status code; {EXPECTED}")));
     }
     let n: u16 = code.parse().map_err(|e| err(format!("{e}")))?;
-    if (100..=599).contains(&n) {
+    let (min, max) = (StatusRange::MIN_CODE, StatusRange::MAX_CODE);
+    if (min..=max).contains(&n) {
         Ok(n)
     } else {
-        Err(err(format!("status code {n} is outside 100-599")))
+        Err(err(format!("status code {n} is outside {min}-{max}")))
     }
 }
 
@@ -164,7 +179,7 @@ const EXPECTED_POINTER: &str = "expected a JSON pointer such as \"/data/status\"
 
 impl JsonPointer {
     /// The pointer as written.
-    #[must_use]
+    #[must_use = "reading the pointer has no effect on its own"]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -174,7 +189,7 @@ impl JsonPointer {
     /// is added (`status` becomes `/status`, the key it evidently meant), and
     /// a `~` that is not `~0` or `~1` becomes `~0`, the literal `~` it was
     /// looked up as then. A valid pointer comes back unchanged.
-    #[must_use]
+    #[must_use = "the converted pointer is returned; `s` itself is not changed"]
     pub fn from_legacy(s: &str) -> Self {
         let mut out = String::with_capacity(s.len().saturating_add(1));
         if !s.is_empty() && !s.starts_with('/') {
@@ -236,6 +251,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_input() {
+        let outside = format!("outside {}-{}", StatusRange::MIN_CODE, StatusRange::MAX_CODE);
         let cases = [
             ("", "not a three-digit status code"),
             ("6xx", "not a three-digit status code"),
@@ -249,9 +265,9 @@ mod tests {
             ("200-", "not a three-digit status code"),
             ("-200", "not a three-digit status code"),
             ("200-299-300", "not a three-digit status code"),
-            ("099", "outside 100-599"),
-            ("600", "outside 100-599"),
-            ("200-600", "outside 100-599"),
+            ("099", outside.as_str()),
+            ("600", outside.as_str()),
+            ("200-600", outside.as_str()),
             ("299-200", "starts at 299, after its end 200"),
         ];
         for (input, reason) in cases {

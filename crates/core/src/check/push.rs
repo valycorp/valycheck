@@ -12,6 +12,10 @@ use crate::{Interval, RuleError};
 /// as `***`. It is set only through [`PushCheck::new`], deserializing
 /// included, so it is always at least [`PushCheck::MIN_TOKEN_LEN`]
 /// characters.
+///
+/// [`Serialize`] writes the token in clear: that is the form the store keeps, and
+/// it is the one use a check's serialization is for (see the decision on
+/// [`redact_url`](crate::redact_url)).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "PushDef", into = "PushDef")]
 pub struct PushCheck {
@@ -43,7 +47,7 @@ impl PushCheck {
     }
 
     /// The secret that identifies this monitor in its push URL.
-    #[must_use]
+    #[must_use = "reading the token has no effect on its own"]
     pub fn token(&self) -> &str {
         &self.token
     }
@@ -54,14 +58,14 @@ impl PushCheck {
     /// [`ConstantTimeEq`], which is written so that the time taken does not
     /// depend on where they differ. A length mismatch returns early, and the
     /// length is no secret.
-    #[must_use]
+    #[must_use = "a push whose token is never compared is never refused"]
     pub fn accepts(&self, token: &str) -> bool {
         self.token.as_bytes().ct_eq(token.as_bytes()).into()
     }
 
     /// How long the monitor waits for a push before counting a failure: the
     /// monitor's `interval` plus the grace period.
-    #[must_use]
+    #[must_use = "the widened window is returned; the check is not changed"]
     pub fn window(&self, interval: Interval) -> Interval {
         let grace = self.grace.map_or(Duration::ZERO, Interval::as_duration);
         Interval::new(interval.as_duration().saturating_add(grace)).unwrap_or(interval)

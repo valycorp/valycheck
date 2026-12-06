@@ -193,14 +193,11 @@ mod tests {
     use super::*;
     use crate::dispatch::fake::SendHistory;
     use crate::http::fixture;
+    use crate::test_support::{at, parse};
     use crate::{
         Alert, Alerting, Annotations, Clock, Dispatcher, GroupKey, NamedReceiver, Receiver,
         RouteDef,
     };
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
 
     /// One alert for `api`, resolved when `resolved`.
     fn notification(resolved: bool) -> Notification {
@@ -225,15 +222,6 @@ mod tests {
             Receiver::Webhook(hook) => hook,
             other => panic!("not a webhook: {other:?}"),
         }
-    }
-
-    fn parse(toml: &str) -> Result<Receiver, String> {
-        #[derive(Debug, Deserialize)]
-        struct File {
-            receiver: Vec<NamedReceiver>,
-        }
-        let mut file: File = toml::from_str(toml).map_err(|e| e.to_string())?;
-        Ok(file.receiver.remove(0).receiver)
     }
 
     fn notifier(hook: WebhookReceiver) -> WebhookNotifier {

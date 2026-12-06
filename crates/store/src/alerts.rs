@@ -11,7 +11,8 @@ use valycheck_core::{Labels, MonitorId};
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, decode_row, int_key, time_from_db, time_to_db},
+    codec::{Columns, decode_row, int_key, json_to_db, time_from_db, time_to_db},
+    error::{is_foreign_key_violation, is_unique_violation},
 };
 
 /// How many fingerprints one [`Store::latest_alerts`] query asks for, well
@@ -123,7 +124,23 @@ fn decode_send(row: &impl Columns) -> Result<SendRecord> {
 
 fn fingerprints_to_db(what: &'static str, fingerprints: &[u64]) -> Result<String> {
     let signed: Vec<i64> = fingerprints.iter().map(|fp| fp.cast_signed()).collect();
-    serde_json::to_string(&signed).map_err(|e| Error::encode(what, e))
+    json_to_db(what, &signed)
+}
+
+/// `e` as what it says about `alert`, when the database refused it: its
+/// monitor is not there, or another episode of its fingerprint is open; `e`
+/// itself otherwise. A unique violation can only be the partial unique index
+/// `alerts_open`: the statement's `ON CONFLICT` already answers the one on
+/// `(fingerprint, started_at)`, and SQLite's message names the index by its
+/// column alone.
+fn refused(alert: &StoredAlert, e: sqlx::Error) -> Error {
+    if is_foreign_key_violation(&e) {
+        Error::NoMonitor(alert.monitor.clone())
+    } else if is_unique_violation(&e) {
+        Error::EpisodeOpen(alert.fingerprint)
+    } else {
+        e.into()
+    }
 }
 
 impl Store {
@@ -132,14 +149,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the monitor does not exist, another episode of the fingerprint
-    /// is open, or the query fails.
+    /// [`Error::NoMonitor`] when the monitor does not exist,
+    /// [`Error::EpisodeOpen`] when another episode of the fingerprint is
+    /// open, or when the query fails.
     pub async fn save_alert(&self, alert: &StoredAlert) -> Result<()> {
-        let json = |what, value: Result<String, serde_json::Error>| {
-            value.map_err(|e| Error::encode(what, e))
-        };
-        let labels = json("labels", serde_json::to_string(&alert.labels))?;
-        let annotations = json("annotations", serde_json::to_string(&alert.annotations))?;
+        let labels = json_to_db("labels", &alert.labels)?;
+        let annotations = json_to_db("annotations", &alert.annotations)?;
         let sql = "INSERT INTO alerts \
                    (monitor_id, fingerprint, labels, annotations, started_at, ended_at) \
                    VALUES ($1, $2, $3, $4, $5, $6) \
@@ -155,7 +170,8 @@ impl Store {
                 .bind(time_to_db(alert.started_at))
                 .bind(alert.ended_at.map(time_to_db))
                 .execute(pool)
-                .await?;
+                .await
+                .map_err(|e| refused(alert, e))?;
         });
         Ok(())
     }
@@ -313,10 +329,12 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::assert_matches;
+
     use valycheck_core::{Monitor, TcpCheck};
 
     use super::*;
-    use crate::test_support::{TestDb, Violation, assert_violates};
+    use crate::test_support::TestDb;
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
@@ -396,10 +414,47 @@ pub(crate) mod tests {
             assert_eq!(store.latest_alerts(&[]).await.unwrap(), []);
         }
 
+        async fn latest_alerts_ask_for_more_fingerprints_than_one_chunk(db) {
+            let store = with_monitor(db).await;
+            // One episode each, the first chunk's worth and more.
+            for fp in 1..=300_u64 {
+                store.save_alert(&alert(fp, fp.cast_signed())).await.unwrap();
+            }
+            store.save_alert(&alert(777, 700)).await.unwrap();
+
+            // One chunk's worth of fingerprints, most without an episode,
+            // and `asked[250]` asking for `7` again in place of `250`; then
+            // one more, which lies in the second chunk.
+            let mut asked: Vec<u64> = (0..u64::try_from(LATEST_CHUNK).unwrap()).collect();
+            asked[250] = 7;
+            asked.push(777);
+            assert_eq!(asked.len(), LATEST_CHUNK + 1);
+
+            let latest = store.latest_alerts(&asked).await.unwrap();
+            let expected: Vec<StoredAlert> = asked
+                .iter()
+                .filter(|&&fp| (1..=300).contains(&fp) || fp == 777)
+                .map(|&fp| alert(fp, if fp == 777 { 700 } else { fp.cast_signed() }))
+                .collect();
+            // The episodes of `1..=300` but `250`, `7` once more, and `777`.
+            assert_eq!(latest.len(), 301);
+            assert_eq!(latest, expected, "in the order asked");
+        }
+
         async fn two_open_episodes_of_one_fingerprint_are_refused(db) {
             let store = with_monitor(db).await;
             store.save_alert(&alert(1, 0)).await.unwrap();
-            assert_violates(store.save_alert(&alert(1, 30)).await, Violation::Unique);
+            assert_matches!(store.save_alert(&alert(1, 30)).await, Err(Error::EpisodeOpen(1)));
+        }
+
+        async fn an_alert_needs_its_monitor(db) {
+            let store = with_monitor(db).await;
+            let orphan = StoredAlert { monitor: MonitorId::new("ghost"), ..alert(1, 0) };
+            assert_matches!(
+                store.save_alert(&orphan).await,
+                Err(Error::NoMonitor(monitor)) if monitor == orphan.monitor
+            );
+            assert_eq!(store.open_alerts().await.unwrap(), []);
         }
 
         async fn last_sends_are_the_latest_successes_still_firing(db) {

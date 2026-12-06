@@ -6,7 +6,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use valycheck_core::{Check, Health, Monitor, MonitorId, Source};
@@ -578,6 +578,8 @@ async fn a_name_the_store_refuses_is_a_form_error() {
     // Any other failure is a logged 500.
     let (_guard, logs) = capture_logs();
     let cause = valycheck_store::Error::Unsupported("the test failure");
-    assert_eq!(super::store_failed(cause).unwrap_err(), super::Failure::Internal);
+    let failure = super::store_failed(cause).unwrap_err();
+    let response = failure.into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(logs.text().contains("the test failure"), "{}", logs.text());
 }

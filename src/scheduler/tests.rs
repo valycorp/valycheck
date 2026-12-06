@@ -8,7 +8,11 @@ use std::{
 
 use std::future::ready;
 
-use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle, time::timeout};
+use tokio::{
+    sync::{Semaphore, mpsc::UnboundedReceiver},
+    task::JoinHandle,
+    time::timeout,
+};
 use valycheck_core::{Interval, Labels, PushCheck, Source, TcpCheck, Transition, Verdict};
 
 use super::*;
@@ -25,6 +29,11 @@ async fn within<T>(fut: impl Future<Output = T>) -> T {
 struct Memory {
     monitors: Mutex<BTreeMap<MonitorId, Monitor>>,
     states: Mutex<HashMap<MonitorId, Health>>,
+    /// How many more reads of a monitor's health fail, as from a store that
+    /// cannot be read.
+    state_failures: Mutex<usize>,
+    /// How many reads of a monitor's health were made.
+    state_reads: AtomicUsize,
 }
 
 impl Memory {
@@ -57,7 +66,35 @@ impl Repo for Arc<Memory> {
         &self,
         id: &MonitorId,
     ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send {
-        ready(Ok(self.states.lock().unwrap().get(id).copied()))
+        self.state_reads.fetch_add(1, Ordering::SeqCst);
+        let failed = {
+            let mut failures = self.state_failures.lock().unwrap();
+            let failed = *failures > 0;
+            *failures = failures.saturating_sub(1);
+            failed
+        };
+        if failed {
+            ready(Err(valycheck_store::Error::Unsupported("the store is down")))
+        } else {
+            ready(Ok(self.states.lock().unwrap().get(id).copied()))
+        }
+    }
+
+    fn states(
+        &self,
+    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send {
+        let states: Vec<(MonitorId, Health)> =
+            self.states.lock().unwrap().iter().map(|(id, health)| (id.clone(), *health)).collect();
+        ready(Ok(states))
+    }
+
+    fn set_state(
+        &self,
+        id: &MonitorId,
+        health: Health,
+    ) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        self.states.lock().unwrap().insert(id.clone(), health);
+        ready(Ok(()))
     }
 
     fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
@@ -533,11 +570,14 @@ async fn reload_syncs_the_store_and_sends_commands() {
     reload(&mut current, &path, &store, &handle).await;
     let next = queued(&mut scheduler);
     assert!(
-        matches!(next.as_slice(), [Command::Add(c), Command::Restart(a), Command::Remove(b)]
+        matches!(next.as_slice(), [Command::Add(c), Command::Restart(a), Command::Pause(b)]
             if c.name() == "c" && a.as_str() == "a" && b.as_str() == "b"),
         "{next:?}"
     );
-    // b left the file: paused and kept, not deleted.
+    // b left the file: paused as the scheduler applies the command, and
+    // kept, not deleted.
+    assert_eq!(store.state(&MonitorId::new("b")).await.unwrap(), None);
+    scheduler.apply(Command::Pause(MonitorId::new("b"))).await;
     assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
     assert_eq!(store.state(&MonitorId::new("b")).await.unwrap(), Some(Health::Paused));
     let a = store.monitor(&MonitorId::new("a")).await.unwrap().unwrap();
@@ -571,7 +611,9 @@ async fn a_monitor_leaving_the_file_is_paused_with_its_history_and_revived_when_
 
     std::fs::write(&path, FILE_V2).unwrap();
     reload(&mut current, &path, &store, &handle).await;
-    assert!(queued(&mut scheduler).contains(&Command::Remove(b.clone())));
+    let removed = queued(&mut scheduler);
+    assert!(removed.contains(&Command::Pause(b.clone())), "{removed:?}");
+    scheduler.apply(Command::Pause(b.clone())).await;
     assert_eq!(store.state(&b).await.unwrap(), Some(Health::Paused));
     assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 2);
 
@@ -606,6 +648,126 @@ async fn startup_pauses_monitors_gone_from_the_file_and_revives_returning_ones()
     assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
     assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
     assert_eq!(store.state(&MonitorId::new("c")).await.unwrap(), Some(Health::Paused));
+}
+
+/// The store as a scheduler [`Repo`] that holds every beat a task stores
+/// until the test gives it a permit, and says when a task starts storing one.
+#[derive(Debug)]
+struct Holding {
+    store: Store,
+    gate: Arc<Semaphore>,
+    /// Sent as a task starts storing a beat.
+    storing: mpsc::UnboundedSender<()>,
+    /// The beats stored and the pauses written, in order.
+    writes: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Repo for Holding {
+    fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send {
+        self.store.monitors()
+    }
+
+    fn monitor(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send {
+        self.store.monitor(id)
+    }
+
+    fn state(
+        &self,
+        id: &MonitorId,
+    ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send {
+        self.store.state(id)
+    }
+
+    fn states(
+        &self,
+    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send {
+        self.store.states()
+    }
+
+    fn set_state(
+        &self,
+        id: &MonitorId,
+        health: Health,
+    ) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        self.writes.lock().unwrap().push("pause");
+        self.store.set_state(id, health)
+    }
+
+    fn append_beat(&self, beat: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        self.storing.send(()).unwrap();
+        async move {
+            let _permit = self.gate.acquire().await.unwrap();
+            let stored = self.store.append_beat(beat).await;
+            self.writes.lock().unwrap().push("beat");
+            stored
+        }
+    }
+}
+
+const FILE_PUSH: &str = r#"
+[[monitor]]
+name = "b"
+interval = "30s"
+check = { push = { token = "tok-0123456789abc" } }
+"#;
+
+#[tokio::test]
+async fn a_file_monitor_that_left_the_config_is_paused_once_its_task_has_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    std::fs::write(&path, FILE_PUSH).unwrap();
+    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    let mut current = FileConfig::load(&path).unwrap();
+    let b = MonitorId::new("b");
+
+    let (storing, mut storing_rx) = mpsc::unbounded_channel();
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let gate = Arc::new(Semaphore::new(0));
+    let holding = Holding {
+        store: store.clone(),
+        gate: Arc::clone(&gate),
+        storing,
+        writes: Arc::clone(&writes),
+    };
+    let (calls, _ran) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) = Scheduler::new(holding, script, shutdown.clone());
+    let supervisor = tokio::spawn(scheduler.run());
+
+    // A push makes b's task store a beat, which the repo holds in flight.
+    let pushes = handle.pushes();
+    let pushed = async {
+        while pushes.push(TOKEN, up()).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), pushed).await.expect("b's inbox never opened");
+    timeout(Duration::from_secs(10), storing_rx.recv()).await.unwrap().unwrap();
+
+    // b left the file while its beat is in flight. The scheduler stops b,
+    // which waits for the beat, and the pause is stored only then.
+    std::fs::write(&path, "").unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    assert_eq!(store.state(&b).await.unwrap(), None);
+    gate.add_permits(4);
+    let paused = async {
+        while store.state(&b).await.unwrap() != Some(Health::Paused) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), paused).await.expect("b was never paused");
+    assert_eq!(writes.lock().unwrap().as_slice(), ["beat", "pause"]);
+    assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
+
+    shutdown.cancel();
+    timeout(Duration::from_secs(10), supervisor).await.expect("timed out").unwrap().unwrap();
+    store.close().await;
 }
 
 /// Each of `monitor`'s events as its kind and the health it carries.
@@ -779,6 +941,20 @@ impl Repo for Unreadable {
         ready(Ok(None))
     }
 
+    fn states(
+        &self,
+    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send {
+        ready(Ok(Vec::new()))
+    }
+
+    fn set_state(
+        &self,
+        _: &MonitorId,
+        _: Health,
+    ) -> impl Future<Output = valycheck_store::Result<()>> + Send {
+        ready(Ok(()))
+    }
+
     fn append_beat(&self, _: &Beat) -> impl Future<Output = valycheck_store::Result<()>> + Send {
         ready(Ok(()))
     }
@@ -796,4 +972,34 @@ async fn monitors_that_cannot_be_loaded_end_the_scheduler_with_the_error() {
         matches!(ended, Err(valycheck_store::Error::Unsupported("the store is down"))),
         "{ended:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_monitor_whose_health_cannot_be_read_runs_no_check_and_keeps_its_stored_health() {
+    let repo = Arc::new(Memory::default());
+    let id = MonitorId::new("a");
+    repo.put(tcp("a", "a.test", 30, 0));
+    repo.states.lock().unwrap().insert(id.clone(), Health::Paused);
+    // The first read fails; the one after the backoff succeeds.
+    *repo.state_failures.lock().unwrap() = 1;
+    let (calls, mut ran) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) = Scheduler::new(repo.clone(), script, shutdown.clone());
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.run());
+
+    // The stored health, not an assumed one, is what the task starts from.
+    let first = within(events.recv()).await.unwrap();
+    assert_eq!(first, Event::State { monitor: id.clone(), health: Health::Paused });
+    assert_eq!(repo.state_reads.load(Ordering::SeqCst), 2);
+    // Paused: no check runs and no beat is stored, well past many intervals.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(ran.try_recv().is_err(), "a check ran for a paused monitor");
+    assert!(drain(&mut events).is_empty(), "a paused monitor published an event");
+    assert_eq!(repo.states.lock().unwrap().get(&id), Some(&Health::Paused));
+
+    shutdown.cancel();
+    within(supervisor).await.unwrap().unwrap();
 }

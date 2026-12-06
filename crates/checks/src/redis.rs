@@ -7,12 +7,11 @@
 
 use std::{fmt, io, time::Instant};
 
-use jiff::Timestamp;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use valycheck_core::{Outcome, RedisCheck, TlsPolicy};
 
 use crate::{
-    down,
+    Certificate, down,
     endpoint::{ConnectError, Endpoint, Schemes, UrlError},
     finish,
     tls::Alpn,
@@ -103,13 +102,10 @@ pub(crate) async fn run(check: &RedisCheck) -> Outcome {
         Err(reason) => return down(format!("invalid Redis URL: {reason}")),
     };
     let start = Instant::now();
-    // Set once TLS is up, so a check that fails after it still reports the
-    // certificate's expiry, as the HTTP and WebSocket checks do.
-    let mut cert_expires_at = None;
-    let session = session(&target, check.tls, &mut cert_expires_at);
-    let mut outcome = finish(check.timeout.as_duration(), start, session).await;
-    outcome.cert_expires_at = cert_expires_at;
-    outcome
+    let mut certificate = Certificate::default();
+    let session = session(&target, check.tls, &mut certificate);
+    let outcome = finish(check.timeout.as_duration(), start, session).await;
+    certificate.reported_by(outcome)
 }
 
 fn target(url: &str) -> Result<Target, Error> {
@@ -128,16 +124,16 @@ fn target(url: &str) -> Result<Target, Error> {
     Ok(Target { endpoint, auth, db })
 }
 
-/// Connects, over TLS for `rediss://`, and sends the commands, setting
-/// `cert_expires_at` to the server certificate's expiry once TLS is up.
+/// Connects, over TLS for `rediss://`, and sends the commands, recording
+/// the server certificate's expiry once TLS is up.
 async fn session(
     target: &Target,
     policy: TlsPolicy,
-    cert_expires_at: &mut Option<Timestamp>,
+    certificate: &mut Certificate,
 ) -> Result<(), Error> {
     let (stream, expires_at) =
         target.endpoint.connect(policy, Alpn::None).await.map_err(Error::Connect)?;
-    *cert_expires_at = expires_at;
+    certificate.expires_at = expires_at;
     commands(target, stream).await
 }
 
@@ -216,7 +212,7 @@ mod tests {
     use crate::{
         container::{Container, until_up},
         tests::reason,
-        tls::tests::{NOT_AFTER, acceptor},
+        tls::tests::{fixture_expiry, serve_tls_once},
     };
 
     const PASSWORD: &str = "s3cret-pw";
@@ -240,18 +236,9 @@ mod tests {
     }
 
     /// [`server`] behind TLS, with the self-signed certificate of
-    /// [`acceptor`]; the handle yields nothing when the handshake fails.
+    /// [`serve_tls_once`]; the handle yields nothing when the handshake fails.
     async fn tls_server(replies: &'static [&'static str]) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let handle = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            match acceptor().accept(stream).await {
-                Ok(tls) => answer(tls, replies).await,
-                Err(_) => String::new(),
-            }
-        });
-        (addr, handle)
+        serve_tls_once(move |tls| answer(tls, replies)).await
     }
 
     /// Answers the commands on `stream` with `replies`, in order; yields
@@ -314,7 +301,8 @@ mod tests {
         );
 
         let (addr, sent) = server(&["+OK\r\n", "+PONG\r\n"]).await;
-        run(&check(&format!("redis://:{PASSWORD}@{addr}"))).await;
+        let outcome = run(&check(&format!("redis://:{PASSWORD}@{addr}"))).await;
+        assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         assert!(sent.await.unwrap().starts_with("*2\r\n$4\r\nAUTH\r\n$9\r\ns3cret-pw\r\n"));
     }
 
@@ -404,7 +392,7 @@ mod tests {
 
     #[tokio::test]
     async fn rediss_follows_the_tls_policy_and_records_the_expiry() {
-        let expiry: Timestamp = NOT_AFTER.parse().unwrap();
+        let expiry = fixture_expiry();
         let tls_check = |addr: &str, tls| {
             let mut check = RedisCheck::new(format!("rediss://:{PASSWORD}@{addr}")).unwrap();
             check.timeout = "5s".parse().unwrap();

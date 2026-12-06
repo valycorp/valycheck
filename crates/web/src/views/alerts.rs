@@ -10,6 +10,7 @@ use maud::{Markup, html};
 use valycheck_notify::TEST_GROUP_KEY;
 use valycheck_store::{SendRecord, StoredAlert};
 
+use super::format_time;
 use super::layout::{self, FlashKind, alert};
 use super::monitor_form::monitor_path;
 use crate::alerts::{EVENTS_URL, ReceiverInfo};
@@ -226,10 +227,6 @@ fn send_row(send: &SendRecord) -> Markup {
             td.wrap { (send.error.as_deref().unwrap_or("")) }
         }
     }
-}
-
-fn format_time(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
 }
 
 /// The time from `from` to `to` in its two largest units, such as

@@ -39,7 +39,7 @@ use axum::middleware;
 use axum::response::Response;
 use axum::routing::get;
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 use valycheck_core::Event;
@@ -54,6 +54,35 @@ pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
 pub use crate::status::{InvalidSlug, InvalidStatusPage, Slug, StatusPage};
+
+/// A whole value every request reads and only a reload replaces, such as a
+/// config snapshot: the status pages and the receivers.
+///
+/// It is a `watch` channel holding the latest version. A request takes that
+/// version without a lock, and replacing the value publishes the next one
+/// whole; nobody waits for a change.
+#[derive(Clone, Debug)]
+struct Latest<T> {
+    replaced_by: watch::Sender<T>,
+    current: watch::Receiver<T>,
+}
+
+impl<T: Clone> Latest<T> {
+    fn new(value: T) -> Self {
+        let (replaced_by, current) = watch::channel(value);
+        Self { replaced_by, current }
+    }
+
+    /// The current version.
+    fn get(&self) -> T {
+        self.current.borrow().clone()
+    }
+
+    /// Makes `value` the current version.
+    fn set(&self, value: T) {
+        drop(self.replaced_by.send_replace(value));
+    }
+}
 
 /// What every handler can reach.
 ///
@@ -70,6 +99,9 @@ pub struct AppState {
     push: Arc<dyn PushSink>,
     /// The scheduler's event broadcast, which the live views subscribe to.
     events: broadcast::Sender<Event>,
+    /// The monitor list's rows rendered for recent beats, shared by every
+    /// subscriber of the live list ([`sse::LiveRows`]).
+    live_rows: Arc<sse::LiveRows>,
     /// Told about every monitor the web adds, changes or deletes; without
     /// one, changes reach the scheduler when it next starts.
     control: Option<Arc<dyn MonitorControl>>,
@@ -82,18 +114,19 @@ pub struct AppState {
     /// The wall clock the second factor reads: its pending-login expiry and
     /// TOTP steps.
     clock: Arc<dyn auth::Clock>,
-    /// The public status pages, from `valycheck.toml`.
-    status_pages: Arc<[StatusPage]>,
-    /// The status pages' entries as last read, served for a short while.
-    status_cache: Arc<status::EntriesCache>,
+    /// The public status pages from `valycheck.toml`, with their entries as
+    /// last read, served for a short while. A reload replaces both together
+    /// ([`AppState::set_status_pages`]).
+    status_pages: Latest<status::StatusPages>,
     /// The bearer token the metrics endpoints require, besides API tokens
     /// with the `metrics` scope; open without either.
     metrics_token: Option<metrics::Token>,
     /// Sent after each change to the stored alerts, which the alerts page
     /// follows.
     alerts: broadcast::Sender<AlertChanged>,
-    /// The receivers from `valycheck.toml`, as the receivers page shows them.
-    receivers: Arc<[alerts::ReceiverInfo]>,
+    /// The receivers from `valycheck.toml`, as the receivers page shows
+    /// them; a reload replaces them ([`AppState::set_receivers`]).
+    receivers: Latest<Arc<[alerts::ReceiverInfo]>>,
     /// Sends the receivers page's test notifications; without one the
     /// button says tests are not available.
     test_sender: Option<Arc<dyn TestSender>>,
@@ -117,15 +150,15 @@ impl AppState {
             metrics: Metrics::default(),
             push: Arc::new(push::NoPushes),
             events,
+            live_rows: Arc::default(),
             control: None,
             base_url: None,
             trusted_proxies: Arc::new([]),
             clock: Arc::new(auth::SystemClock),
-            status_pages: Arc::new([]),
-            status_cache: Arc::default(),
+            status_pages: Latest::new(status::StatusPages::default()),
             metrics_token: None,
             alerts: broadcast::channel(1).0,
-            receivers: Arc::new([]),
+            receivers: Latest::new(Arc::from([])),
             test_sender: None,
             maintenance: None,
             shutdown: CancellationToken::new(),
@@ -184,11 +217,23 @@ impl AppState {
     /// Serves `pages` under `/status/<slug>`, open to anyone; without
     /// this there are none. Slugs are expected to be unique (the config
     /// checks); a repeated slug serves its first page.
+    ///
+    /// The pages are not fixed at start: [`AppState::set_status_pages`]
+    /// replaces them later, as a reload does.
     #[must_use]
-    pub fn with_status_pages(mut self, pages: Vec<StatusPage>) -> Self {
-        self.status_pages = pages.into();
-        self.status_cache = Arc::default();
+    pub fn with_status_pages(self, pages: Vec<StatusPage>) -> Self {
+        self.set_status_pages(pages);
         self
+    }
+
+    /// Replaces the status pages with `pages`, for every router built from
+    /// this state and from any clone of it: a config reload calls it.
+    ///
+    /// Their entries as last read are dropped with the pages they belonged
+    /// to, so a page whose matchers changed shows what it selects now, and
+    /// not what it selected before, for as long as they are cached.
+    pub fn set_status_pages(&self, pages: Vec<StatusPage>) {
+        self.status_pages.set(status::StatusPages { pages: pages.into(), cache: Arc::default() });
     }
 
     /// `/metrics` and `/metrics/monitors` answer only requests carrying
@@ -210,10 +255,21 @@ impl AppState {
 
     /// Lists `receivers` (from `valycheck.toml`) on the receivers page,
     /// read-only; without this there are none.
+    ///
+    /// The list is not fixed at start: [`AppState::set_receivers`] replaces
+    /// it later, as a reload does.
     #[must_use]
-    pub fn with_receivers(mut self, receivers: &BTreeMap<String, Receiver>) -> Self {
-        self.receivers = alerts::ReceiverInfo::all(receivers).into();
+    pub fn with_receivers(self, receivers: &BTreeMap<String, Receiver>) -> Self {
+        self.set_receivers(receivers);
         self
+    }
+
+    /// Replaces the receivers the receivers page lists with `receivers`, for
+    /// every router built from this state and from any clone of it: a config
+    /// reload calls it. A receiver left out loses its card and its test
+    /// sends at once.
+    pub fn set_receivers(&self, receivers: &BTreeMap<String, Receiver>) {
+        self.receivers.set(alerts::ReceiverInfo::all(receivers).into());
     }
 
     /// Sends the receivers page's test notifications through `sender`.
@@ -235,8 +291,9 @@ impl AppState {
 /// The `Content-Security-Policy` of every response that sets none itself.
 /// Pages load scripts, styles and images from valycheck only (the images
 /// include the ones Basecoat's stylesheet carries inline, as `data:`), connect
-/// only back to it (the live views' event streams) and are never framed: the
-/// public status pages included, by decision (plans/PLAN.md, 2026-12-02).
+/// only back to it (the live views' event streams) and are never framed, the
+/// public status pages included, so there is no per-route exception to keep
+/// correct.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// Builds the application router: every route, behind the CSRF check and the
@@ -264,7 +321,7 @@ pub fn router(state: AppState) -> Router {
         .merge(tokens::routes())
         .merge(api::routes())
         .fallback(views::not_found)
-        .layer(middleware::from_fn(auth::require_admin))
+        .layer(middleware::from_fn_with_state(state.clone(), auth::require_admin))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf))
         .layer(sessions)
         .layer(middleware::map_response(security_headers))
@@ -402,7 +459,9 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use axum::body::{Body, to_bytes};
@@ -412,8 +471,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt;
 
-    use super::test_support::{capture_logs, state};
-    use super::{router, serve};
+    use super::test_support::{capture_logs, monitor, state};
+    use super::{Receiver, StatusPage, TestFuture, TestSender, router, serve};
 
     async fn get(uri: &str) -> (StatusCode, String) {
         let (state, _dir) = state().await;
@@ -474,6 +533,98 @@ mod tests {
             assert_eq!(headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
             assert_eq!(headers.get(header::REFERRER_POLICY).unwrap(), "same-origin");
         }
+    }
+
+    /// A test sender that records which receivers it was asked about.
+    #[derive(Debug, Default)]
+    struct Asked(Mutex<Vec<String>>);
+
+    impl TestSender for Asked {
+        fn send_test<'a>(&'a self, receiver: &'a str) -> TestFuture<'a> {
+            self.0.lock().unwrap().push(receiver.to_owned());
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// A config with one webhook receiver called `name`.
+    fn receiver(name: &str) -> BTreeMap<String, Receiver> {
+        #[derive(serde::Deserialize)]
+        struct File {
+            receiver: Vec<valycheck_notify::NamedReceiver>,
+        }
+        let host = name.replace(' ', "-");
+        let file: File = toml::from_str(&format!(
+            "[[receiver]]\nname = \"{name}\"\nwebhook = {{ url = \"https://{host}.example.com/hook\" }}"
+        ))
+        .unwrap();
+        valycheck_notify::Alerting::new(file.receiver, Vec::new()).unwrap().receivers().clone()
+    }
+
+    async fn get_with(app: axum::Router, uri: &str, cookie: Option<&str>) -> (StatusCode, String) {
+        let mut request = Request::get(uri);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let response = app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn status_pages_and_receivers_are_replaced_under_a_built_router() {
+        let (state, _dir) = state().await;
+        let store = state.store.clone();
+        store.insert_monitor(&monitor("public-api")).await.unwrap();
+        let mut staging = monitor("staging-db").into_parts();
+        staging.labels = valycheck_core::Labels::from([("env".to_owned(), "staging".to_owned())]);
+        store.insert_monitor(&valycheck_core::Monitor::new(staging).unwrap()).await.unwrap();
+        let page = |toml: &str| toml::from_str::<StatusPage>(toml).unwrap();
+        let old = page("slug = \"old\"\ntitle = \"Old\"");
+        let asked = Arc::new(Asked::default());
+        let state = state
+            .with_status_pages(vec![old])
+            .with_receivers(&receiver("oncall mail"))
+            .with_test_sender(asked.clone());
+        let cookie = super::auth::admin_cookie(&store).await;
+        let app = router(state.clone());
+
+        let (status, html) = get_with(app.clone(), "/status/old", None).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("public-api") && html.contains("staging-db"), "{html}");
+        let (status, html) = get_with(app.clone(), "/receivers", Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("<h2>oncall mail</h2>"), "{html}");
+
+        // The reload: one page leaves and another is added; one receiver
+        // leaves and another is added, after the router was built.
+        let added = page(
+            r#"slug = "added"
+title = "Added"
+matchers = ["env = staging"]"#,
+        );
+        state.set_status_pages(vec![added]);
+        state.set_receivers(&receiver("hook"));
+        let (status, html) = get_with(app.clone(), "/status/old", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{html}");
+        assert!(!html.contains("logout") && !html.contains("public-api"), "a public 404: {html}");
+        let (status, html) = get_with(app.clone(), "/status/added", None).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("<h1>Added</h1>"), "{html}");
+        assert!(html.contains("staging-db") && !html.contains("public-api"), "{html}");
+
+        let (status, html) = get_with(app.clone(), "/receivers", Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("<h2>hook</h2>") && !html.contains("oncall mail"), "{html}");
+        let request = Request::post("/receivers/test")
+            .header(header::COOKIE, cookie.as_str())
+            .header("HX-Request", "true")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("receiver=oncall+mail"))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "the receiver is gone");
+        assert!(asked.0.lock().unwrap().is_empty(), "no test reached a removed receiver");
     }
 
     async fn http_get(addr: SocketAddr, path: &str) -> String {

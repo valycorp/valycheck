@@ -1,7 +1,10 @@
 //! The alerting pages: `GET /alerts` (firing, resolved and the history,
 //! live over `GET /alerts/events`) and `GET /receivers` (the receivers
 //! from `valycheck.toml`, read-only, with their send history and a "send
-//! test" button posting to `POST /receivers/test`).
+//! test" button posting to `POST /receivers/test`). The receivers are
+//! whatever [`AppState`] holds, and a config reload replaces them after the
+//! server has started: a receiver left out loses its card and no test is
+//! sent to it, and one whose target changed is shown with the new one.
 //!
 //! The web cannot name the dispatcher, so two handles in [`AppState`]
 //! reach it: an [`AlertChanged`] broadcast, sent after each change to the
@@ -116,11 +119,6 @@ pub(crate) fn routes() -> Router<AppState> {
 
 type Answer = Result<Markup, (StatusCode, Markup)>;
 
-fn internal(e: &valycheck_store::Error) -> (StatusCode, Markup) {
-    tracing::error!(error = %e, "cannot render an alerting page");
-    views::error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
-}
-
 /// Firing, recently resolved and the history, as stored.
 async fn read_alerts(store: &Store) -> valycheck_store::Result<Alerts> {
     Ok(Alerts {
@@ -132,7 +130,9 @@ async fn read_alerts(store: &Store) -> valycheck_store::Result<Alerts> {
 
 /// `GET /alerts`: firing, resolved and the history.
 async fn alerts(State(state): State<AppState>) -> Answer {
-    let alerts = read_alerts(&state.store).await.map_err(|e| internal(&e))?;
+    let alerts = read_alerts(&state.store)
+        .await
+        .map_err(|e| views::internal("cannot render the alerts page", e))?;
     Ok(view::page(&alerts, Timestamp::now()))
 }
 
@@ -201,9 +201,13 @@ async fn card(
 
 /// `GET /receivers`: every receiver, with its send history.
 async fn receivers(State(state): State<AppState>) -> Answer {
-    let mut cards = Vec::with_capacity(state.receivers.len());
-    for receiver in state.receivers.iter() {
-        cards.push(card(&state.store, receiver, None).await.map_err(|e| internal(&e))?);
+    let receivers = state.receivers.get();
+    let mut cards = Vec::with_capacity(receivers.len());
+    for receiver in receivers.iter() {
+        let result = card(&state.store, receiver, None)
+            .await
+            .map_err(|e| views::internal("cannot render the receivers page", e));
+        cards.push(result?);
     }
     Ok(view::receivers_page(&cards))
 }
@@ -218,7 +222,8 @@ struct TestForm {
 /// logs it in the receiver's send history and answers with its card
 /// afresh, the outcome on top.
 async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) -> Answer {
-    let Some(receiver) = state.receivers.iter().find(|r| r.name == form.receiver) else {
+    let receivers = state.receivers.get();
+    let Some(receiver) = receivers.iter().find(|r| r.name == form.receiver) else {
         return Err(views::error_page(StatusCode::NOT_FOUND, "There is no such receiver."));
     };
     let result = match &state.test_sender {
@@ -233,7 +238,9 @@ async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) ->
                 resolved: Vec::new(),
                 error: outcome.as_ref().err().cloned(),
             };
-            state.store.record_send(&record).await.map_err(|e| internal(&e))?;
+            if let Err(e) = state.store.record_send(&record).await {
+                return Err(views::internal("cannot record a test send", e));
+            }
             match outcome {
                 Ok(()) => TestResult::Sent,
                 Err(error) => {
@@ -243,7 +250,9 @@ async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) ->
             }
         }
     };
-    card(&state.store, receiver, Some(result)).await.map_err(|e| internal(&e))
+    card(&state.store, receiver, Some(result))
+        .await
+        .map_err(|e| views::internal("cannot render a receiver's card", e))
 }
 
 #[cfg(test)]
