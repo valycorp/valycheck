@@ -27,6 +27,13 @@ const MAX_SHOWN: usize = 256;
 /// configuration API on macOS), so it must not run on an executor thread
 /// for every check. The cost is that a `resolv.conf` changed while valycheck
 /// runs, or missing at its first DNS check, is only picked up at restart.
+#[cfg_attr(
+    all(unix, not(target_vendor = "apple"), not(target_os = "android")),
+    expect(
+        clippy::useless_conversion,
+        reason = "hickory's unix read_system_conf already returns NetError; apple, android and windows return ProtoError"
+    )
+)]
 static SYSTEM: LazyLock<Result<(ResolverConfig, ResolverOpts), NetError>> =
     LazyLock::new(|| read_system_conf().map_err(Into::into));
 
