@@ -13,8 +13,8 @@
 //!
 //! The steps run on one connection, inside the transaction of a chunk, and
 //! sqlx has no connection type both drivers share, so `rollup_steps!`
-//! compiles them once per backend, into the `sqlite` and `postgres`
-//! modules. The backends differ only in how a run keeps concurrent runs
+//! compiles them once per backend, into the `sqlite` and `postgres` modules
+//! of [`steps`]. The backends differ only in how a run keeps concurrent runs
 //! out: each module's `begin_exclusive`.
 
 use std::{collections::BTreeMap, time::Duration};
@@ -24,7 +24,6 @@ use valycheck_core::{LatencyHistogram, MonitorId, Rollup};
 
 use crate::{
     Error, Pool, Result, Store,
-    beats::decode,
     codec::{Columns, decode_row, duration_from_db, int_key, text_key, time_from_db, time_to_db},
 };
 
@@ -225,273 +224,7 @@ fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollu
 
 type Buckets = BTreeMap<(String, i64), Rollup>;
 
-/// The rollup and retention steps on one backend: `$conn` is its
-/// connection type and `$pool` its pool; the module invoking it defines
-/// `begin_exclusive`, which starts a transaction no concurrent run of these
-/// jobs can share.
-macro_rules! rollup_steps {
-    ($conn:ty, $pool:ty) => {
-        async fn watermark(conn: &mut $conn, level: Level) -> Result<Option<i64>> {
-            let through =
-                sqlx::query_scalar("SELECT through FROM rollup_watermarks WHERE level = $1")
-                    .bind(level.name())
-                    .fetch_optional(conn)
-                    .await?;
-            Ok(through)
-        }
-
-        async fn set_watermark(conn: &mut $conn, level: Level, through: i64) -> Result<()> {
-            sqlx::query(
-                "INSERT INTO rollup_watermarks (level, through) VALUES ($1, $2) \
-                 ON CONFLICT (level) DO UPDATE SET through = excluded.through",
-            )
-            .bind(level.name())
-            .bind(through)
-            .execute(conn)
-            .await?;
-            Ok(())
-        }
-
-        /// The earliest time at or after `from` in the level's source.
-        async fn earliest_source(conn: &mut $conn, level: Level, from: i64) -> Result<Option<i64>> {
-            let sql = match level.source() {
-                None => "SELECT MIN(at) FROM beats WHERE at >= $1",
-                Some(source) => {
-                    per_level!(source, "SELECT MIN(bucket) FROM ", " WHERE bucket >= $1")
-                }
-            };
-            Ok(sqlx::query_scalar(sql).bind(from).fetch_one(conn).await?)
-        }
-
-        /// The next span of the level to fill, `[start, end)`, skipping time with
-        /// nothing to roll up; `None` when the level is filled up to `through`.
-        async fn next_window(
-            conn: &mut $conn,
-            level: Level,
-            through: i64,
-        ) -> Result<Option<(i64, i64)>> {
-            let from = watermark(conn, level).await?;
-            if from.is_some_and(|from| from >= through) {
-                return Ok(None);
-            }
-            let next = earliest_source(conn, level, from.unwrap_or(i64::MIN)).await?;
-            let start = next.map_or(through, |at| floor(at, level.width_us()).min(through));
-            let end =
-                start.saturating_add(CHUNK_BUCKETS.saturating_mul(level.width_us())).min(through);
-            Ok(Some((start, end)))
-        }
-
-        async fn rollups_of_beats(
-            conn: &mut $conn,
-            width: i64,
-            start: i64,
-            end: i64,
-        ) -> Result<Buckets> {
-            let rows = sqlx::query(crate::beats::select_beats!("WHERE at >= $1 AND at < $2"))
-                .bind(start)
-                .bind(end)
-                .fetch_all(conn)
-                .await?;
-            let mut buckets = Buckets::new();
-            for row in &rows {
-                let beat = decode(row)?;
-                let key = (beat.monitor.as_str().to_owned(), floor(time_to_db(beat.at), width));
-                buckets.entry(key).or_default().record(&beat);
-            }
-            Ok(buckets)
-        }
-
-        pub(super) async fn rollups_of_rollups(
-            conn: &mut $conn,
-            source: Level,
-            width: i64,
-            (start, end): (i64, i64),
-        ) -> Result<Buckets> {
-            let rows = sqlx::query(per_level!(
-                source,
-                select_rollups_from!(),
-                " WHERE bucket >= $1 AND bucket < $2"
-            ))
-            .bind(start)
-            .bind(end)
-            .fetch_all(conn)
-            .await?;
-            let mut buckets = Buckets::new();
-            for row in &rows {
-                let (monitor, bucket, rollup) = decode_rollup(row, source)?;
-                buckets.entry((monitor, floor(bucket, width))).or_default().merge(&rollup);
-            }
-            Ok(buckets)
-        }
-
-        async fn write_bucket(
-            conn: &mut $conn,
-            level: Level,
-            (monitor, bucket): &(String, i64),
-            rollup: &Rollup,
-        ) -> Result<()> {
-            let latency = serde_json::to_string(rollup.latency.counts().as_slice())
-                .map_err(|e| Error::encode("latency histogram", e))?;
-            sqlx::query(per_level!(
-                level,
-                "INSERT INTO ",
-                " (monitor_id, bucket, up, down, excluded, latency_total_us, latency) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
-                 ON CONFLICT (monitor_id, bucket) DO UPDATE SET up = excluded.up, \
-                 down = excluded.down, excluded = excluded.excluded, \
-                 latency_total_us = excluded.latency_total_us, latency = excluded.latency"
-            ))
-            .bind(monitor)
-            .bind(bucket)
-            .bind(i64::from(rollup.up))
-            .bind(i64::from(rollup.down))
-            .bind(i64::from(rollup.excluded))
-            .bind(micros(rollup.latency_total))
-            .bind(latency)
-            .execute(conn)
-            .await?;
-            Ok(())
-        }
-
-        /// Fills `level` up to `through`, or up to its source level's
-        /// watermark when `None`, one transaction per chunk, and returns how
-        /// many buckets it wrote.
-        pub(super) async fn roll_level(
-            pool: &$pool,
-            level: Level,
-            through: Option<i64>,
-        ) -> Result<u64> {
-            let through = match (through, level.source()) {
-                (Some(through), _) => through,
-                (None, Some(source)) => {
-                    let mut conn = pool.acquire().await?;
-                    match watermark(&mut conn, source).await? {
-                        Some(through) => through,
-                        None => return Ok(0),
-                    }
-                }
-                (None, None) => return Ok(0),
-            };
-            let width = level.width_us();
-            let through = floor(through, width);
-            let mut written = 0u64;
-            loop {
-                let mut tx = begin_exclusive(pool).await?;
-                let Some((start, end)) = next_window(&mut tx, level, through).await? else {
-                    break;
-                };
-                let buckets = match level.source() {
-                    None => rollups_of_beats(&mut tx, width, start, end).await?,
-                    Some(source) => {
-                        rollups_of_rollups(&mut tx, source, width, (start, end)).await?
-                    }
-                };
-                for (key, rollup) in &buckets {
-                    write_bucket(&mut tx, level, key, rollup).await?;
-                }
-                set_watermark(&mut tx, level, end).await?;
-                tx.commit().await?;
-                written = written.saturating_add(u64::try_from(buckets.len()).unwrap_or(u64::MAX));
-                if end >= through {
-                    break;
-                }
-            }
-            Ok(written)
-        }
-
-        /// Deletes what [`crate::Store::prune`] says, at most `batch` rows
-        /// per transaction, so no transaction holds the write lock longer as
-        /// the backlog grows. The cutoffs are read once, before the deletes:
-        /// a watermark only moves forward, so a stale one deletes less, never
-        /// something not yet rolled up.
-        pub(super) async fn prune(
-            pool: &$pool,
-            now: i64,
-            retention: Duration,
-            batch: i64,
-        ) -> Result<PruneReport> {
-            const DELETES: [&str; 3] = [
-                "DELETE FROM beats WHERE id IN (SELECT id FROM beats WHERE at < $1 LIMIT $2)",
-                "DELETE FROM rollup_minutely WHERE (monitor_id, bucket) IN \
-                 (SELECT monitor_id, bucket FROM rollup_minutely WHERE bucket < $1 LIMIT $2)",
-                "DELETE FROM rollup_hourly WHERE (monitor_id, bucket) IN \
-                 (SELECT monitor_id, bucket FROM rollup_hourly WHERE bucket < $1 LIMIT $2)",
-            ];
-            let cutoffs = {
-                let mut conn = pool.acquire().await?;
-                let cutoff = |keep: i64, rolled: Option<i64>| {
-                    now.saturating_sub(keep).min(rolled.unwrap_or(i64::MIN))
-                };
-                [
-                    cutoff(micros(retention), watermark(&mut conn, Level::Minutely).await?),
-                    cutoff(KEEP_MINUTELY_US, watermark(&mut conn, Level::Hourly).await?),
-                    cutoff(KEEP_HOURLY_US, watermark(&mut conn, Level::Daily).await?),
-                ]
-            };
-            let full = u64::try_from(batch).unwrap_or(u64::MAX);
-            let mut deleted = [0u64; 3];
-            for ((sql, cutoff), total) in DELETES.into_iter().zip(cutoffs).zip(&mut deleted) {
-                loop {
-                    let mut tx = begin_exclusive(pool).await?;
-                    let rows = sqlx::query(sql)
-                        .bind(cutoff)
-                        .bind(batch)
-                        .execute(&mut *tx)
-                        .await?
-                        .rows_affected();
-                    tx.commit().await?;
-                    *total = total.saturating_add(rows);
-                    if rows < full {
-                        break;
-                    }
-                }
-            }
-            let [beats, minutely, hourly] = deleted;
-            Ok(PruneReport { beats, minutely, hourly })
-        }
-    };
-}
-
-mod sqlite {
-    use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
-
-    use super::{
-        Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level,
-        PruneReport, Result, Rollup, decode, decode_rollup, floor, micros, time_to_db,
-    };
-
-    /// `BEGIN IMMEDIATE`, so a concurrent run waits here instead of failing
-    /// to upgrade its read to a write.
-    async fn begin_exclusive(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>> {
-        Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
-    }
-
-    rollup_steps!(SqliteConnection, SqlitePool);
-}
-
-mod postgres {
-    use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-
-    use super::{
-        Buckets, CHUNK_BUCKETS, Duration, Error, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level,
-        PruneReport, Result, Rollup, decode, decode_rollup, floor, micros, time_to_db,
-    };
-
-    /// The key of the advisory lock that runs of the rollup and retention
-    /// jobs take, so they run one at a time, as on SQLite.
-    pub(super) const LOCK: i64 = 0x7661_6c79_726f_6c6c; // "valyroll"
-
-    /// A transaction holding the jobs' advisory lock until it ends. Waiting
-    /// for the lock fails after the session's `lock_timeout`
-    /// ([`crate::LOCK_TIMEOUT`]), so a run never waits forever on another.
-    async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx).await?;
-        Ok(tx)
-    }
-
-    rollup_steps!(PgConnection, PgPool);
-}
+mod steps;
 
 impl Store {
     /// Rolls beats up into minutely, hourly and daily buckets: every minute
@@ -515,8 +248,8 @@ impl Store {
 
     async fn roll_level(&self, level: Level, through: Option<i64>) -> Result<u64> {
         match &self.pool {
-            Pool::Sqlite(pool) => sqlite::roll_level(pool, level, through).await,
-            Pool::Postgres(pool) => postgres::roll_level(pool, level, through).await,
+            Pool::Sqlite(pool) => steps::sqlite::roll_level(pool, level, through).await,
+            Pool::Postgres(pool) => steps::postgres::roll_level(pool, level, through).await,
         }
     }
 
@@ -542,8 +275,8 @@ impl Store {
     ) -> Result<PruneReport> {
         let now = time_to_db(now);
         match &self.pool {
-            Pool::Sqlite(pool) => sqlite::prune(pool, now, retention, batch).await,
-            Pool::Postgres(pool) => postgres::prune(pool, now, retention, batch).await,
+            Pool::Sqlite(pool) => steps::sqlite::prune(pool, now, retention, batch).await,
+            Pool::Postgres(pool) => steps::postgres::prune(pool, now, retention, batch).await,
         }
     }
 
@@ -710,11 +443,11 @@ pub(crate) mod tests {
         match &store.pool {
             Pool::Sqlite(pool) => {
                 let mut conn = pool.acquire().await.unwrap();
-                super::sqlite::rollups_of_rollups(&mut conn, level, width, all).await.unwrap()
+                steps::sqlite::rollups_of_rollups(&mut conn, level, width, all).await.unwrap()
             }
             Pool::Postgres(pool) => {
                 let mut conn = pool.acquire().await.unwrap();
-                super::postgres::rollups_of_rollups(&mut conn, level, width, all).await.unwrap()
+                steps::postgres::rollups_of_rollups(&mut conn, level, width, all).await.unwrap()
             }
         }
     }
@@ -942,7 +675,7 @@ pub(crate) mod tests {
         let Pool::Postgres(pool) = &store.pool else { panic!("not Postgres") };
         let mut other = pool.begin().await.unwrap();
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(super::postgres::LOCK)
+            .bind(steps::postgres::LOCK)
             .execute(&mut *other)
             .await
             .unwrap();
@@ -956,6 +689,59 @@ pub(crate) mod tests {
         assert!(lock_timeout(&err), "{err}");
         other.rollback().await.unwrap();
         store.roll_up(at(T0)).await.unwrap();
+        store.close().await;
+    }
+
+    /// The lines of SQLite's query plan for `sql`, bound to `from` and `to`.
+    async fn plan(pool: &sqlx::SqlitePool, sql: &str, from: i64, to: i64) -> Vec<String> {
+        use sqlx::Row;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+            .bind(from)
+            .bind(to)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("detail"))
+            .collect()
+    }
+
+    /// The jobs filter by time across every monitor, so each of their range
+    /// reads and deletes is answered by the index that starts with the time,
+    /// not by a scan of the table or of `beats_monitor_at`. Only SQLite can
+    /// be asked for its plan; the migrations give Postgres the same indexes.
+    #[tokio::test]
+    async fn the_jobs_queries_search_by_time() {
+        let (store, _dir) = crate::test_support::fresh().await;
+        let Pool::Sqlite(pool) = &store.pool else { panic!("not SQLite") };
+        let minute = T0.saturating_add(MINUTE_US);
+        let plans = [
+            (plan(pool, steps::beats_in_window!(), T0, minute).await, "beats_at"),
+            (
+                plan(pool, steps::rollups_in_window!(Level::Minutely), T0, minute).await,
+                "rollup_minutely_bucket",
+            ),
+            (
+                plan(pool, steps::rollups_in_window!(Level::Hourly), T0, minute).await,
+                "rollup_hourly_bucket",
+            ),
+            (plan(pool, steps::DELETES[0], T0, PRUNE_BATCH).await, "beats_at"),
+            (plan(pool, steps::DELETES[1], T0, PRUNE_BATCH).await, "rollup_minutely_bucket"),
+            (plan(pool, steps::DELETES[2], T0, PRUNE_BATCH).await, "rollup_hourly_bucket"),
+        ];
+        for (lines, index) in plans {
+            assert!(
+                lines.iter().any(|line| line.contains(index)),
+                "no search on {index}: {lines:#?}"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| !line.contains("SCAN") && !line.contains("beats_monitor_at")),
+                "a scan: {lines:#?}"
+            );
+        }
         store.close().await;
     }
 }
