@@ -6,6 +6,24 @@
 //! rendered afresh; the htmx SSE extension swaps it into the page. A
 //! [`Event::Transition`] adds nothing to the beat before it and is skipped.
 //!
+//! A beat's row is the same for every subscriber, and rendering it reads the
+//! store twice, once for a day of minutely rollups, so it is rendered once
+//! per beat and shared ([`LiveRows`], one per [`AppState`]):
+//!
+//! - **Key**: the beat, by its monitor and its time.
+//! - **Value**: the row's SSE event, or that the monitor is no longer stored.
+//! - **Bound**: the [`RECENT_BEATS`] most recent beats rendered; rendering a
+//!   newer one drops the oldest. A subscriber further behind than that
+//!   renders its beat itself, as before.
+//! - **Dropped**: only by that bound. Nothing is reused across beats, so a
+//!   monitor's next beat is read from the store afresh, and an edited or
+//!   deleted monitor shows as it is now from its next event on. The list
+//!   page and the lag snapshot never read it.
+//!
+//! Subscribers reaching one beat at once wait for a single render; a failed
+//! render keeps nothing, so the next subscriber renders again. A
+//! [`Event::State`] is rare and is rendered per subscriber.
+//!
 //! A subscriber that falls behind the broadcast has lost events, so it starts
 //! over: it resubscribes (dropping the stale backlog) and sends a snapshot of
 //! every stored monitor's row before carrying on with new events.
@@ -16,6 +34,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Query, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -23,13 +42,62 @@ use futures_util::stream;
 use futures_util::{Stream, StreamExt as _};
 use jiff::Timestamp;
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 use tokio::sync::broadcast::{self, error::RecvError};
-use valycheck_core::{Event, MonitorId};
+use valycheck_core::{Beat, Event, Health, MonitorId};
 use valycheck_store::Store;
 
 use crate::list::{self, Status};
 use crate::views::monitors::{self, Row};
 use crate::{AppState, detail};
+
+/// How many beats' rendered rows [`LiveRows`] keeps.
+const RECENT_BEATS: usize = 256;
+
+/// The monitor list's row as rendered for each of the [`RECENT_BEATS`] most
+/// recent beats, shared by every list subscriber; the module doc says what
+/// it keeps and when it is dropped.
+#[derive(Debug, Default)]
+pub(crate) struct LiveRows(Mutex<VecDeque<(BeatKey, Slot)>>);
+
+/// A beat, by its monitor and its time.
+type BeatKey = (MonitorId, Timestamp);
+
+/// A beat's row once rendered: `None` when its monitor is no longer stored.
+type Slot = Arc<OnceCell<Option<SseEvent>>>;
+
+impl LiveRows {
+    /// `beat`'s slot, made empty and kept, dropping the oldest beyond
+    /// [`RECENT_BEATS`], on first use.
+    fn slot(&self, beat: &Beat) -> Slot {
+        // A panic cannot leave the queue half-changed: every change is one
+        // push or pop.
+        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = recent.iter().find(|((id, at), _)| *at == beat.at && *id == beat.monitor);
+        if let Some((_, slot)) = found {
+            return Arc::clone(slot);
+        }
+        let slot = Slot::default();
+        if recent.len() >= RECENT_BEATS {
+            recent.pop_front();
+        }
+        recent.push_back(((beat.monitor.clone(), beat.at), Arc::clone(&slot)));
+        slot
+    }
+
+    /// `beat`'s row: the one kept for it, else the result of `render`, kept
+    /// once it succeeds. Concurrent calls for one beat run `render` once.
+    async fn get_or_render<F>(
+        &self,
+        beat: &Beat,
+        render: impl FnOnce() -> F,
+    ) -> valycheck_store::Result<Option<SseEvent>>
+    where
+        F: Future<Output = valycheck_store::Result<Option<SseEvent>>>,
+    {
+        self.slot(beat).get_or_try_init(render).await.cloned()
+    }
+}
 
 /// The stream's query: which monitor's detail page it is for, if any.
 #[derive(Debug, Default, Deserialize)]
@@ -55,6 +123,7 @@ pub(crate) async fn events(
     let feed = Feed {
         store: state.store,
         events: state.events.subscribe(),
+        live_rows: state.live_rows,
         view,
         pending: VecDeque::new(),
     };
@@ -66,6 +135,8 @@ pub(crate) async fn events(
 struct Feed {
     store: Store,
     events: broadcast::Receiver<Event>,
+    /// The rows rendered for recent beats, shared with every other feed.
+    live_rows: Arc<LiveRows>,
     view: View,
     /// Events still to send.
     pending: VecDeque<SseEvent>,
@@ -99,31 +170,50 @@ impl Feed {
     }
 
     /// The row `event` changes, unless the event changes nothing shown or
-    /// its monitor is no longer stored.
+    /// its monitor is no longer stored. A beat's row is rendered once for
+    /// every feed ([`LiveRows`]).
     async fn row(&self, event: &Event) -> Option<SseEvent> {
         let id = event.monitor();
-        let result = async {
-            let status = match event {
-                Event::Beat(beat) => {
-                    Status { health: Some(beat.health), latency: beat.outcome.latency }
-                }
-                Event::State { health, .. } => {
-                    Status { health: Some(*health), ..Status::stored(&self.store, id).await? }
-                }
-                Event::Transition { .. } => return Ok(None),
-            };
-            let Some(monitor) = self.store.monitor(id).await? else {
-                return Ok(None);
-            };
-            list::row(&self.store, &monitor, status, Timestamp::now()).await.map(Some)
+        let result = match event {
+            Event::Beat(beat) => {
+                let status = Status { health: Some(beat.health), latency: beat.outcome.latency };
+                let render = || self.render_row(id, status);
+                self.live_rows.get_or_render(beat, render).await
+            }
+            Event::State { health, .. } => self.state_row(id, *health).await,
+            Event::Transition { .. } => return None,
         };
-        match result.await {
-            Ok(row) => row.as_ref().map(to_event),
+        match result {
+            Ok(row) => row,
             Err(e) => {
                 tracing::warn!(monitor = %id, error = %e, "cannot render a live row");
                 None
             }
         }
+    }
+
+    /// `id`'s row with `health` and its stored latency.
+    async fn state_row(
+        &self,
+        id: &MonitorId,
+        health: Health,
+    ) -> valycheck_store::Result<Option<SseEvent>> {
+        let status = Status { health: Some(health), ..Status::stored(&self.store, id).await? };
+        self.render_row(id, status).await
+    }
+
+    /// `id`'s row with `status`, read from the store now, unless the
+    /// monitor is no longer stored.
+    async fn render_row(
+        &self,
+        id: &MonitorId,
+        status: Status,
+    ) -> valycheck_store::Result<Option<SseEvent>> {
+        let Some(monitor) = self.store.monitor(id).await? else {
+            return Ok(None);
+        };
+        let row = list::row(&self.store, &monitor, status, Timestamp::now()).await?;
+        Ok(Some(to_event(&row)))
     }
 
     /// Every stored monitor's row, or the detail page's status.
@@ -165,6 +255,7 @@ mod tests {
 
     struct App {
         router: Router,
+        store: Store,
         events: broadcast::Sender<Event>,
         _dir: TempDir,
     }
@@ -177,7 +268,8 @@ mod tests {
             for monitor in monitors {
                 state.store.insert_monitor(monitor).await.unwrap();
             }
-            Self { router: list::routes().with_state(state), events, _dir: dir }
+            let store = state.store.clone();
+            Self { router: list::routes().with_state(state), store, events, _dir: dir }
         }
 
         /// Opens the stream; the subscription exists once this returns.
@@ -194,14 +286,18 @@ mod tests {
         }
 
         fn publish(&self, monitor: &Monitor, verdict: Verdict, health: Health, latency_ms: u64) {
-            let outcome = Outcome {
-                verdict,
-                latency: Some(Duration::from_millis(latency_ms)),
-                cert_expires_at: None,
-            };
-            let beat = Beat { monitor: monitor.id.clone(), at: Timestamp::now(), outcome, health };
-            self.events.send(Event::Beat(beat)).unwrap();
+            self.events.send(Event::Beat(beat(monitor, verdict, health, latency_ms))).unwrap();
         }
+    }
+
+    /// A beat of `monitor` now.
+    fn beat(monitor: &Monitor, verdict: Verdict, health: Health, latency_ms: u64) -> Beat {
+        let outcome = Outcome {
+            verdict,
+            latency: Some(Duration::from_millis(latency_ms)),
+            cert_expires_at: None,
+        };
+        Beat { monitor: monitor.id.clone(), at: Timestamp::now(), outcome, health }
     }
 
     /// What the stream has sent so far.
@@ -289,5 +385,98 @@ mod tests {
         app.publish(&db, Verdict::Up, Health::Up, 7);
         let seen = stream.until(&[&event_line(&db), "badge-up", "7 ms"]).await;
         assert!(!seen.contains(&event_line(&api)), "{seen}");
+    }
+
+    /// Renders `beat` through `rows` as `n` concurrent subscribers would,
+    /// counting the renders in `renders`.
+    async fn render_concurrently(
+        rows: &LiveRows,
+        beat: &Beat,
+        n: usize,
+        renders: &std::sync::atomic::AtomicUsize,
+    ) -> Vec<Option<SseEvent>> {
+        let one = || async {
+            let render = || async {
+                renders.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // Let the other subscribers reach the beat while it renders.
+                tokio::task::yield_now().await;
+                Ok(Some(SseEvent::default().data("row")))
+            };
+            rows.get_or_render(beat, render).await.unwrap()
+        };
+        futures_util::future::join_all((0..n).map(|_| one())).await
+    }
+
+    #[tokio::test]
+    async fn subscribers_to_one_beat_render_its_row_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rows = LiveRows::default();
+        let api = monitor("api");
+        let first = beat(&api, Verdict::Up, Health::Up, 1);
+        let renders = AtomicUsize::new(0);
+
+        let sent = render_concurrently(&rows, &first, 8, &renders).await;
+        assert_eq!(sent.len(), 8);
+        assert!(sent.iter().all(Option::is_some));
+        assert_eq!(renders.load(Ordering::SeqCst), 1, "one render, so one rollup read");
+
+        // The monitor's next beat is not served the first one's row.
+        let mut next = beat(&api, Verdict::Up, Health::Up, 2);
+        next.at = first.at.checked_add(jiff::SignedDuration::from_secs(30)).unwrap();
+        render_concurrently(&rows, &next, 8, &renders).await;
+        assert_eq!(renders.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_render_keeps_nothing_and_old_beats_are_dropped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rows = LiveRows::default();
+        let api = monitor("api");
+        let first = beat(&api, Verdict::Up, Health::Up, 1);
+        let failed =
+            rows.get_or_render(&first, || async { Err(valycheck_store::Error::NoScopes) }).await;
+        assert!(failed.is_err());
+        let renders = AtomicUsize::new(0);
+        render_concurrently(&rows, &first, 2, &renders).await;
+        assert_eq!(renders.load(Ordering::SeqCst), 1, "the failure was not kept");
+
+        // As many newer beats as are kept push the first one out.
+        for secs in 1..=i64::try_from(RECENT_BEATS).unwrap() {
+            let mut newer = first.clone();
+            newer.at = first.at.checked_add(jiff::SignedDuration::from_secs(secs)).unwrap();
+            render_concurrently(&rows, &newer, 1, &renders).await;
+        }
+        assert_eq!(rows.0.lock().unwrap().len(), RECENT_BEATS);
+        let before = renders.load(Ordering::SeqCst);
+        render_concurrently(&rows, &first, 1, &renders).await;
+        assert_eq!(renders.load(Ordering::SeqCst), before + 1, "rendered afresh");
+    }
+
+    #[tokio::test]
+    async fn every_list_subscriber_gets_a_beat_and_an_edit_shows_at_the_next_one() {
+        let api = monitor("api");
+        let app = App::new(16, &[&api]).await;
+        let mut first = app.subscribe().await;
+        let mut second = app.subscribe().await;
+
+        app.publish(&api, Verdict::Up, Health::Up, 42);
+        for stream in [&mut first, &mut second] {
+            let seen = stream.until(&[&event_line(&api), "badge-up", "42 ms"]).await;
+            assert!(seen.contains(r#"<a href="/monitors/api">api</a>"#), "{seen}");
+            stream.clear();
+        }
+
+        // Renamed: the next beat is rendered from the store, not from the
+        // row kept for the last one.
+        let mut renamed = api.clone().into_parts();
+        renamed.name = "public api".to_owned();
+        assert!(app.store.update_monitor(&Monitor::new(renamed).unwrap()).await.unwrap());
+        app.publish(&api, Verdict::Up, Health::Up, 43);
+        for stream in [&mut first, &mut second] {
+            let seen = stream.until(&["43 ms"]).await;
+            assert!(seen.contains(r#"<a href="/monitors/api">public api</a>"#), "{seen}");
+        }
     }
 }
