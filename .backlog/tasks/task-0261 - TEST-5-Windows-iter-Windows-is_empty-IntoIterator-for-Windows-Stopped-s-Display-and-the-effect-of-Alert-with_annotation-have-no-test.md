@@ -1,10 +1,10 @@
 ---
 id: TASK-0261
 title: 'TEST-5: Windows::iter, Windows::is_empty, IntoIterator for &Windows, Stopped''s Display and the effect of Alert::with_annotation have no test'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:09'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:54'
 labels:
   - code-review-rust
   - test
@@ -36,7 +36,14 @@ dedup_key: 'TEST-5:crates/notify/src/maintenance.rs:Windows'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A maintenance test iterates a Windows with two windows through iter() and through &windows and gets both, in order, and asserts is_empty on an empty and a non-empty Windows
-- [ ] #2 A dispatcher test stops the dispatcher (drops or cancels its run), calls the handle, and asserts the Err's Display text
-- [ ] #3 An alert test asserts that with_annotation adds the annotation and replaces an existing one under the same name
+- [x] #1 A maintenance test iterates a Windows with two windows through iter() and through &windows and gets both, in order, and asserts is_empty on an empty and a non-empty Windows
+- [x] #2 A dispatcher test stops the dispatcher (drops or cancels its run), calls the handle, and asserts the Err's Display text
+- [x] #3 An alert test asserts that with_annotation adds the annotation and replaces an existing one under the same name
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0304: maintenance tests iterate a two-window Windows through iter() and a &Windows and assert is_empty; a dispatcher test stops the dispatcher and asserts the handle's Err(Stopped) and its Display text; an alert test asserts with_annotation adds and replaces.
+<!-- SECTION:NOTES:END -->

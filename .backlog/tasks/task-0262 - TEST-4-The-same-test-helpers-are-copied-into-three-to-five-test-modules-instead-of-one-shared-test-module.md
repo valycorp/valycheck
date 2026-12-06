@@ -1,10 +1,10 @@
 ---
 id: TASK-0262
 title: 'TEST-4: The same test helpers are copied into three to five test modules instead of one shared test module'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:09'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:54'
 labels:
   - code-review-rust
   - test
@@ -41,6 +41,13 @@ dedup_key: 'TEST-4:crates/notify/src/dispatch/fake.rs:test helpers'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 at, parse and labels are defined once in a cfg(test) module of the crate and each test module imports them; no test module defines its own copy
-- [ ] #2 The existing tests are unchanged in what they assert and pass
+- [x] #1 at, parse and labels are defined once in a cfg(test) module of the crate and each test module imports them; no test module defines its own copy
+- [x] #2 The existing tests are unchanged in what they assert and pass
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0304: at, labels, receivers and parse live once in the cfg(test) module crates/notify/src/test_support.rs (receivers is the every-receiver form the receiver tests used; parse the first-receiver form, which the alertmanager tests now match on). The assertions of the existing tests are unchanged and ops test passes.
+<!-- SECTION:NOTES:END -->

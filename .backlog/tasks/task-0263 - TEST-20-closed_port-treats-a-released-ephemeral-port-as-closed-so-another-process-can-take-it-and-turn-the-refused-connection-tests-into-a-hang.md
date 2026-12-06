@@ -1,10 +1,10 @@
 ---
 id: TASK-0263
 title: 'TEST-20: closed_port treats a released ephemeral port as closed, so another process can take it and turn the refused-connection tests into a hang'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:09'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:54'
 labels:
   - code-review-rust
   - test
@@ -29,6 +29,13 @@ dedup_key: 'TEST-20:crates/notify/src/email/tests.rs:closed_port'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The refused-connection tests get their error from a port that is held for the whole test and cannot be reused by another process, or from a Mailer pointed at a port that is guaranteed unreachable without a release-then-connect step
-- [ ] #2 Both tests still assert SendError::Transport with the server in the message, and neither depends on the SMTP timeout
+- [x] #1 The refused-connection tests get their error from a port that is held for the whole test and cannot be reused by another process, or from a Mailer pointed at a port that is guaranteed unreachable without a release-then-connect step
+- [x] #2 Both tests still assert SendError::Transport with the server in the message, and neither depends on the SMTP timeout
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0304: refused_port binds a listener without address reuse, takes one connection on it and drops the listener; the connected pair holds the port for the whole test and nothing listens on it, so connections are refused at once and no ephemeral allocation lands on the port. A socket bound but not listening was tried first and does not work: macOS lets that connection time out instead of refusing it.
+<!-- SECTION:NOTES:END -->

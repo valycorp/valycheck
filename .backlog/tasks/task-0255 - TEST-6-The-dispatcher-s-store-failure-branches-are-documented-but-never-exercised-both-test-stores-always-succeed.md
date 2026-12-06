@@ -1,10 +1,10 @@
 ---
 id: TASK-0255
 title: 'TEST-6: The dispatcher''s store-failure branches are documented but never exercised: both test stores always succeed'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05 20:08'
-updated_date: '2026-12-05 20:30'
+updated_date: '2026-12-06 08:54'
 labels:
   - code-review-rust
   - test
@@ -32,7 +32,14 @@ The same goes for the fallbacks in `Clock::instant` (a deadline past what an `In
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An AlertStore fake for the dispatcher tests can be told, per method, to return an error
-- [ ] #2 A test per documented behaviour: a failed save_alert keeps the alert grouped and open in memory; a failed open_alerts starts with no open alerts and still alerts on a new transition; a failed latest_alerts sends no resolution; a failed record_send keeps the send as the group's last so it is not sent again before the next interval; a failed last_sends notifies every firing group again
-- [ ] #3 A test covers the last handle being dropped: the dispatcher keeps flushing groups due afterwards
+- [x] #1 An AlertStore fake for the dispatcher tests can be told, per method, to return an error
+- [x] #2 A test per documented behaviour: a failed save_alert keeps the alert grouped and open in memory; a failed open_alerts starts with no open alerts and still alerts on a new transition; a failed latest_alerts sends no resolution; a failed record_send keeps the send as the group's last so it is not sent again before the next interval; a failed last_sends notifies every firing group again
+- [x] #3 A test covers the last handle being dropped: the dispatcher keeps flushing groups due afterwards
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in TASK-0304: Memory (crates/notify/src/dispatch/tests.rs) gains a Fails switch, per AlertStore method, and six dispatcher tests cover the five documented store failures and the last handle being dropped. Clock::instant's overflow fallbacks are not reachable on a 64-bit host; tracked in TASK-0312.
+<!-- SECTION:NOTES:END -->
