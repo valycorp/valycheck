@@ -72,7 +72,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// What the API answered: its status and body.
-#[derive(Debug)]
+///
+/// It has no `Debug` on purpose: the body is the container's whole inspect
+/// document, `Config.Env` included, so it holds the container's secrets.
 struct Answer {
     status: StatusCode,
     body: Bytes,
