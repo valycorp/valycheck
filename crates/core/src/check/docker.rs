@@ -22,7 +22,8 @@ pub struct DockerCheck {
 }
 
 /// A container name or id as Docker accepts it: an ASCII letter or digit,
-/// then letters, digits, `_`, `.` or `-`, at most 255 in all.
+/// then letters, digits, `_`, `.` or `-`, at most
+/// [`ContainerName::MAX_LEN`] in all.
 ///
 /// The name goes into the Docker API's request path as it is, so the
 /// characters that could leave that path segment (`/`, `?`, `%`, `..` at
@@ -32,6 +33,10 @@ pub struct DockerCheck {
 pub struct ContainerName(String);
 
 impl ContainerName {
+    /// The longest container name or id accepted, in characters: Docker's
+    /// own limit on a name, so no container can have a longer one.
+    pub const MAX_LEN: usize = 255;
+
     /// The name as written.
     #[must_use = "reading the container name has no effect on its own"]
     pub fn as_str(&self) -> &str {
@@ -55,8 +60,8 @@ impl FromStr for ContainerName {
         if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')) {
             return Err(err("only letters, digits, `_`, `.` and `-` are allowed"));
         }
-        if s.len() > 255 {
-            return Err(err("it must be at most 255 characters"));
+        if s.len() > Self::MAX_LEN {
+            return Err(err(&format!("it must be at most {} characters", Self::MAX_LEN)));
         }
         Ok(Self(s.to_owned()))
     }
@@ -196,7 +201,11 @@ mod tests {
         for bad in ["", "/web", "-web", ".web", "../x", "a/b", "a?b", "a%2F", "a b", "é"] {
             assert!(bad.parse::<ContainerName>().is_err(), "{bad:?}");
         }
-        assert!("a".repeat(256).parse::<ContainerName>().is_err());
+        let longest = "a".repeat(ContainerName::MAX_LEN);
+        assert_eq!(longest.parse::<ContainerName>().unwrap().as_str(), longest);
+        let err = format!("{longest}a").parse::<ContainerName>().unwrap_err().to_string();
+        let limit = format!("it must be at most {} characters", ContainerName::MAX_LEN);
+        assert!(err.ends_with(&limit), "{err}");
     }
 
     #[test]

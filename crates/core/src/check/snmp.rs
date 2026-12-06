@@ -74,14 +74,15 @@ pub struct SnmpExpect {
 /// An SNMP object identifier, written dotted: `1.3.6.1.2.1.1.3.0` (a
 /// leading `.` is accepted and dropped).
 ///
-/// It has two to 128 arcs, the first 0, 1 or 2 and, under 0 or 1, the
+/// It has two to [`Oid::MAX_ARCS`] arcs, the first 0, 1 or 2 and, under 0 or 1, the
 /// second below 40, as BER can encode it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Oid(Vec<u32>);
 
 impl Oid {
-    /// The most arcs an OID may have in SNMP (RFC 3416).
+    /// The most arcs an OID may have in SNMP (RFC 3416), so an agent could
+    /// not answer for a longer one.
     pub const MAX_ARCS: usize = 128;
 
     /// The arcs, in order.
@@ -108,7 +109,9 @@ impl FromStr for Oid {
             .collect::<Result<Vec<_>, _>>()?;
         match arcs.as_slice() {
             [] | [_] => Err(err("it needs at least two arcs")),
-            _ if arcs.len() > Self::MAX_ARCS => Err(err("it has more than 128 arcs")),
+            _ if arcs.len() > Self::MAX_ARCS => {
+                Err(err(&format!("it has more than {} arcs", Self::MAX_ARCS)))
+            }
             [first, ..] if *first > 2 => Err(err("the first arc must be 0, 1 or 2")),
             [first, second, ..] if *first < 2 && *second >= 40 => {
                 Err(err("under 0 or 1, the second arc must be below 40"))
@@ -163,11 +166,11 @@ mod tests {
     }
 
     #[test]
-    fn oids_have_at_most_128_arcs() {
+    fn oids_have_at_most_max_arcs() {
         let oid = |arcs: usize| format!("1.3{}", ".0".repeat(arcs - 2));
-        assert_eq!(oid(128).parse::<Oid>().unwrap().arcs().len(), 128);
-        let err = oid(129).parse::<Oid>().unwrap_err().to_string();
-        assert!(err.ends_with("it has more than 128 arcs"), "{err}");
+        assert_eq!(oid(Oid::MAX_ARCS).parse::<Oid>().unwrap().arcs().len(), Oid::MAX_ARCS);
+        let err = oid(Oid::MAX_ARCS + 1).parse::<Oid>().unwrap_err().to_string();
+        assert!(err.ends_with(&format!("it has more than {} arcs", Oid::MAX_ARCS)), "{err}");
     }
 
     #[test]

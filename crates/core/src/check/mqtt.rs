@@ -80,13 +80,18 @@ pub struct MqttSubscription {
 }
 
 impl MqttSubscription {
+    /// The longest topic filter MQTT allows, in bytes (MQTT section 4.7.3):
+    /// its length travels as a two-byte prefix, so a broker cannot receive a
+    /// longer one.
+    pub const MAX_TOPIC_BYTES: u16 = u16::MAX;
+
     /// A subscription to `topic` whose message payload must hold `contains`
     /// (any message will do when it is `None`).
     ///
     /// # Errors
     ///
-    /// The rule `topic` breaks: it is empty, longer than 65535 bytes, holds a
-    /// NUL, or uses `#` or `+` other than as a whole level (`#` only last).
+    /// The rule `topic` breaks: it is empty, longer than
+    /// [`Self::MAX_TOPIC_BYTES`], holds a NUL, or uses `#` or `+` other than as a whole level (`#` only last).
     pub fn new(topic: String, contains: Option<String>) -> Result<Self, RuleError> {
         topic_rules(&topic)?;
         Ok(Self { topic, contains })
@@ -130,8 +135,9 @@ fn topic_rules(topic: &str) -> Result<(), RuleError> {
     if topic.is_empty() {
         return Err(RuleError::new("the topic must not be empty"));
     }
-    if topic.len() > usize::from(u16::MAX) {
-        return err("is longer than 65535 bytes");
+    let max = MqttSubscription::MAX_TOPIC_BYTES;
+    if topic.len() > usize::from(max) {
+        return err(&format!("is longer than {max} bytes"));
     }
     if topic.contains('\0') {
         return err("must not contain a NUL character");
