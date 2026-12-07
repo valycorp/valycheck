@@ -1,13 +1,15 @@
 ---
 id: TASK-0316
 title: 'binary: a SIGHUP reload never publishes the reloaded status pages and receivers to the web'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-06 09:01'
+updated_date: '2026-12-06 15:17'
 labels:
   - code-review-rust
   - concurrency
 dependencies: []
+parent_task_id: 'TASK-0319'
 modified_files:
   - src/app.rs
   - src/app/alerting.rs
@@ -32,7 +34,14 @@ dedup_key: 'CONC-1:src/app.rs:Reloader::run'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After a SIGHUP reload the web serves the reloaded status pages: a removed slug answers the public 404, an added one is served, and a changed one shows its new title and matchers, without a restart.
-- [ ] #2 After a SIGHUP reload that applies new receivers, /receivers lists them: no card and no test send for a removed receiver.
-- [ ] #3 A test builds the app's parts, runs the reloader over a changed config, and checks the two criteria above through the web state.
+- [x] #1 After a SIGHUP reload the web serves the reloaded status pages: a removed slug answers the public 404, an added one is served, and a changed one shows its new title and matchers, without a restart.
+- [x] #2 After a SIGHUP reload that applies new receivers, /receivers lists them: no card and no test send for a removed receiver.
+- [x] #3 A test builds the app's parts, runs the reloader over a changed config, and checks the two criteria above through the web state.
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed in wave TASK-0319. Reloader holds a clone of the web AppState; Reloader::reload (split out of run) calls set_status_pages when the reloaded pages differ, and Alerts::reload(file, web) calls set_receivers once the new receivers and routes are applied (a failed rebuild leaves the listing). wire_web doc updated. AC3: a_reload_publishes_the_reloaded_status_pages_and_receivers_to_the_web in src/app.rs builds Parts, serves the web state, signs in, reloads a changed config and checks removed/added/changed pages and the receivers list and test send over HTTP.
+<!-- SECTION:NOTES:END -->

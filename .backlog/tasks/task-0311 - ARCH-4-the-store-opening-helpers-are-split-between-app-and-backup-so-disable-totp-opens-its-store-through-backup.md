@@ -1,14 +1,15 @@
 ---
 id: TASK-0311
 title: 'ARCH-4: the store-opening helpers are split between app and backup, so disable-totp opens its store through backup'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-06 08:28'
-updated_date: '2026-12-06 08:28'
+updated_date: '2026-12-06 15:10'
 labels:
   - code-review-rust
   - architecture
 dependencies: []
+parent_task_id: 'TASK-0321'
 modified_files:
   - src/backup.rs
   - src/main.rs
@@ -31,7 +32,7 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The two store-opening helpers (`open_store`, `open_existing_sqlite`) have one owner that is neither a command nor the scheduler wiring, and `main.rs` calls both from there
-- [ ] #2 No module of the root crate imports a module that, directly or through another, imports it (the TASK-0247 graph stays acyclic)
+- [x] #1 The two store-opening helpers (`open_store`, `open_existing_sqlite`) have one owner that is neither a command nor the scheduler wiring, and `main.rs` calls both from there
+- [x] #2 No module of the root crate imports a module that, directly or through another, imports it (the TASK-0247 graph stays acyclic)
 
 <!-- AC:END -->

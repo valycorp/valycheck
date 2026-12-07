@@ -1,14 +1,15 @@
 ---
 id: TASK-0313
 title: 'src/backup.rs says a backup cut short by shutdown leaves a .partial file, which the store''s guard now removes'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-06 08:57'
-updated_date: '2026-12-06 08:58'
+updated_date: '2026-12-06 15:10'
 labels:
   - code-review-rust
   - readability
 dependencies: []
+parent_task_id: 'TASK-0321'
 modified_files:
   - src/backup.rs
 priority: low
@@ -30,5 +31,6 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The doc of `scheduled` says a `.partial` file is left only when the process dies without running the guard, such as a `SIGKILL`, and that the next run deletes those
+- [x] #1 The doc of `scheduled` says a `.partial` file is left only when the process dies without running the guard, such as a `SIGKILL`, and that the next run deletes those
+
 <!-- AC:END -->

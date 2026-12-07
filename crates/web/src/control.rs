@@ -22,6 +22,12 @@ pub trait MonitorControl: fmt::Debug + Send + Sync + 'static {
     /// Restarts the monitor from its stored definition and health (a paused
     /// monitor then runs no checks), or stops it when it is no longer stored.
     fn restart(&self, id: MonitorId) -> ControlFuture<'_>;
+    /// Stops the monitor, stores it [`Health::Paused`] once its task has
+    /// ended, so that no beat still being stored lands over the pause, and
+    /// restarts it paused.
+    ///
+    /// [`Health::Paused`]: valycheck_core::Health::Paused
+    fn pause(&self, id: MonitorId) -> ControlFuture<'_>;
     /// Stops the monitor.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_>;
 }

@@ -1,13 +1,15 @@
 ---
 id: TASK-0312
 title: 'TEST-6: Clock::instant''s overflow fallbacks are unreachable on 64-bit hosts, so no test can exercise them'
-status: Triage
+status: Done
 assignee: []
 created_date: '2026-12-06 08:53'
+updated_date: '2026-12-06 15:18'
 labels:
   - code-review-rust
   - test
 dependencies: []
+parent_task_id: 'TASK-0322'
 modified_files:
   - crates/notify/src/dispatch.rs
 priority: low
@@ -28,5 +30,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Clock::instant's two overflow fallbacks are either removed as unreachable or covered by a test that reaches them on the hosts ops test runs on
+- [x] #1 Clock::instant's two overflow fallbacks are either removed as unreachable or covered by a test that reaches them on the hosts ops test runs on
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Covered rather than removed: the deadline arithmetic moved into a free fn deadline(now, ahead) in crates/notify/src/dispatch.rs, which Clock::instant calls with Instant::now(). Tests in dispatch/tests.rs find the latest instant the platform holds (binary search over checked_add) and reach both fallbacks: three years ahead of a point two years short of it gives a year ahead, and anything ahead of the edge gives the edge itself.
+<!-- SECTION:NOTES:END -->

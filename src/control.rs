@@ -22,6 +22,15 @@ impl MonitorControl for Handle {
         self.control(Command::Restart(id))
     }
 
+    /// [`Command::Pause`], then a restart, which starts the monitor from the
+    /// stored pause and publishes it.
+    fn pause(&self, id: MonitorId) -> ControlFuture<'_> {
+        Box::pin(async move {
+            self.control(Command::Pause(id.clone())).await?;
+            self.control(Command::Restart(id)).await
+        })
+    }
+
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         self.control(Command::Remove(id))
     }
@@ -58,6 +67,10 @@ impl MonitorControl for Control {
 
     fn restart(&self, id: MonitorId) -> ControlFuture<'_> {
         self.scheduler.restart(id)
+    }
+
+    fn pause(&self, id: MonitorId) -> ControlFuture<'_> {
+        self.scheduler.pause(id)
     }
 
     /// Stops the monitor, then resolves its open alert and waits until that

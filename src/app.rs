@@ -13,7 +13,11 @@
 mod alerting;
 mod tasks;
 
-use std::{error::Error, path::PathBuf, sync::Arc};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use tokio::{
     net::TcpListener,
@@ -21,7 +25,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use valycheck_notify::Clock;
-use valycheck_store::{Database, Store};
+use valycheck_store::Store;
 use valycheck_web::{AppState, AuthConfig, Metrics};
 
 use self::{
@@ -34,6 +38,7 @@ use crate::{
     jobs,
     maintenance::Maintenance,
     scheduler::{self, Checks, Handle, Scheduler},
+    store::open_store,
 };
 
 /// Runs valycheck until SIGINT or SIGTERM.
@@ -90,6 +95,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
         handle,
         alerts,
         maintenance,
+        web: state.clone(),
     };
     tasks.spawn_job("reloader", reloader.run(hangup, shutdown.clone()));
     let web = valycheck_web::serve(listener, state, shutdown.clone());
@@ -170,23 +176,6 @@ async fn stop<S: NextSignal>(
     early.map_or_else(|| drained.unwrap_or(Ok(())), Err)
 }
 
-/// Opens the store `settings` name, creating the data directory for a
-/// SQLite file first.
-///
-/// # Errors
-///
-/// When the directory cannot be created or the store cannot be opened.
-pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
-    let database = settings.database();
-    if let Database::Sqlite(_) = &database {
-        let dir = &settings.data_dir;
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
-    }
-    Ok(Store::connect(&database).await?)
-}
-
 /// What [`run`] builds before it starts the tasks around them.
 struct Parts {
     metrics: Metrics,
@@ -264,8 +253,9 @@ fn web_state(
 }
 
 /// What a SIGHUP reloads: the config file into the running config, its
-/// monitors into the scheduler, its receivers and routes into alerting and
-/// its maintenance windows into [`Maintenance`].
+/// monitors into the scheduler, its receivers and routes into alerting, its
+/// maintenance windows into [`Maintenance`], and its status pages and
+/// receivers into the web.
 struct Reloader {
     path: Option<PathBuf>,
     current: FileConfig,
@@ -273,6 +263,8 @@ struct Reloader {
     handle: Handle,
     alerts: Alerts,
     maintenance: Maintenance,
+    /// The web server's state, whose clones share what a reload replaces.
+    web: AppState,
 }
 
 impl Reloader {
@@ -283,17 +275,27 @@ impl Reloader {
                 () = shutdown.cancelled() => return,
                 _ = hangup.recv() => {}
             }
-            if let Some(path) = &self.path {
-                let before = self.current.monitors.clone();
-                scheduler::reload(&mut self.current, path, &self.store, &self.handle).await;
-                // Paused and stopped, they emit no event to resolve them by.
-                let removed = config::diff(&before, &self.current.monitors).removed;
-                self.alerts.resolve_removed(removed).await;
-                self.alerts.reload(&self.current).await;
-                self.maintenance.set_file(self.current.maintenance.clone()).await;
+            if let Some(path) = self.path.clone() {
+                self.reload(&path).await;
             } else {
                 tracing::warn!("SIGHUP: no config file to reload");
             }
+        }
+    }
+
+    /// Reloads the config file at `path` into every part. A config that
+    /// cannot be read leaves them all as they are.
+    async fn reload(&mut self, path: &Path) {
+        let before = self.current.monitors.clone();
+        let pages = self.current.status_pages.clone();
+        scheduler::reload(&mut self.current, path, &self.store, &self.handle).await;
+        // Paused and stopped, they emit no event to resolve them by.
+        let removed = config::diff(&before, &self.current.monitors).removed;
+        self.alerts.resolve_removed(removed).await;
+        self.alerts.reload(&self.current, &self.web).await;
+        self.maintenance.set_file(self.current.maintenance.clone()).await;
+        if self.current.status_pages != pages {
+            self.web.set_status_pages(self.current.status_pages.clone());
         }
     }
 }
@@ -309,21 +311,6 @@ mod tests {
     use tracing_subscriber::util::SubscriberInitExt as _;
 
     use super::*;
-
-    #[tokio::test]
-    async fn a_data_directory_that_cannot_be_created_is_named() {
-        let tmp = tempfile::tempdir().unwrap();
-        let not_a_dir = tmp.path().join("file");
-        std::fs::write(&not_a_dir, "").unwrap();
-        let data_dir = not_a_dir.join("data");
-        let flag = format!("--data-dir={}", data_dir.display());
-        let mut settings =
-            <Settings as clap::Parser>::try_parse_from(["valycheck", &flag]).unwrap();
-        settings.database_url = None;
-        let err = open_store(&settings).await.unwrap_err().to_string();
-        let expected = format!("cannot create data directory {}: ", data_dir.display());
-        assert!(err.starts_with(&expected), "{err}");
-    }
 
     /// A [`NextSignal`] the test feeds: each value sent is the next signal,
     /// and with none it waits, as it would for no signal to arrive.
@@ -485,5 +472,212 @@ mod tests {
             stopped.iter().all(|dropped| dropped.load(Ordering::SeqCst)),
             "the scheduler and the upkeep were joined"
         );
+    }
+
+    /// `valycheck.toml` with two monitors, `pages` and one webhook receiver
+    /// called `receiver`, every alert routed to it.
+    fn reloadable(pages: &str, receiver: &str) -> String {
+        format!(
+            r#"
+[[monitor]]
+name = "public-api"
+interval = "1h"
+labels = {{ env = "prod" }}
+check = {{ tcp = {{ host = "127.0.0.1", port = 9 }} }}
+
+[[monitor]]
+name = "staging-db"
+interval = "1h"
+labels = {{ env = "staging" }}
+check = {{ tcp = {{ host = "127.0.0.1", port = 9 }} }}
+{pages}
+[[receiver]]
+name = "{receiver}"
+webhook = {{ url = "https://{receiver}.example.com/hook" }}
+
+[[route]]
+receiver = "{receiver}"
+"#
+        )
+    }
+
+    /// What `addr` answers to `method path` with `headers` and `body`: the
+    /// status, the session cookie it sets, if any, and the body.
+    async fn http(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, Option<String>, String) {
+        use std::fmt::Write as _;
+
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\
+             Connection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            write!(request, "{name}: {value}\r\n").unwrap();
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let cookie = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            name.eq_ignore_ascii_case("set-cookie")
+                .then(|| value.split(';').next().unwrap().to_owned())
+        });
+        (status, cookie, body.to_owned())
+    }
+
+    /// The admin's password in [`Running`].
+    const PASSWORD: &str = "correct horse battery";
+
+    /// The app's parts built over the config file at `path`, its web server
+    /// listening on `addr` with an admin signed in by `cookie`, and the
+    /// reloader the web server's state was cloned into.
+    struct Running {
+        /// Keeps the database and the config file alive.
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+        store: Store,
+        addr: std::net::SocketAddr,
+        cookie: String,
+        reloader: Reloader,
+        /// Never run: the reloads tested change no monitor.
+        _scheduler: Scheduler<Store, Checks>,
+        shutdown: CancellationToken,
+        tasks: Tasks,
+    }
+
+    impl Running {
+        /// Builds the parts over `config`, as [`run`] does.
+        async fn start(config: &str) -> Self {
+            use clap::Parser as _;
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("valycheck.toml");
+            std::fs::write(&path, config).unwrap();
+            let args = ["--data-dir", dir.path().to_str().unwrap()];
+            let args = args.into_iter().chain(["--config", path.to_str().unwrap()]);
+            let args = std::iter::once("valycheck").chain(args).chain(["--secure-cookie=false"]);
+            let settings = Settings::try_parse_from(args).unwrap();
+            let file = FileConfig::read(&path).await.unwrap();
+            let store = open_store(&settings).await.unwrap();
+            scheduler::sync_at_startup(&store, &file).await.unwrap();
+            let password = PASSWORD.to_owned().into();
+            crate::admin::set_password(&store, Some("admin"), password).await.unwrap();
+            let shutdown = CancellationToken::new();
+            let mut tasks = Tasks::default();
+            let Parts { maintenance, alerts, scheduler, handle, state, .. } =
+                Parts::build(&settings, &file, &store, &shutdown, &mut tasks).await.unwrap();
+            let web = state.clone();
+            let (current, store_) = (file, store.clone());
+            let reloader =
+                Reloader { path: None, current, store: store_, handle, alerts, maintenance, web };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let serving = valycheck_web::serve(listener, state, shutdown.clone());
+            tasks.spawn("web server", async move { serving.await.map_err(|e| e.to_string()) });
+            let login = format!("username=admin&password={}", PASSWORD.replace(' ', "+"));
+            let (status, cookie, html) = http(addr, "POST", "/login", &[FORM], &login).await;
+            assert_eq!(status, 303, "{html}");
+            let cookie = cookie.expect("a session cookie");
+            Self {
+                _dir: dir,
+                path,
+                store,
+                addr,
+                cookie,
+                reloader,
+                _scheduler: scheduler,
+                shutdown,
+                tasks,
+            }
+        }
+
+        /// Writes `config` and reloads it, as a SIGHUP does.
+        async fn reload(&mut self, config: &str) {
+            std::fs::write(&self.path, config).unwrap();
+            self.reloader.reload(&self.path).await;
+        }
+
+        /// What the web answers to `GET path`, signed in: status and body.
+        async fn get(&self, path: &str) -> (u16, String) {
+            let signed_in = [("Cookie", self.cookie.as_str())];
+            let (status, _, body) = http(self.addr, "GET", path, &signed_in, "").await;
+            (status, body)
+        }
+
+        async fn stop(mut self) {
+            self.shutdown.cancel();
+            assert_eq!(self.tasks.drain().await, Ok(()));
+            self.store.close().await;
+        }
+    }
+
+    /// A form post's content type.
+    const FORM: (&str, &str) = ("Content-Type", "application/x-www-form-urlencoded");
+
+    #[tokio::test]
+    async fn a_reload_publishes_the_reloaded_status_pages_and_receivers_to_the_web() {
+        let before = r#"
+[[status_page]]
+slug = "old"
+title = "Old"
+
+[[status_page]]
+slug = "kept"
+title = "Kept"
+matchers = ["env = prod"]
+"#;
+        let mut app = Running::start(&reloadable(before, "oncall")).await;
+        assert_eq!(app.get("/status/old").await.0, 200);
+        let (status, html) = app.get("/status/kept").await;
+        assert_eq!(status, 200, "{html}");
+        assert!(html.contains("public-api") && !html.contains("staging-db"), "{html}");
+        let (_, html) = app.get("/receivers").await;
+        assert!(html.contains("<h2>oncall</h2>"), "{html}");
+
+        // One page leaves, one changes and one is added; the receiver is
+        // replaced by another.
+        let after = r#"
+[[status_page]]
+slug = "kept"
+title = "Kept now"
+matchers = ["env = staging"]
+
+[[status_page]]
+slug = "added"
+title = "Added"
+"#;
+        app.reload(&reloadable(after, "hook")).await;
+
+        let (status, html) = app.get("/status/old").await;
+        assert_eq!(status, 404, "{html}");
+        assert!(!html.contains("public-api"), "a public 404: {html}");
+        let (status, html) = app.get("/status/added").await;
+        assert_eq!(status, 200, "{html}");
+        assert!(html.contains("<h1>Added</h1>"), "{html}");
+        let (status, html) = app.get("/status/kept").await;
+        assert_eq!(status, 200, "{html}");
+        assert!(html.contains("<h1>Kept now</h1>"), "{html}");
+        assert!(html.contains("staging-db") && !html.contains("public-api"), "{html}");
+        let (status, html) = app.get("/receivers").await;
+        assert_eq!(status, 200, "{html}");
+        assert!(html.contains("<h2>hook</h2>") && !html.contains("oncall"), "{html}");
+        let test_send = [("Cookie", app.cookie.as_str()), ("HX-Request", "true"), FORM];
+        let (status, _, html) =
+            http(app.addr, "POST", "/receivers/test", &test_send, "receiver=oncall").await;
+        assert_eq!(status, 404, "the receiver is gone: {html}");
+        app.stop().await;
     }
 }

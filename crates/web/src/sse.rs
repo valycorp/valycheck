@@ -28,13 +28,22 @@
 //! over: it resubscribes (dropping the stale backlog) and sends a snapshot of
 //! every stored monitor's row before carrying on with new events.
 //!
+//! One burst usually lags every open list at once, and the snapshot reads a
+//! day of rollups for every monitor, so list subscribers lagging together
+//! share one read ([`LiveRows`] again): a subscriber joins the snapshot read
+//! still in flight, if any, and otherwise starts one. A finished read is
+//! never served again, and a failed one is retried by the next waiter. A
+//! subscriber that joins resubscribed after the read began, so a beat
+//! published in that gap shows from its monitor's next event, as for any
+//! beat a lagged subscriber lost.
+//!
 //! With `?monitor=<id>` the stream follows one monitor for its detail page
 //! instead: [`detail::live`] says what each event sends, and a lagged
 //! subscriber gets the page's status afresh.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use axum::extract::{Query, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -55,10 +64,14 @@ use crate::{AppState, detail};
 const RECENT_BEATS: usize = 256;
 
 /// The monitor list's row as rendered for each of the [`RECENT_BEATS`] most
-/// recent beats, shared by every list subscriber; the module doc says what
-/// it keeps and when it is dropped.
+/// recent beats, and the lag snapshot in flight, shared by every list
+/// subscriber; the module doc says what it keeps and when it is dropped.
 #[derive(Debug, Default)]
-pub(crate) struct LiveRows(Mutex<VecDeque<(BeatKey, Slot)>>);
+pub(crate) struct LiveRows {
+    beats: Mutex<VecDeque<(BeatKey, Slot)>>,
+    /// The snapshot read in flight; dropped with its last waiter.
+    snapshot: Mutex<Weak<OnceCell<Snapshot>>>,
+}
 
 /// A beat, by its monitor and its time.
 type BeatKey = (MonitorId, Timestamp);
@@ -66,13 +79,16 @@ type BeatKey = (MonitorId, Timestamp);
 /// A beat's row once rendered: `None` when its monitor is no longer stored.
 type Slot = Arc<OnceCell<Option<SseEvent>>>;
 
+/// Every stored monitor's row, as one snapshot read them.
+type Snapshot = Arc<[SseEvent]>;
+
 impl LiveRows {
     /// `beat`'s slot, made empty and kept, dropping the oldest beyond
     /// [`RECENT_BEATS`], on first use.
     fn slot(&self, beat: &Beat) -> Slot {
         // A panic cannot leave the queue half-changed: every change is one
         // push or pop.
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = self.beats.lock().unwrap_or_else(PoisonError::into_inner);
         let found = recent.iter().find(|((id, at), _)| *at == beat.at && *id == beat.monitor);
         if let Some((_, slot)) = found {
             return Arc::clone(slot);
@@ -96,6 +112,27 @@ impl LiveRows {
         F: Future<Output = valycheck_store::Result<Option<SseEvent>>>,
     {
         self.slot(beat).get_or_try_init(render).await.cloned()
+    }
+
+    /// The snapshot read in flight, else the result of `read`. Concurrent
+    /// calls share one `read`; a call after it finished reads afresh.
+    async fn snapshot<F>(&self, read: impl FnOnce() -> F) -> valycheck_store::Result<Snapshot>
+    where
+        F: Future<Output = valycheck_store::Result<Snapshot>>,
+    {
+        let in_flight = {
+            // A panic cannot leave the handle half-changed: it is one store.
+            let mut current = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+            match current.upgrade() {
+                Some(cell) if !cell.initialized() => cell,
+                _ => {
+                    let cell = Arc::default();
+                    *current = Arc::downgrade(&cell);
+                    cell
+                }
+            }
+        };
+        in_flight.get_or_try_init(read).await.cloned()
     }
 }
 
@@ -221,8 +258,12 @@ impl Feed {
         if let View::Detail(id) = &self.view {
             return detail::live_snapshot(&self.store, id).await.into();
         }
-        match list::rows(&self.store, Timestamp::now()).await {
-            Ok(rows) => rows.iter().map(to_event).collect(),
+        let read = || async {
+            let rows = list::rows(&self.store, Timestamp::now()).await?;
+            Ok(rows.iter().map(to_event).collect())
+        };
+        match self.live_rows.snapshot(read).await {
+            Ok(rows) => rows.iter().cloned().collect(),
             Err(e) => {
                 tracing::warn!(error = %e, "cannot render the snapshot of live rows");
                 VecDeque::new()
@@ -448,10 +489,37 @@ mod tests {
             newer.at = first.at.checked_add(jiff::SignedDuration::from_secs(secs)).unwrap();
             render_concurrently(&rows, &newer, 1, &renders).await;
         }
-        assert_eq!(rows.0.lock().unwrap().len(), RECENT_BEATS);
+        assert_eq!(rows.beats.lock().unwrap().len(), RECENT_BEATS);
         let before = renders.load(Ordering::SeqCst);
         render_concurrently(&rows, &first, 1, &renders).await;
         assert_eq!(renders.load(Ordering::SeqCst), before + 1, "rendered afresh");
+    }
+
+    #[tokio::test]
+    async fn subscribers_lagging_together_share_one_snapshot_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rows = LiveRows::default();
+        let reads = AtomicUsize::new(0);
+        let one = || async {
+            let read = || async {
+                reads.fetch_add(1, Ordering::SeqCst);
+                // Let the other subscribers reach the snapshot while it reads.
+                tokio::task::yield_now().await;
+                Ok(Snapshot::from([SseEvent::default().data("row")]))
+            };
+            rows.snapshot(read).await.unwrap()
+        };
+        let sent = futures_util::future::join_all((0..8).map(|_| one())).await;
+        assert!(sent.iter().all(|rows| rows.len() == 1));
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "one read for the burst");
+
+        // A failed read keeps nothing, and a finished one is not served again.
+        let failed = rows.snapshot(|| async { Err(valycheck_store::Error::NoScopes) }).await;
+        assert!(failed.is_err());
+        one().await;
+        one().await;
+        assert_eq!(reads.load(Ordering::SeqCst), 3, "each later lag reads afresh");
     }
 
     #[tokio::test]

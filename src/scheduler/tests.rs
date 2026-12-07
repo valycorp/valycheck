@@ -770,6 +770,66 @@ async fn a_file_monitor_that_left_the_config_is_paused_once_its_task_has_stopped
     store.close().await;
 }
 
+#[tokio::test]
+async fn a_ui_monitor_is_paused_once_its_task_has_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let mut monitor = push("u", TOKEN, 30, None, 0);
+    monitor.source = Source::Ui;
+    store.insert_monitor(&monitor).await.unwrap();
+    let u = monitor.id.clone();
+
+    let (storing, mut storing_rx) = mpsc::unbounded_channel();
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let gate = Arc::new(Semaphore::new(0));
+    let holding = Holding {
+        store: store.clone(),
+        gate: Arc::clone(&gate),
+        storing,
+        writes: Arc::clone(&writes),
+    };
+    let (calls, _ran) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) = Scheduler::new(holding, script, shutdown.clone());
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.run());
+    let mut states = async || loop {
+        if let Event::State { monitor, health } = events.recv().await.unwrap()
+            && monitor == u
+        {
+            return health;
+        }
+    };
+    timeout(Duration::from_secs(10), states()).await.expect("u never started");
+
+    // A push makes u's task store a beat, which the repo holds in flight.
+    let pushes = handle.pushes();
+    pushes.push(TOKEN, up()).unwrap();
+    timeout(Duration::from_secs(10), storing_rx.recv()).await.unwrap().unwrap();
+
+    // The UI pauses u while its beat is in flight, as `set_health` does:
+    // the pause is stored, then the scheduler pauses u. The beat lands over
+    // the first write; the scheduler stores the pause again once u's task
+    // has stopped, and starts u from it.
+    store.set_state(&u, Health::Paused).await.unwrap();
+    valycheck_web::MonitorControl::pause(&handle, u.clone()).await.unwrap();
+    gate.add_permits(4);
+    let restarted = timeout(Duration::from_secs(10), states()).await.expect("u never restarted");
+    assert_eq!(restarted, Health::Paused);
+    assert_eq!(store.state(&u).await.unwrap(), Some(Health::Paused));
+    assert_eq!(writes.lock().unwrap().as_slice(), ["beat", "pause"]);
+
+    // Paused, u takes no push: no beat is stored once every task has ended.
+    pushes.push(TOKEN, up()).unwrap();
+    shutdown.cancel();
+    timeout(Duration::from_secs(10), supervisor).await.expect("timed out").unwrap().unwrap();
+    assert!(storing_rx.try_recv().is_err());
+    assert_eq!(store.latest_beats(&u, 10).await.unwrap().len(), 1);
+    store.close().await;
+}
+
 /// Each of `monitor`'s events as its kind and the health it carries.
 fn healths(events: &[Event], monitor: &str) -> Vec<(&'static str, Health)> {
     events
