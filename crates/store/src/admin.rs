@@ -29,16 +29,13 @@ impl fmt::Debug for Admin {
 /// `admin`'s username or password hash breaking a rule the `admin` checks
 /// enforce. Checked before the query, as a violated check cannot say which
 /// value it was about; the checks still refuse what slips past.
-fn rule_broken(admin: &Admin) -> Option<Error> {
+fn check_rules(admin: &Admin) -> Result<()> {
     if blank(&admin.username) {
-        Some(Error::Invalid { what: "admin username", reason: "is blank" })
+        Err(Error::Invalid { what: "admin username", reason: "is blank" })
     } else if !admin.password_hash.starts_with("$argon2id$") {
-        Some(Error::Invalid {
-            what: "admin password hash",
-            reason: "is not an argon2id PHC string",
-        })
+        Err(Error::Invalid { what: "admin password hash", reason: "is not an argon2id PHC string" })
     } else {
-        None
+        Ok(())
     }
 }
 
@@ -66,9 +63,7 @@ impl Store {
     /// [`Error::Invalid`] when the username is blank or the hash is not
     /// argon2id; otherwise when the query fails.
     pub async fn create_admin(&self, admin: &Admin) -> Result<bool> {
-        if let Some(broken) = rule_broken(admin) {
-            return Err(broken);
-        }
+        check_rules(admin)?;
         let sql = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
                    ON CONFLICT (id) DO NOTHING";
         let done = with_pool!(self, pool => {
@@ -91,9 +86,7 @@ impl Store {
     /// [`Error::Invalid`] when the username is blank or the hash is not
     /// argon2id; then nothing changes. Otherwise when a query fails.
     pub async fn replace_admin(&self, admin: &Admin) -> Result<()> {
-        if let Some(broken) = rule_broken(admin) {
-            return Err(broken);
-        }
+        check_rules(admin)?;
         let upsert = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO UPDATE SET username = excluded.username, \
                       password_hash = excluded.password_hash";

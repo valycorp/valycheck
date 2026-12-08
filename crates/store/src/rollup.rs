@@ -25,8 +25,8 @@ use valycheck_core::{LatencyHistogram, MonitorId, Rollup};
 use crate::{
     Error, Pool, Result, Store,
     codec::{
-        Columns, decode_row, duration_from_db, int_key, json_to_db, text_key, time_from_db,
-        time_to_db,
+        Columns, decode_row, duration_from_db, int_key, json_from_db, json_to_db, text_key,
+        time_from_db, time_to_db,
     },
 };
 
@@ -209,8 +209,7 @@ fn bucket_key(row: &impl Columns) -> Result<String> {
 /// A row of `level`'s table, read with [`select_rollups_from!`].
 fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollup)> {
     decode_row(row, level.table(), bucket_key, |row| {
-        let counts: Vec<u32> = serde_json::from_str(&row.col::<String>("latency")?)
-            .map_err(|e| Error::corrupt("latency", e))?;
+        let counts: Vec<u32> = json_from_db("latency", &row.col::<String>("latency")?)?;
         let counts = counts.try_into().map_err(|counts: Vec<u32>| {
             Error::corrupt("latency", format!("{} histogram buckets", counts.len()))
         })?;

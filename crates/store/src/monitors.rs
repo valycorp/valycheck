@@ -6,7 +6,9 @@ use valycheck_core::{
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, decode_row, json_to_db, source_from_db, source_to_db, text_key},
+    codec::{
+        Columns, decode_row, json_from_db, json_to_db, source_from_db, source_to_db, text_key,
+    },
     error::{is_unique_violation, is_violation_of},
 };
 
@@ -57,11 +59,10 @@ fn decode(row: &impl Columns) -> Result<Monitor> {
                     .parse::<Interval>()
                     .map_err(|e| Error::corrupt("interval", e))?,
                 retries: u8::try_from(retries).map_err(|e| Error::corrupt("retries", e))?,
-                labels: serde_json::from_str::<Labels>(&labels)
-                    .map_err(|e| Error::corrupt("labels", e))?,
+                labels: json_from_db::<Labels>("labels", &labels)?,
                 source: source_from_db(&source)?,
                 badges: row.col("badges")?,
-                check: serde_json::from_str(&check).map_err(|e| Error::corrupt("check_json", e))?,
+                check: json_from_db("check_json", &check)?,
             };
             // A row written by hand, restored or saved by an older version
             // can break the rules the web form and the config file enforce.
