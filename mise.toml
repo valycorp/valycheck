@@ -38,6 +38,11 @@ cargo-edit = "0.13.14"
 trivy = "0.76.2"
 # `ops coverage`.
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.2"
+# `dist plan`, which `ops init --rust --release --check` (the qa
+# foundation-release gate) runs against release.yml, and `dist generate
+# --mode=ci` to regenerate it. At dist-workspace.toml's cargo-dist-version,
+# which the check holds this pin to. Not a foundation pin: added by this repo.
+"github:axodotdev/cargo-dist" = "0.34.0"
 # The compiler cache [env] below wraps rustc with. Not a foundation pin: added
 # by this repo.
 sccache = "0.19.0"

@@ -4,7 +4,7 @@ title: 'ci: move release.yml to plain dist generate output (ops 0.102 dist-confi
 status: In Progress
 assignee: []
 created_date: '2026-12-08 19:01'
-updated_date: '2026-12-08 19:08'
+updated_date: '2026-12-08 19:14'
 labels:
   - ci
   - release
@@ -41,5 +41,7 @@ What dist output changes against the old forge-edited copy: the custom jobs call
 ops init --rust --release --service --check reports no drift (5 existing waivers, no new ones). Tried switching the foundation-release gate to --service, but the gate's args are template-checked (missing "--release"), so it stays as the template writes it.
 
 ops verify: 11/11 passed. ops qa: 10/10 passed (release-check, deps, test, test-doc, sec, release-lint, test-ignored, foundation-release, msrv-install, default-features).
+
+CI qa failed on the first push: the foundation-release gate (ops init --rust --release --check) now runs dist plan and reported release.yml as drift because dist was not installed on the runner. ops 0.102's mise.toml template has no cargo-dist pin, so mise.toml now adds "github:axodotdev/cargo-dist" = "0.34.0" as a repo-owned tool (the check holds it to cargo-dist-version). This gap is upstream: the ops template should pin cargo-dist when the release config is scaffolded.
 
 <!-- SECTION:NOTES:END -->
