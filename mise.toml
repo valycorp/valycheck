@@ -29,7 +29,7 @@ rust = { version = "1.100.0", components = "rustfmt,clippy,llvm-tools" }
 # needs the libLLVM only `llvm-tools` installs. Without it every linked
 # artifact warns that stripping debug info failed and is left unstripped.
 # forge's rust-ci installs ops from this file, as every other gate tool.
-ops = "0.98.2"
+ops = "0.102.0"
 cargo-nextest = { version = "0.9.152", version_prefix = "cargo-nextest-" }
 cargo-deny = "0.22.0"
 cargo-machete = "0.10.1"
@@ -38,6 +38,11 @@ cargo-edit = "0.13.14"
 trivy = "0.76.2"
 # `ops coverage`.
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.2"
+# `dist plan`, which `ops init --rust --release --check` (the qa
+# foundation-release gate) runs against release.yml, and `dist generate
+# --mode=ci` to regenerate it. At dist-workspace.toml's cargo-dist-version,
+# which the check holds this pin to. Not a foundation pin: added by this repo.
+"github:axodotdev/cargo-dist" = "0.34.0"
 # The compiler cache [env] below wraps rustc with. Not a foundation pin: added
 # by this repo.
 sccache = "0.19.0"
