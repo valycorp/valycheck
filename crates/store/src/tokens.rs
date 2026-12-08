@@ -7,7 +7,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::codec::{Columns, blank, decode_row, int_key, json_to_db, time_from_db, time_to_db};
+use crate::codec::{
+    Columns, blank, decode_row, int_key, json_from_db, json_to_db, time_from_db, time_to_db,
+};
 use crate::{Error, Result, Store, error::is_violation_of};
 use jiff::Timestamp;
 
@@ -120,13 +122,13 @@ fn scopes_to_db(scopes: &[Scope]) -> Result<String> {
 /// A token's name or hash breaking a rule the `api_tokens` checks enforce.
 /// Checked before the insert, as a violated check cannot say which value it
 /// was about; the checks still refuse what slips past.
-fn rule_broken(token: &NewToken) -> Option<Error> {
+fn check_rules(token: &NewToken) -> Result<()> {
     if blank(&token.name) {
-        Some(Error::Invalid { what: "token name", reason: "is blank" })
+        Err(Error::Invalid { what: "token name", reason: "is blank" })
     } else if !is_sha256_hex(&token.hash) {
-        Some(Error::Invalid { what: "token hash", reason: "is not 64 lowercase hex digits" })
+        Err(Error::Invalid { what: "token hash", reason: "is not 64 lowercase hex digits" })
     } else {
-        None
+        Ok(())
     }
 }
 
@@ -137,7 +139,7 @@ fn is_sha256_hex(hash: &str) -> bool {
 
 /// The scope names in a stored `scopes` column.
 fn scope_names(scopes: &str) -> Result<Vec<String>> {
-    serde_json::from_str(scopes).map_err(|e| Error::corrupt("scopes", e))
+    json_from_db("scopes", scopes)
 }
 
 /// `SELECT <the columns decode reads> FROM api_tokens ` followed by `$rest`,
@@ -188,9 +190,7 @@ impl Store {
         if token.scopes.is_empty() {
             return Err(Error::NoScopes);
         }
-        if let Some(broken) = rule_broken(token) {
-            return Err(broken);
-        }
+        check_rules(token)?;
         let scopes = scopes_to_db(&token.scopes)?;
         let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
@@ -292,10 +292,7 @@ pub(crate) mod tests {
     use std::assert_matches;
 
     use super::*;
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
+    use crate::test_support::at;
 
     fn new(name: &str, digit: char, scopes: &[Scope], created: i64) -> NewToken {
         NewToken {

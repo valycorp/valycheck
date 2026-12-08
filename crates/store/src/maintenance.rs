@@ -2,7 +2,9 @@
 
 use jiff::Timestamp;
 
-use crate::codec::{Columns, decode_row, int_key, json_to_db, time_from_db, time_to_db};
+use crate::codec::{
+    Columns, decode_row, int_key, json_from_db, json_to_db, time_from_db, time_to_db,
+};
 use crate::{Error, Result, Store};
 
 /// A one-off maintenance window as stored: its matchers are kept as the
@@ -28,8 +30,7 @@ fn decode(row: &impl Columns) -> Result<(i64, StoredWindow)> {
             let matchers: String = row.col("matchers")?;
             let window = StoredWindow {
                 name: row.col("name")?,
-                matchers: serde_json::from_str(&matchers)
-                    .map_err(|e| Error::corrupt("matchers", e))?,
+                matchers: json_from_db("matchers", &matchers)?,
                 starts_at: time_from_db("starts_at", row.col("starts_at")?)?,
                 ends_at: time_from_db("ends_at", row.col("ends_at")?)?,
             };
@@ -41,13 +42,13 @@ fn decode(row: &impl Columns) -> Result<(i64, StoredWindow)> {
 /// A window's name or times breaking a rule the `maintenance_windows`
 /// checks enforce. Checked before the insert, as a violated check cannot say
 /// which value it was about; the checks still refuse what slips past.
-fn rule_broken(window: &StoredWindow) -> Option<Error> {
+fn check_rules(window: &StoredWindow) -> Result<()> {
     if window.name.is_empty() {
-        Some(Error::Invalid { what: "window name", reason: "is blank" })
+        Err(Error::Invalid { what: "window name", reason: "is blank" })
     } else if window.ends_at <= window.starts_at {
-        Some(Error::Invalid { what: "window end", reason: "is not after its start" })
+        Err(Error::Invalid { what: "window end", reason: "is not after its start" })
     } else {
-        None
+        Ok(())
     }
 }
 
@@ -59,9 +60,7 @@ impl Store {
     /// [`Error::Invalid`] when the window has no name or ends at or before
     /// it starts; otherwise when the insert fails.
     pub async fn insert_window(&self, window: &StoredWindow) -> Result<i64> {
-        if let Some(broken) = rule_broken(window) {
-            return Err(broken);
-        }
+        check_rules(window)?;
         let matchers = json_to_db("matchers", &window.matchers)?;
         let sql = "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
@@ -112,10 +111,7 @@ pub(crate) mod tests {
     use std::assert_matches;
 
     use super::*;
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
+    use crate::test_support::at;
 
     fn window(name: &str, start: i64, end: i64) -> StoredWindow {
         StoredWindow {

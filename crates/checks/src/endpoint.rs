@@ -9,7 +9,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -19,7 +18,10 @@ use tokio_rustls::client::TlsStream;
 use url::Url;
 use valycheck_core::TlsPolicy;
 
-use crate::tls::{self, Alpn};
+use crate::{
+    Certificate,
+    tls::{self, Alpn},
+};
 
 /// A check's two URL schemes, plain and over TLS, with the port each
 /// defaults to.
@@ -140,17 +142,6 @@ impl AsyncWrite for Stream {
     }
 }
 
-impl Stream {
-    /// When the server's certificate expires: over TLS, if it sent one that
-    /// parses; never over plain TCP.
-    fn expiry(&self) -> Option<Timestamp> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Tls(tls) => tls::expiry(tls),
-        }
-    }
-}
-
 impl Endpoint {
     /// Parses `url`, whose scheme must be one of `schemes`.
     pub(crate) fn parse(url: &str, schemes: Schemes) -> Result<Self, UrlError> {
@@ -177,23 +168,24 @@ impl Endpoint {
     }
 
     /// Connects over TCP and, for the secure scheme, does the TLS handshake,
-    /// offering `alpn` and checking the certificate as `policy` says. Yields
-    /// the stream and, over TLS, when the server's certificate expires.
+    /// offering `alpn` and checking the certificate as `policy` says, and
+    /// recording its expiry in `certificate`.
     pub(crate) async fn connect(
         &self,
         policy: TlsPolicy,
         alpn: Alpn,
-    ) -> Result<(Stream, Option<Timestamp>), ConnectError> {
+        certificate: &mut Certificate,
+    ) -> Result<Stream, ConnectError> {
         let tcp = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(|source| {
             ConnectError::Tcp { addr: format!("{}:{}", self.host, self.port), source }
         })?;
         if !self.tls {
-            return Ok((Stream::Plain(tcp), None));
+            return Ok(Stream::Plain(tcp));
         }
-        let tls = tls::connect(tcp, &self.host, policy, alpn).await.map_err(ConnectError::Tls)?;
-        let stream = Stream::Tls(Box::new(tls));
-        let expires_at = stream.expiry();
-        Ok((stream, expires_at))
+        let tls = tls::connect(tcp, &self.host, policy, alpn, certificate)
+            .await
+            .map_err(ConnectError::Tls)?;
+        Ok(Stream::Tls(Box::new(tls)))
     }
 }
 

@@ -206,3 +206,9 @@ fn docker(args: &[&str]) -> Result<String, String> {
         Err(String::from_utf8_lossy(&output.stderr).into_owned())
     }
 }
+
+/// The time `secs` seconds after a fixed instant in 2027, for tests that
+/// need distinct, ordered timestamps.
+pub fn at(secs: i64) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
+}

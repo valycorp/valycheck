@@ -87,8 +87,8 @@ impl ReceiverInfo {
                 let to: Vec<String> = email.to().iter().map(ToString::to_string).collect();
                 ("email", to.join(", "))
             }
-            Receiver::Webhook(hook) => ("webhook", origin(hook.url.as_str())),
-            Receiver::Alertmanager(am) => ("alertmanager", origin(am.url.as_str())),
+            Receiver::Webhook(hook) => ("webhook", hook.url.origin()),
+            Receiver::Alertmanager(am) => ("alertmanager", am.url.origin()),
         };
         Self { name: name.to_owned(), kind, target }
     }
@@ -97,15 +97,6 @@ impl ReceiverInfo {
     pub(crate) fn all(receivers: &BTreeMap<String, Receiver>) -> Vec<Self> {
         receivers.iter().map(|(name, receiver)| Self::new(name, receiver)).collect()
     }
-}
-
-/// `url`'s scheme and host (with port), without credentials, path or
-/// query, which may hold tokens.
-fn origin(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}")
 }
 
 /// The alerts and receivers pages.

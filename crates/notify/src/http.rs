@@ -187,15 +187,7 @@ fn unanswered(err: reqwest::Error) -> SendError {
 /// `err` and its sources, outermost first: reqwest's own message rarely
 /// says what went wrong. The URL is left out, as it may hold a secret.
 fn describe(err: reqwest::Error) -> String {
-    let err = err.without_url();
-    let mut text = err.to_string();
-    let mut source = err.source();
-    while let Some(err) = source {
-        text.push_str(": ");
-        text.push_str(&err.to_string());
-        source = err.source();
-    }
-    text
+    crate::error::chain(&err.without_url())
 }
 
 /// A local HTTP server for receiver tests: it records every request and

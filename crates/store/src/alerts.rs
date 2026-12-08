@@ -11,8 +11,8 @@ use valycheck_core::{Labels, MonitorId};
 
 use crate::{
     Error, Result, Store,
-    codec::{Columns, decode_row, int_key, json_to_db, time_from_db, time_to_db},
-    error::{is_foreign_key_violation, is_unique_violation},
+    codec::{Columns, decode_row, int_key, json_from_db, json_to_db, time_from_db, time_to_db},
+    error::is_unique_violation,
 };
 
 /// How many fingerprints one [`Store::latest_alerts`] query asks for, well
@@ -89,9 +89,8 @@ fn decode_alert(row: &impl Columns) -> Result<StoredAlert> {
         Ok(StoredAlert {
             monitor: MonitorId::new(row.col::<String>("monitor_id")?),
             fingerprint: row.col::<i64>("fingerprint")?.cast_unsigned(),
-            labels: serde_json::from_str(&labels).map_err(|e| Error::corrupt("labels", e))?,
-            annotations: serde_json::from_str(&annotations)
-                .map_err(|e| Error::corrupt("annotations", e))?,
+            labels: json_from_db("labels", &labels)?,
+            annotations: json_from_db("annotations", &annotations)?,
             started_at: time_from_db("started_at", row.col("started_at")?)?,
             ended_at: ended_at.map(|us| time_from_db("ended_at", us)).transpose()?,
         })
@@ -106,8 +105,7 @@ fn decode_send(row: &impl Columns) -> Result<SendRecord> {
         |row| {
             let fingerprints = |column: &'static str| -> Result<Vec<u64>> {
                 let json: String = row.col(column)?;
-                let signed: Vec<i64> =
-                    serde_json::from_str(&json).map_err(|e| Error::corrupt(column, e))?;
+                let signed: Vec<i64> = json_from_db(column, &json)?;
                 Ok(signed.into_iter().map(i64::cast_unsigned).collect())
             };
             Ok(SendRecord {
@@ -134,12 +132,10 @@ fn fingerprints_to_db(what: &'static str, fingerprints: &[u64]) -> Result<String
 /// `(fingerprint, started_at)`, and SQLite's message names the index by its
 /// column alone.
 fn refused(alert: &StoredAlert, e: sqlx::Error) -> Error {
-    if is_foreign_key_violation(&e) {
-        Error::NoMonitor(alert.monitor.clone())
-    } else if is_unique_violation(&e) {
+    if is_unique_violation(&e) {
         Error::EpisodeOpen(alert.fingerprint)
     } else {
-        e.into()
+        Error::monitor_gone(e, &alert.monitor)
     }
 }
 
@@ -331,29 +327,12 @@ impl Store {
 pub(crate) mod tests {
     use std::assert_matches;
 
-    use valycheck_core::{Monitor, TcpCheck};
-
     use super::*;
-    use crate::test_support::TestDb;
-
-    fn at(secs: i64) -> Timestamp {
-        Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
-    }
+    use crate::test_support::{TestDb, at};
 
     async fn with_monitor(db: &TestDb) -> Store {
         let store = db.fresh().await;
-        let monitor = Monitor::new(valycheck_core::MonitorParts {
-            id: MonitorId::new("api"),
-            name: "api".into(),
-            interval: "30s".parse().unwrap(),
-            retries: 0,
-            labels: Labels::new(),
-            source: valycheck_core::Source::File,
-            badges: false,
-            check: valycheck_core::Check::Tcp(TcpCheck { host: "api".into(), port: 443 }),
-        })
-        .unwrap();
-        store.insert_monitor(&monitor).await.unwrap();
+        store.insert_monitor(&crate::monitors::tests::tcp("api")).await.unwrap();
         store
     }
 

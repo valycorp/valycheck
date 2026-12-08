@@ -10,9 +10,13 @@ use crate::{
     },
 };
 
+/// Stores a monitor's health. A row already holding that health is left
+/// alone rather than rewritten, as it is on almost every beat: on Postgres a
+/// rewrite leaves a dead tuple behind each time.
 const UPSERT_STATE: &str = "INSERT INTO monitor_state (monitor_id, health, attempt) \
      VALUES ($1, $2, $3) \
-     ON CONFLICT (monitor_id) DO UPDATE SET health = excluded.health, attempt = excluded.attempt";
+     ON CONFLICT (monitor_id) DO UPDATE SET health = excluded.health, attempt = excluded.attempt \
+     WHERE monitor_state.health <> excluded.health OR monitor_state.attempt <> excluded.attempt";
 
 /// `SELECT <the columns decode reads> FROM beats ` followed by `$rest`, as
 /// one string literal: the column list is written once, here, beside the
@@ -146,12 +150,7 @@ impl Store {
         let sql = "SELECT monitor_id, health, attempt FROM monitor_state WHERE monitor_id = $1";
         with_pool!(self, pool => {
             let row = sqlx::query(sql).bind(id.as_str()).fetch_optional(pool).await?;
-            row.map(|row| {
-                decode_row(&row, "monitor_state", |row| text_key(row, "monitor_id"), |row| {
-                    health_from_db(&row.col::<String>("health")?, row.col("attempt")?)
-                })
-            })
-            .transpose()
+            Ok(row.as_ref().map(decode_state).transpose()?.map(|(_, health)| health))
         })
     }
 
@@ -163,29 +162,27 @@ impl Store {
     /// When the query fails or a stored health no longer decodes.
     pub async fn states(&self) -> Result<Vec<(MonitorId, Health)>> {
         let sql = "SELECT monitor_id, health, attempt FROM monitor_state";
-        let decoded: Vec<Result<(MonitorId, Health)>> = with_pool!(self, pool => {
-            sqlx::query(sql)
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(|row| {
-                    let health = decode_row(
-                        row,
-                        "monitor_state",
-                        |row| text_key(row, "monitor_id"),
-                        |row| health_from_db(&row.col::<String>("health")?, row.col("attempt")?),
-                    );
-                    let id = row.col::<String>("monitor_id")?;
-                    health.map(|health| (MonitorId::new(id), health))
-                })
-                .collect()
+        let mut states: Vec<(MonitorId, Health)> = with_pool!(self, pool => {
+            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_state).collect::<Result<_>>()?
         });
-        let mut states = decoded.into_iter().collect::<Result<Vec<_>>>()?;
         // Sorted here rather than by the database, whose text order depends
         // on the backend and, on Postgres, the collation.
         states.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
         Ok(states)
     }
+}
+
+/// A `monitor_state` row: the monitor and its health.
+fn decode_state(row: &impl Columns) -> Result<(MonitorId, Health)> {
+    decode_row(
+        row,
+        "monitor_state",
+        |row| text_key(row, "monitor_id"),
+        |row| {
+            let health = health_from_db(&row.col::<String>("health")?, row.col("attempt")?)?;
+            Ok((MonitorId::new(row.col::<String>("monitor_id")?), health))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -258,6 +255,26 @@ pub(crate) mod tests {
             let store = db.reopen().await;
             assert_eq!(store.state(&id).await.unwrap(), Some(Health::Paused));
             assert_eq!(store.states().await.unwrap(), [(id, Health::Paused)]);
+        }
+
+        async fn a_state_is_stored_whether_or_not_it_changed(db) {
+            let store = db.fresh().await;
+            let id = MonitorId::new("a");
+            store.insert_monitor(&tcp("a")).await.unwrap();
+            // The same health again, a new attempt of the same health, then a
+            // new health: each read back is the last one written.
+            for health in [
+                Health::Up,
+                Health::Up,
+                Health::Pending { attempt: 1 },
+                Health::Pending { attempt: 2 },
+                Health::Down,
+                Health::Up,
+            ] {
+                store.set_state(&id, health).await.unwrap();
+                assert_eq!(store.state(&id).await.unwrap(), Some(health));
+                assert_eq!(store.states().await.unwrap(), [(id.clone(), health)]);
+            }
         }
 
         async fn beats_and_state_need_a_monitor_and_go_with_it(db) {

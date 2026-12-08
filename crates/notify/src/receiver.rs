@@ -188,10 +188,19 @@ fn scheme_and_host(url: &str) -> Option<(&str, &str)> {
     Some((scheme, host))
 }
 
+impl HttpUrl {
+    /// The URL's scheme and host (with the port), without credentials, path
+    /// or query, which may hold tokens: what is safe to show.
+    #[must_use = "the origin is returned; the URL is not changed"]
+    pub fn origin(&self) -> String {
+        let (scheme, host) = scheme_and_host(&self.0).unwrap_or_default();
+        format!("{scheme}://{host}")
+    }
+}
+
 impl fmt::Debug for HttpUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (scheme, host) = scheme_and_host(&self.0).unwrap_or_default();
-        f.debug_tuple("HttpUrl").field(&format_args!("{scheme}://{host}")).finish()
+        f.debug_tuple("HttpUrl").field(&format_args!("{}", self.origin())).finish()
     }
 }
 

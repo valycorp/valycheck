@@ -133,6 +133,15 @@ pub fn json_to_db<T: serde::Serialize + ?Sized>(what: &'static str, value: &T) -
     serde_json::to_string(value).map_err(|e| Error::encode(what, e))
 }
 
+/// A value from the JSON text of `column`.
+///
+/// # Errors
+///
+/// [`Error::Corrupt`] for `column` when the text is not such a value.
+pub fn json_from_db<T: serde::de::DeserializeOwned>(column: &'static str, json: &str) -> Result<T> {
+    serde_json::from_str(json).map_err(|e| Error::corrupt(column, e))
+}
+
 /// A duration as whole microseconds; sub-microsecond precision is dropped.
 pub fn duration_to_db(duration: Duration) -> Result<i64> {
     i64::try_from(duration.as_micros())

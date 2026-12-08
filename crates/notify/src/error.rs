@@ -72,23 +72,22 @@ impl From<TemplateError> for SendError {
     }
 }
 
+/// `err` and its sources, outermost first, joined by `: `.
+pub(crate) fn chain(err: &dyn Error) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Template;
-
-    /// `e` followed by each of its sources, as a chain-walking printer
-    /// shows it.
-    fn chain(e: &dyn Error) -> String {
-        let mut text = e.to_string();
-        let mut source = e.source();
-        while let Some(cause) = source {
-            text.push_str(": ");
-            text.push_str(&cause.to_string());
-            source = cause.source();
-        }
-        text
-    }
 
     #[test]
     fn a_render_error_appears_once_in_the_chain() {

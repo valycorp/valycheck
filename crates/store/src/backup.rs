@@ -58,9 +58,7 @@ impl Store {
         let Some(name) = partial.as_ref().to_str() else {
             return Err(fail(io::Error::new(io::ErrorKind::InvalidInput, "path is not UTF-8")));
         };
-        if let Err(e) = sqlx::query("VACUUM INTO ?").bind(name).execute(pool).await {
-            return Err(e.into());
-        }
+        sqlx::query("VACUUM INTO ?").bind(name).execute(pool).await?;
         partial.put_in_place(dest).await.map_err(fail)
     }
 }
@@ -145,25 +143,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use jiff::Timestamp;
-    use valycheck_core::{
-        Beat, Check, Health, Labels, Monitor, MonitorId, Outcome, Source, TcpCheck, Verdict,
-    };
+    use valycheck_core::{Beat, Health, Monitor, MonitorId, Outcome, Verdict};
 
     use super::*;
     use crate::test_support;
 
     fn monitor() -> Monitor {
-        Monitor::new(valycheck_core::MonitorParts {
-            id: MonitorId::new("db"),
-            name: "db".to_owned(),
-            interval: "1m".parse().unwrap(),
-            retries: 0,
-            labels: Labels::new(),
-            source: Source::File,
-            badges: false,
-            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
-        })
-        .unwrap()
+        crate::monitors::tests::tcp("db")
     }
 
     fn beat(id: &MonitorId, n: u32) -> Beat {

@@ -9,11 +9,13 @@ use crate::{Error, Result, Store, codec::Columns, error::is_foreign_key_violatio
 /// A recovery code hash breaking the rule the `totp_recovery_codes` check
 /// enforces. Checked before the query, as a violated check cannot say which
 /// value it was about; the check still refuses what slips past.
-fn code_broken(recovery_hashes: &[String]) -> Option<Error> {
-    recovery_hashes
-        .iter()
-        .find(|hash| hash.chars().count() != 64)
-        .map(|_| Error::Invalid { what: "recovery code hash", reason: "is not 64 characters" })
+fn check_codes(recovery_hashes: &[String]) -> Result<()> {
+    match recovery_hashes.iter().find(|hash| hash.chars().count() != 64) {
+        Some(_) => {
+            Err(Error::Invalid { what: "recovery code hash", reason: "is not 64 characters" })
+        }
+        None => Ok(()),
+    }
 }
 
 /// In one transaction on `$pool`: runs the statement `$first` and, only
@@ -125,9 +127,7 @@ impl Store {
         if secret.len() < 16 {
             return Err(Error::Invalid { what: "TOTP key", reason: "is under 16 bytes" });
         }
-        if let Some(broken) = code_broken(recovery_hashes) {
-            return Err(broken);
-        }
+        check_codes(recovery_hashes)?;
         let enable = "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO NOTHING";
         let done = with_pool!(self, pool => {
@@ -201,9 +201,7 @@ impl Store {
         secret: &[u8],
         recovery_hashes: &[String],
     ) -> Result<bool> {
-        if let Some(broken) = code_broken(recovery_hashes) {
-            return Err(broken);
-        }
+        check_codes(recovery_hashes)?;
         let key = "UPDATE admin_totp SET secret = secret WHERE id = 1 AND secret = $1";
         let done = with_pool!(self, pool => {
             then_replace_recovery_codes!(pool, sqlx::query(key).bind(secret), recovery_hashes)

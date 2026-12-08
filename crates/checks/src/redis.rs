@@ -131,9 +131,8 @@ async fn session(
     policy: TlsPolicy,
     certificate: &mut Certificate,
 ) -> Result<(), Error> {
-    let (stream, expires_at) =
-        target.endpoint.connect(policy, Alpn::None).await.map_err(Error::Connect)?;
-    certificate.expires_at = expires_at;
+    let stream =
+        target.endpoint.connect(policy, Alpn::None, certificate).await.map_err(Error::Connect)?;
     commands(target, stream).await
 }
 
@@ -212,7 +211,7 @@ mod tests {
     use crate::{
         container::{Container, until_up},
         tests::reason,
-        tls::tests::{fixture_expiry, serve_tls_once},
+        tls::tests::{fixture_expiry, serve_once, serve_tls_once},
     };
 
     const PASSWORD: &str = "s3cret-pw";
@@ -226,13 +225,7 @@ mod tests {
     /// A server that answers one connection's commands with `replies`, in
     /// order, then closes it; the handle yields every byte it was sent.
     async fn server(replies: &'static [&'static str]) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let handle = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            answer(stream, replies).await
-        });
-        (addr, handle)
+        serve_once(move |tcp| answer(tcp, replies)).await
     }
 
     /// [`server`] behind TLS, with the self-signed certificate of

@@ -171,9 +171,11 @@ fn target(url: &str) -> Result<Target, Error> {
 /// Connects, over TLS for `mqtts://`, and runs the conversation, recording
 /// the broker certificate's expiry in `progress` once TLS is up.
 async fn session(target: &Target, check: &MqttCheck, progress: &mut Progress) -> Result<(), Error> {
-    let (stream, expires_at) =
-        target.endpoint.connect(check.tls, Alpn::None).await.map_err(Error::Connect)?;
-    progress.certificate.expires_at = expires_at;
+    let stream = target
+        .endpoint
+        .connect(check.tls, Alpn::None, &mut progress.certificate)
+        .await
+        .map_err(Error::Connect)?;
     conversation(BufReader::new(stream), target, check, progress).await
 }
 
@@ -376,19 +378,17 @@ async fn read<S: AsyncRead + Unpin>(
         }
     };
     let first = conn.read_u8().await.map_err(failed)?;
-    let mut len = 0_usize;
-    let mut complete = false;
-    for shift in [0, 7, 14, 21] {
-        let byte = conn.read_u8().await.map_err(failed)?;
-        len |= usize::from(byte & 0x7F).checked_shl(shift).unwrap_or_default();
-        if byte & 0x80 == 0 {
-            complete = true;
-            break;
+    let len = 'len: {
+        let mut len = 0_usize;
+        for shift in [0, 7, 14, 21] {
+            let byte = conn.read_u8().await.map_err(failed)?;
+            len |= usize::from(byte & 0x7F).checked_shl(shift).unwrap_or_default();
+            if byte & 0x80 == 0 {
+                break 'len len;
+            }
         }
-    }
-    if !complete {
         return Err(Error::MalformedLength);
-    }
+    };
     if len > MAX_PACKET {
         return Err(Error::Oversized(len));
     }
@@ -407,7 +407,7 @@ mod tests {
     use crate::{
         container::{Container, until_up},
         tests::reason,
-        tls::tests::{fixture_expiry, serve_tls_once},
+        tls::tests::{fixture_expiry, serve_once, serve_tls_once},
     };
 
     const PASSWORD: &str = "s3cret-pw";
@@ -436,13 +436,7 @@ mod tests {
     /// `replies` (an empty one says nothing), then reads until the client
     /// closes; the handle yields the packets it received.
     async fn broker(replies: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<(u8, Vec<u8>)>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let handle = tokio::spawn(async move {
-            let tcp = listener.accept().await.unwrap().0;
-            answer(BufReader::new(tcp), replies).await
-        });
-        (addr, handle)
+        serve_once(move |tcp| answer(BufReader::new(tcp), replies)).await
     }
 
     /// A [`broker`] behind TLS, with the self-signed certificate of

@@ -271,23 +271,6 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// How the send of one group ended, for the dispatcher to log and to close
-/// the flush it was part of.
-#[derive(Debug)]
-struct Report {
-    /// The receiver sent to.
-    receiver: String,
-    /// The group sent.
-    group_key: GroupKey,
-    /// When the flush that sent it started; the send is logged at it.
-    at: Timestamp,
-    /// The alerts it reported firing and resolved.
-    firing: BTreeSet<Fingerprint>,
-    resolved: BTreeSet<Fingerprint>,
-    /// Why it failed; `None` when it was sent.
-    error: Option<String>,
-}
-
 #[derive(Debug)]
 enum Input {
     Transition(Box<Monitor>, Transition),
@@ -366,7 +349,7 @@ impl DispatchHandle {
 enum Wake {
     Input(Option<Input>),
     /// A send ended.
-    Sent(Report),
+    Sent(SendLog),
     Due,
     /// Time to check the muted alerts against the windows again.
     Recheck,
@@ -383,8 +366,8 @@ pub struct Dispatcher<S, N> {
     inputs: mpsc::Receiver<Input>,
     cancel: CancellationToken,
     /// How the tasks running sends report back to the dispatcher.
-    reports: mpsc::Receiver<Report>,
-    report_to: mpsc::Sender<Report>,
+    reports: mpsc::Receiver<SendLog>,
+    report_to: mpsc::Sender<SendLog>,
     /// The receivers with a send in flight.
     busy: BTreeSet<String>,
     groups: Groups,
@@ -705,9 +688,10 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                 // A notifier that panicked: logged as a failed send, like any other.
                 Err(_) => Some("the notifier panicked".to_owned()),
             };
-            let report = Report { receiver, group_key: key, at: now, firing, resolved, error };
+            // How the send ended, logged at when its flush started.
+            let send = SendLog { receiver, group_key: key, at: now, firing, resolved, error };
             // The dispatcher is gone: nothing waits for the report.
-            let _ = report_to.send(report).await;
+            let _ = report_to.send(send).await;
         });
     }
 
@@ -715,17 +699,8 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
     /// group is done when its receiver has what it needs, and the resolved
     /// alerts the receiver was told about leave it. Alerts resolved while
     /// the send ran stay, to be told about next time.
-    async fn finish(&mut self, report: Report) {
-        let Report { receiver, group_key: key, at, firing, resolved, error } = report;
-        self.busy.remove(&receiver);
-        let send = SendLog {
-            receiver,
-            group_key: key.clone(),
-            at,
-            firing,
-            resolved: resolved.clone(),
-            error,
-        };
+    async fn finish(&mut self, send: SendLog) {
+        self.busy.remove(&send.receiver);
         let log_key = (send.receiver.clone(), send.group_key.clone());
         if let Err(e) = self.store.record_send(&send).await {
             tracing::error!(
@@ -736,6 +711,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
             );
         }
         let sent = send.error.is_none();
+        self.groups.flushed(&send.group_key, sent, send.at, &send.resolved);
         if let Some(error) = &send.error {
             tracing::warn!(
                 receiver = %send.receiver,
@@ -746,8 +722,7 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
         } else {
             self.last.insert(log_key.clone(), send);
         }
-        self.groups.flushed(&key, sent, at, &resolved);
-        self.forget_finished(&key, &log_key);
+        self.forget_finished(&log_key.1, &log_key);
     }
 
     /// A finished group's last send reported nothing firing, so nothing
