@@ -31,6 +31,10 @@ impl MonitorControl for Handle {
         })
     }
 
+    fn resume(&self, id: MonitorId) -> ControlFuture<'_> {
+        self.control(Command::Resume(id))
+    }
+
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         self.control(Command::Remove(id))
     }
@@ -71,6 +75,10 @@ impl MonitorControl for Control {
 
     fn pause(&self, id: MonitorId) -> ControlFuture<'_> {
         self.scheduler.pause(id)
+    }
+
+    fn resume(&self, id: MonitorId) -> ControlFuture<'_> {
+        self.scheduler.resume(id)
     }
 
     /// Stops the monitor, then resolves its open alert and waits until that
