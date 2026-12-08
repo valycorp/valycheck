@@ -21,6 +21,7 @@ use valycheck_core::{Outcome, SmtpCheck, SmtpTls, Verdict, cert_expires_after};
 
 use crate::{
     Certificate,
+    endpoint::Stream,
     tls::{self, Alpn},
     within,
 };
@@ -146,17 +147,16 @@ async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(),
     let ehlo = ehlo_command(tcp.local_addr());
     let policy = check.security.certificate();
     match check.security.tls() {
-        SmtpTls::None => {
-            let mut conn = BufReader::new(tcp);
-            hello(&mut conn, &ehlo).await?;
-            quit(&mut conn).await;
-            Ok(())
-        }
-        SmtpTls::Tls => {
-            let tls =
-                tls::connect(tcp, &check.host, policy, Alpn::None).await.map_err(Error::Tls)?;
-            certificate.expires_at = tls::expiry(&tls);
-            let mut conn = BufReader::new(tls);
+        mode @ (SmtpTls::None | SmtpTls::Tls) => {
+            let stream = if mode == SmtpTls::Tls {
+                let tls = tls::connect(tcp, &check.host, policy, Alpn::None, certificate)
+                    .await
+                    .map_err(Error::Tls)?;
+                Stream::Tls(Box::new(tls))
+            } else {
+                Stream::Plain(tcp)
+            };
+            let mut conn = BufReader::new(stream);
             hello(&mut conn, &ehlo).await?;
             quit(&mut conn).await;
             Ok(())
@@ -170,10 +170,9 @@ async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(),
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
             nothing_buffered(&conn, "STARTTLS reply")?;
-            let tls = tls::connect(conn.into_inner(), &check.host, policy, Alpn::None)
+            let tls = tls::connect(conn.into_inner(), &check.host, policy, Alpn::None, certificate)
                 .await
                 .map_err(Error::Tls)?;
-            certificate.expires_at = tls::expiry(&tls);
             let mut conn = BufReader::new(tls);
             command(&mut conn, &ehlo, 250).await?;
             quit(&mut conn).await;

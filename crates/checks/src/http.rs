@@ -34,7 +34,7 @@ use crate::{down, tls::not_after};
 pub(crate) const MAX_BODY: usize = 1024 * 1024;
 
 /// The most redirects followed before the request fails.
-pub(crate) const MAX_REDIRECTS: usize = 10;
+const MAX_REDIRECTS: usize = 10;
 
 /// What a check with no assertions asserts: a 2xx status.
 static DEFAULT_ASSERTIONS: LazyLock<Vec<Assertion>> =
@@ -198,8 +198,8 @@ fn redirected_method(status: StatusCode, method: &reqwest::Method) -> reqwest::M
 fn judge(assertions: &[Assertion], response: &HttpResponse, now: Timestamp) -> Outcome {
     let assertions = if assertions.is_empty() { &DEFAULT_ASSERTIONS } else { assertions };
     let verdict = match first_failure(assertions, response, now) {
-        None => Verdict::Up,
-        Some(failure) => Verdict::Down { reason: failure.reason },
+        Ok(()) => Verdict::Up,
+        Err(reason) => Verdict::Down { reason: reason.into() },
     };
     Outcome { verdict, latency: Some(response.elapsed), cert_expires_at: response.cert_expires_at }
 }
@@ -374,9 +374,14 @@ pub(crate) mod tests {
 
     /// Serves [`app`] over plain HTTP on a free local port.
     async fn serve() -> SocketAddr {
+        serve_app(app()).await
+    }
+
+    /// Serves `app` over plain HTTP on a free local port.
+    pub(crate) async fn serve_app(app: Router) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app()).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
 
@@ -524,9 +529,7 @@ pub(crate) mod tests {
                 "elsewhere"
             }),
         );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let addr = serve_app(app).await;
         (addr, seen)
     }
 
@@ -538,9 +541,7 @@ pub(crate) mod tests {
         let (elsewhere, seen) = serve_recorder().await;
         let target = format!("http://localhost:{}/steal", elsewhere.port());
         let app = Router::new().route("/away", get(move || async move { Redirect::to(&target) }));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let addr = serve_app(app).await;
 
         let mut away = check(format!("http://{addr}/away"), Vec::new());
         away.headers.insert("X-Api-Key".into(), "s3cret".into());
@@ -563,9 +564,7 @@ pub(crate) mod tests {
         let (elsewhere, seen) = serve_recorder().await;
         let target = format!("http://localhost:{}/landed", elsewhere.port());
         let app = Router::new().route("/away", get(move || async move { Redirect::to(&target) }));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let addr = serve_app(app).await;
 
         let mut away =
             check(format!("http://{addr}/away"), vec![Assertion::BodyContains("elsewhere".into())]);

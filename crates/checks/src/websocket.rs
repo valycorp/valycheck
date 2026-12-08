@@ -92,9 +92,10 @@ pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
     let start = Instant::now();
     let mut certificate = Certificate::default();
     let session = async {
-        let (stream, expires_at) =
-            endpoint.connect(check.tls, Alpn::Http1).await.map_err(Error::Connect)?;
-        certificate.expires_at = expires_at;
+        let stream = endpoint
+            .connect(check.tls, Alpn::Http1, &mut certificate)
+            .await
+            .map_err(Error::Connect)?;
         exchange(check, &endpoint.url, stream).await
     };
     let outcome = finish(check.timeout.as_duration(), start, session).await;
@@ -195,7 +196,11 @@ mod tests {
     use valycheck_core::{Interval, TlsPolicy, Verdict};
 
     use super::*;
-    use crate::{http::tests::serve_tls_app, tests::reason, tls::tests::fixture_expiry};
+    use crate::{
+        http::tests::{serve_app, serve_tls_app},
+        tests::reason,
+        tls::tests::fixture_expiry,
+    };
 
     /// Set by the `/hello` route once a check's close frame arrived.
     static CLOSED_CLEANLY: AtomicBool = AtomicBool::new(false);
@@ -271,10 +276,7 @@ mod tests {
     }
 
     async fn serve() -> SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app()).await.unwrap() });
-        addr
+        serve_app(app()).await
     }
 
     fn check(url: String, send: Option<&str>, expect: Option<&str>) -> WebSocketCheck {

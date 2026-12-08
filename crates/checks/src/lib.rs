@@ -39,7 +39,7 @@ use valycheck_core::{Check, Outcome, Verdict};
 /// whatever its count, so a ping run takes at most this long plus the time to
 /// open its socket. HTTP, database, MQTT, SMTP and WebSocket checks carry
 /// their own timeout.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_TIMEOUT: Duration = valycheck_core::DEFAULT_TIMEOUT.as_duration();
 
 /// Runs `check` once and reports what it found.
 ///

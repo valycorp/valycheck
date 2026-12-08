@@ -72,12 +72,15 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// The TLS handshake on `tcp` with `host`, offering `alpn` and checking its
-/// certificate as `policy` says.
+/// certificate as `policy` says. Once the handshake succeeds, the server
+/// certificate's expiry is recorded in `seen`, as [`crate::Certificate`]
+/// explains.
 pub(crate) async fn connect(
     tcp: TcpStream,
     host: &str,
     policy: TlsPolicy,
     alpn: Alpn,
+    seen: &mut crate::Certificate,
 ) -> Result<TlsStream<TcpStream>, Error> {
     let config = match (policy, alpn) {
         (TlsPolicy::Verify, Alpn::None) => &*VERIFYING,
@@ -89,7 +92,12 @@ pub(crate) async fn connect(
     let name = ServerName::try_from(host)
         .map_err(|source| Error::ServerName { host: host.to_owned(), source })?
         .to_owned();
-    TlsConnector::from(Arc::clone(config)).connect(name, tcp).await.map_err(Error::Handshake)
+    let tls = TlsConnector::from(Arc::clone(config))
+        .connect(name, tcp)
+        .await
+        .map_err(Error::Handshake)?;
+    seen.expires_at = expiry(&tls);
+    Ok(tls)
 }
 
 /// When the DER-encoded certificate `der` expires; `None` when it does not
@@ -101,7 +109,7 @@ pub(crate) fn not_after(der: &[u8]) -> Option<Timestamp> {
 }
 
 /// When the server's certificate expires, if it sent one that parses.
-pub(crate) fn expiry(tls: &TlsStream<TcpStream>) -> Option<Timestamp> {
+fn expiry(tls: &TlsStream<TcpStream>) -> Option<Timestamp> {
     let (_, session) = tls.get_ref();
     session.peer_certificates()?.first().and_then(|cert| not_after(cert))
 }
@@ -207,6 +215,22 @@ pub(crate) mod tests {
                 )
                 .unwrap();
         TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// Accepts one plain TCP connection on 127.0.0.1 and hands it to `serve`;
+    /// yields the address and a handle to what `serve` returns.
+    pub(crate) async fn serve_once<F, Fut>(serve: F) -> (String, JoinHandle<Fut::Output>)
+    where
+        F: FnOnce(TcpStream) -> Fut + Send + 'static,
+        Fut: Future<Output: Send> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            serve(tcp).await
+        });
+        (addr, handle)
     }
 
     /// Accepts one connection on 127.0.0.1, completes the handshake with
