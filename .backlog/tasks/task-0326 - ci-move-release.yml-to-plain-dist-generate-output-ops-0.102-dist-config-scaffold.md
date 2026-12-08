@@ -1,15 +1,16 @@
 ---
 id: TASK-0326
-title: 'ci: move release.yml to plain dist generate output (ops 0.102 dist-config scaffold)'
-status: In Progress
+title: >-
+  ci: move release.yml to plain dist generate output (ops 0.102 dist-config
+  scaffold)
+status: Done
 assignee: []
-created_date: '2026-12-08 19:01'
-updated_date: '2026-12-08 20:23'
+created_date: '2026-12-08T19:01:00Z'
+updated_date: '2026-12-08T21:33:37Z'
 labels:
   - ci
   - release
 dependencies: []
-modified_files: []
 priority: medium
 ordinal: 1000
 ---
@@ -24,11 +25,10 @@ valycheck half of ops TASK-2923. Raise the ops pin to the latest 0.102.x release
 <!-- AC:BEGIN -->
 - [x] #1 mise.toml pins ops to the latest 0.102.x release
 - [x] #2 release.yml equals dist generate output and allow-dirty is gone from dist-workspace.toml
-- [ ] #3 The first release after #79 runs green end to end: the Install dist step under SHELLOPTS=pipefail from dist-build-setup.yml, and publish-deb-dist and publish-ghcr through the $/ wrappers with secrets: inherit and their permissions
+- [x] #3 The first release after #79 runs green end to end: the Install dist step under SHELLOPTS=pipefail from dist-build-setup.yml, and publish-deb-dist and publish-ghcr through the $/ wrappers with secrets: inherit and their permissions
 - [x] #4 dist plan passes
 - [x] #5 ops init --rust --release --service --check reports no unwaived drift
 - [x] #6 ops verify and ops qa pass
-
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,4 +46,5 @@ CI qa failed on the first push: the foundation-release gate (ops init --rust --r
 
 AC #3 reopened 2026-12-08: it was checked when #79 merged, but the pipefail build-setup step and the $/ publish calls with secrets: inherit only run on a real release. Close this task when valycheck's next release is green.
 
+AC #3 met 2026-12-08: release v0.4.3 (Release run 48144327505, workflow_dispatch on a57c8b7, which contains #79) ran green end to end: plan, both build-local-artifacts jobs (Make later bash steps fail on a failed pipe, then Install dist), build-global-artifacts, host, custom-publish-deb-dist, the four custom-publish-ghcr jobs, and announce.
 <!-- SECTION:NOTES:END -->
