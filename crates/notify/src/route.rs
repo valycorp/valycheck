@@ -16,7 +16,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use serde::Deserialize;
-use valycheck_core::{Interval, Labels};
+use valycheck_core::{Interval, Labels, is_label_name};
 
 /// How long a new group waits for more alerts before its first notification.
 const DEFAULT_GROUP_WAIT: Duration = Duration::from_secs(30);
@@ -267,14 +267,6 @@ impl TryFrom<String> for Matcher {
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.parse()
     }
-}
-
-/// Whether `name` is a label name: ASCII letters, digits and `_`, not
-/// starting with a digit, as in Prometheus.
-fn is_label_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let valid_start = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-    valid_start && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Why [`RouteTree::new`] or [`Alerting::new`](crate::Alerting::new)

@@ -239,13 +239,7 @@ fn a_tls_error_appears_once_in_the_chain() {
     };
     let cause = lettre.to_string();
     let err = MailerError::Tls(lettre);
-    let mut printed = err.to_string();
-    let mut source = err.source();
-    while let Some(next) = source {
-        printed.push_str(": ");
-        printed.push_str(&next.to_string());
-        source = next.source();
-    }
+    let printed = crate::error::chain(&err);
     assert_eq!(printed.matches(cause.as_str()).count(), 1, "{printed}");
 }
 
