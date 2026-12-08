@@ -1,14 +1,14 @@
 ---
 id: TASK-0008
 title: 'Phase 7: Breadth (by demand)'
-status: To Do
+status: Done
 assignee: []
-created_date: '2026-11-28 20:48'
+created_date: '2026-11-28T20:48:00Z'
+updated_date: '2026-12-08T21:36:14Z'
 labels:
   - phase-7
   - epic
 dependencies: []
-modified_files: []
 priority: low
 ordinal: 1000
 dedup_key: 'plan-E7'
@@ -22,5 +22,11 @@ Umbrella for phase 7: further notifiers, TOTP, API tokens, optional Postgres sto
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Per item
+- [x] #1 Per item
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Closed 2026-12-08: every Phase 7 item is done except TASK-0054 (chat receivers), which is parked and now stands alone.
+<!-- SECTION:NOTES:END -->
