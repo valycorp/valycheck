@@ -4,7 +4,7 @@ title: 'ci: move release.yml to plain dist generate output (ops 0.102 dist-confi
 status: In Progress
 assignee: []
 created_date: '2026-12-08 19:01'
-updated_date: '2026-12-08 19:14'
+updated_date: '2026-12-08 20:23'
 labels:
   - ci
   - release
@@ -24,7 +24,7 @@ valycheck half of ops TASK-2923. Raise the ops pin to the latest 0.102.x release
 <!-- AC:BEGIN -->
 - [x] #1 mise.toml pins ops to the latest 0.102.x release
 - [x] #2 release.yml equals dist generate output and allow-dirty is gone from dist-workspace.toml
-- [x] #3 publish-deb-dist and publish-ghcr still run after the release with their permissions
+- [ ] #3 The first release after #79 runs green end to end: the Install dist step under SHELLOPTS=pipefail from dist-build-setup.yml, and publish-deb-dist and publish-ghcr through the $/ wrappers with secrets: inherit and their permissions
 - [x] #4 dist plan passes
 - [x] #5 ops init --rust --release --service --check reports no unwaived drift
 - [x] #6 ops verify and ops qa pass
@@ -43,5 +43,7 @@ ops init --rust --release --service --check reports no drift (5 existing waivers
 ops verify: 11/11 passed. ops qa: 10/10 passed (release-check, deps, test, test-doc, sec, release-lint, test-ignored, foundation-release, msrv-install, default-features).
 
 CI qa failed on the first push: the foundation-release gate (ops init --rust --release --check) now runs dist plan and reported release.yml as drift because dist was not installed on the runner. ops 0.102's mise.toml template has no cargo-dist pin, so mise.toml now adds "github:axodotdev/cargo-dist" = "0.34.0" as a repo-owned tool (the check holds it to cargo-dist-version). This gap is upstream: the ops template should pin cargo-dist when the release config is scaffolded.
+
+AC #3 reopened 2026-12-08: it was checked when #79 merged, but the pipefail build-setup step and the $/ publish calls with secrets: inherit only run on a real release. Close this task when valycheck's next release is green.
 
 <!-- SECTION:NOTES:END -->
