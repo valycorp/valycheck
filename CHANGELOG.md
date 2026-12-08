@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.4.3](https://github.com/valycorp/valycheck/compare/9db1cccc1f0fad6285b230d7fea51c5b5fb6c51c..v0.4.3) - 2026-12-08
+#### Bug Fixes
+- (**web**) resume a UI monitor through the scheduler, in turn with a queued pause - ([9db1ccc](https://github.com/valycorp/valycheck/commit/9db1cccc1f0fad6285b230d7fea51c5b5fb6c51c)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Continuous Integration
+- (**mise**) pin cargo-dist so the release check can run dist plan - ([08155ad](https://github.com/valycorp/valycheck/commit/08155ad7a69f39c4f6bbbd49a854bde9c4a0458d)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**release**) make release.yml plain dist generate output - ([0cf04ff](https://github.com/valycorp/valycheck/commit/0cf04ffde08f76522cda41d4a644b5cfad5ffe98)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.4.2](https://github.com/valycorp/valycheck/compare/1b1f248f4fa5aa3b71b3a47c410c28b3cbac8a46..v0.4.2) - 2026-12-08
 #### Bug Fixes
 - (**alerting**) read the store again until a resync succeeds - ([ca0cf39](https://github.com/valycorp/valycheck/commit/ca0cf39b22e9211ce1700bba8375073c525d21f7)) - [@rsvalerio](https://github.com/rsvalerio)
