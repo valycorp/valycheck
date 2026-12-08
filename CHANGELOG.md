@@ -2,6 +2,36 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.4.2](https://github.com/valycorp/valycheck/compare/1b1f248f4fa5aa3b71b3a47c410c28b3cbac8a46..v0.4.2) - 2026-12-08
+#### Bug Fixes
+- (**alerting**) read the store again until a resync succeeds - ([ca0cf39](https://github.com/valycorp/valycheck/commit/ca0cf39b22e9211ce1700bba8375073c525d21f7)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**deps**) update serde_json to 1.0.157 for RUSTSEC-2026-0649, 0650 and 0659 - ([c007938](https://github.com/valycorp/valycheck/commit/c007938aafe6e944f7582c7ee08da9f5f1efbf7b)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**notify**) return from set_routes once the alerts are regrouped - ([3ddeff8](https://github.com/valycorp/valycheck/commit/3ddeff8980067be5a41519a6ef08638a3de518ff)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**reload**) drop removed receivers and publish status pages and receivers to the web - ([221523f](https://github.com/valycorp/valycheck/commit/221523f7f164e048db6d85e3868b3e30d5bc1798)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) make SQLite's admin password-hash check case sensitive, like the store's - ([1122699](https://github.com/valycorp/valycheck/commit/11226993e6be62cbb9ea344c1add27372aa565fa)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) store a UI pause again once the monitor's task has stopped - ([d3a6a2f](https://github.com/valycorp/valycheck/commit/d3a6a2f1eaa3fc1af1ab2023ce4e0b8eee521762)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) zeroize the metrics token copy held in web state - ([688caac](https://github.com/valycorp/valycheck/commit/688caac76f2ab4310f0a84de820a6d59d1e0e1cd)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Performance Improvements
+- (**web**) share one snapshot read across list subscribers lagging together - ([36f6425](https://github.com/valycorp/valycheck/commit/36f64250f7ae79ec21209d5aee25f3d9bf6128d7)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Documentation
+- (**backup**) say only a killed process leaves a scheduled backup's .partial file - ([0341393](https://github.com/valycorp/valycheck/commit/034139338c5f7db71ea6952066d07cc1aec35e4b)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Tests
+- (**notify**) reach the dispatcher deadline's overflow fallbacks through a free deadline fn - ([b4c3cb5](https://github.com/valycorp/valycheck/commit/b4c3cb5d599125519f11158a4066c0c579b7f534)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) make the schema's checks refuse rows written past the store, on both backends - ([12f5867](https://github.com/valycorp/valycheck/commit/12f5867d538dc5811c3a6a81f8cd0cdaaa042e77)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Refactoring
+- (**store**) move open_store and open_existing_sqlite into a store module - ([b3089ae](https://github.com/valycorp/valycheck/commit/b3089aecacea1ad00add9ddfb749c50beb8d72f1)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) close code-review wave 44 - ([143ab4e](https://github.com/valycorp/valycheck/commit/143ab4e591b48bb8c3df8728632bf1c52f5cce96)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) triage TASK-0324 into code-review wave 44 - ([56a3b70](https://github.com/valycorp/valycheck/commit/56a3b7083f8fc4d8fba8204ba16a3727b0bc8768)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 42 - ([0be4bad](https://github.com/valycorp/valycheck/commit/0be4bad66418ceab0f6f4258327d5058b7ff2247)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 39 - ([320036a](https://github.com/valycorp/valycheck/commit/320036accd721e6ddf1dd90454e6c3915229c0c4)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 40 - ([7ed6942](https://github.com/valycorp/valycheck/commit/7ed6942893065153f56fa7ffd087702eee0868e1)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 43 - ([16f9db2](https://github.com/valycorp/valycheck/commit/16f9db2df0948a276cd1a55b3b0d0925757ddf98)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 41 - ([6635a6c](https://github.com/valycorp/valycheck/commit/6635a6c36c538af9533ba7747c78d90ba1ed03d2)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) triage TASK-0309..0318 into code-review waves 39-43 - ([1b1f248](https://github.com/valycorp/valycheck/commit/1b1f248f4fa5aa3b71b3a47c410c28b3cbac8a46)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.4.1](https://github.com/valycorp/valycheck/compare/d2fd198713a18dbe3fdaa7def950f245ea40b013..v0.4.1) - 2026-12-06
 #### Bug Fixes
 - (**alerting**) retry a transition whose monitor cannot be read instead of dropping it - ([9284b1b](https://github.com/valycorp/valycheck/commit/9284b1bffacd643256009dca34d1d7cf20fe2c18)) - [@rsvalerio](https://github.com/rsvalerio)
