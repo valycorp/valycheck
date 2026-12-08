@@ -95,18 +95,6 @@ impl StatusRange {
     /// section 15).
     pub const MAX_CODE: u16 = 599;
 
-    /// The lowest code in the range.
-    #[must_use = "reading the lower bound has no effect on its own"]
-    pub const fn lo(self) -> u16 {
-        self.lo
-    }
-
-    /// The highest code in the range.
-    #[must_use = "reading the upper bound has no effect on its own"]
-    pub const fn hi(self) -> u16 {
-        self.hi
-    }
-
     /// Whether `code` is in the range.
     #[must_use = "a status code never compared with the range is never judged"]
     pub const fn contains(self, code: u16) -> bool {

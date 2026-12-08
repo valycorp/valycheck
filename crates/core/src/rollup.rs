@@ -176,9 +176,7 @@ impl Rollup {
     #[must_use = "computing the average latency does not record it"]
     pub fn avg_latency(&self) -> Option<Duration> {
         let nanos = self.latency_total.as_nanos().checked_div(u128::from(self.latency.len()))?;
-        let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
-        let subsec = u32::try_from(nanos % 1_000_000_000).ok()?;
-        Some(Duration::new(secs, subsec))
+        Some(Duration::from_nanos_u128(nanos))
     }
 
     /// The 95th-percentile latency of the up beats; see

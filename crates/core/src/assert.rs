@@ -1,6 +1,6 @@
 //! Evaluating [`Assertion`]s against what an HTTP check received.
 
-use std::{cmp::Ordering, fmt, time::Duration};
+use std::{cell::OnceCell, cmp::Ordering, fmt, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
@@ -40,34 +40,30 @@ impl fmt::Display for DownReason {
 
 impl std::error::Error for DownReason {}
 
-/// The first assertion a response failed, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssertionFailure<'a> {
-    /// The assertion that failed.
-    pub assertion: &'a Assertion,
-    /// Why, for the beat message: `"status 503 not in 2xx"`.
-    pub reason: String,
-}
-
-impl fmt::Display for AssertionFailure<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.reason)
+impl From<DownReason> for String {
+    fn from(reason: DownReason) -> Self {
+        reason.0
     }
 }
 
-/// The first of `assertions`, in order, that `response` fails, or `None`
-/// when it meets them all. `now` is the time certificate expiry is measured
-/// from.
-#[must_use = "a failure left unread lets a failing response count as up"]
-pub fn first_failure<'a>(
-    assertions: &'a [Assertion],
+/// The body parsed as JSON, once for all the assertions on one response;
+/// `None` inside when it is not JSON.
+type ParsedBody = OnceCell<Option<Value>>;
+
+/// Whether `response` meets every one of `assertions`; the error is why the
+/// first of them, in order, does not. `now` is the time certificate expiry is
+/// measured from. The body is parsed as JSON at most once.
+///
+/// # Errors
+///
+/// The reason of the first assertion the response fails.
+pub fn first_failure(
+    assertions: &[Assertion],
     response: &HttpResponse,
     now: Timestamp,
-) -> Option<AssertionFailure<'a>> {
-    assertions.iter().find_map(|assertion| {
-        let reason = assertion.evaluate(response, now).err()?.to_string();
-        Some(AssertionFailure { assertion, reason })
-    })
+) -> Result<(), DownReason> {
+    let json = ParsedBody::new();
+    assertions.iter().try_for_each(|assertion| assertion.judge(response, now, &json))
 }
 
 impl Assertion {
@@ -92,6 +88,16 @@ impl Assertion {
     ///
     /// The reason, when the response does not meet the assertion.
     pub fn evaluate(&self, response: &HttpResponse, now: Timestamp) -> Result<(), DownReason> {
+        self.judge(response, now, &ParsedBody::new())
+    }
+
+    /// [`evaluate`](Self::evaluate), reading the body as JSON from `json`.
+    fn judge(
+        &self,
+        response: &HttpResponse,
+        now: Timestamp,
+        json: &ParsedBody,
+    ) -> Result<(), DownReason> {
         let down = |reason: String| -> Result<(), DownReason> { Err(DownReason::new(reason)) };
         match self {
             Self::Status(range) if range.contains(response.status) => Ok(()),
@@ -103,7 +109,8 @@ impl Assertion {
             }
             Self::BodyNotContains(_) => Ok(()),
             Self::JsonPointer { pointer, op, value } => {
-                json_pointer(&response.body, pointer, *op, value)
+                let json = json.get_or_init(|| serde_json::from_slice(&response.body).ok());
+                json_pointer(json.as_ref(), pointer, *op, value)
             }
             Self::ResponseTime { max } if response.elapsed <= max.as_duration() => Ok(()),
             Self::ResponseTime { max } => down(format!(
@@ -134,13 +141,12 @@ fn contains(body: &[u8], text: &str) -> bool {
 }
 
 fn json_pointer(
-    body: &[u8],
+    json: Option<&Value>,
     pointer: &JsonPointer,
     op: Cmp,
     expected: &Value,
 ) -> Result<(), DownReason> {
-    let json: Value =
-        serde_json::from_slice(body).map_err(|_| DownReason::new("body is not JSON"))?;
+    let json = json.ok_or_else(|| DownReason::new("body is not JSON"))?;
     let actual = json
         .pointer(pointer.as_str())
         .ok_or_else(|| DownReason::new(format!("no JSON value at {pointer}")))?;
@@ -157,8 +163,7 @@ const MAX_SHOWN: usize = 256;
 fn shown(value: &Value) -> String {
     let mut text = value.to_string();
     if text.len() > MAX_SHOWN {
-        let end = (0..=MAX_SHOWN).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
-        text.truncate(end);
+        text.truncate(text.floor_char_boundary(MAX_SHOWN));
         text.push('…');
     }
     text
@@ -166,7 +171,12 @@ fn shown(value: &Value) -> String {
 
 /// Whether `actual op expected` holds; the error is why not, naming the value
 /// `subject`: `/status is "down", expected == "ok"`.
-fn compare(subject: &str, op: Cmp, actual: &Value, expected: &Value) -> Result<(), DownReason> {
+fn compare(
+    subject: impl fmt::Display,
+    op: Cmp,
+    actual: &Value,
+    expected: &Value,
+) -> Result<(), DownReason> {
     let symbol = symbol(op);
     match holds(op, actual, expected) {
         Some(true) => Ok(()),
@@ -190,7 +200,7 @@ impl SnmpExpect {
     ///
     /// The reason, when the value does not meet the expectation.
     pub fn evaluate(&self, oid: &Oid, actual: &Value) -> Result<(), DownReason> {
-        compare(&oid.to_string(), self.op, actual, &self.value)
+        compare(oid, self.op, actual, &self.value)
     }
 }
 
@@ -493,11 +503,10 @@ mod tests {
             Assertion::BodyContains("ok".to_owned()),
             Assertion::BodyNotContains("error".to_owned()),
         ];
-        assert_eq!(first_failure(&assertions, &response("ok"), now()), None);
-        let failure = first_failure(&assertions, &response("error"), now()).unwrap();
-        assert_eq!(failure.assertion, &assertions[1]);
+        assert_eq!(first_failure(&assertions, &response("ok"), now()), Ok(()));
+        let failure = first_failure(&assertions, &response("error"), now()).unwrap_err();
         assert_eq!(failure.to_string(), r#"body does not contain "ok""#);
-        assert_eq!(first_failure(&[], &response(""), now()), None);
+        assert_eq!(first_failure(&[], &response(""), now()), Ok(()));
     }
 
     #[test]

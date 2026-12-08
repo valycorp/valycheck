@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::BTreeMap, fmt, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 use serde::Deserialize;
 
@@ -12,16 +12,27 @@ pub type Labels = BTreeMap<String, String>;
 /// alerts, `monitor`, `kind` and `state` on `/metrics/monitors`.
 pub const RESERVED_LABELS: [&str; 4] = ["alertname", "kind", "monitor", "state"];
 
+/// Whether `name` is already a Prometheus label name: ASCII letters, digits
+/// and `_`, not empty and not starting with a digit.
+#[must_use = "checking a name has no effect on its own"]
+pub fn is_label_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let valid_start = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    valid_start && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// `name` as a Prometheus label name: every character but ASCII letters,
 /// digits and `_` becomes `_`, and a leading digit (or an empty name) gets a
 /// `_` in front.
+///
+/// A name that [`is_label_name`] accepts comes back as it is.
 #[must_use = "the sanitized name is returned; `name` itself is not changed"]
 pub fn label_name(name: &str) -> Cow<'_, str> {
-    let valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let starts_well = name.chars().next().is_some_and(|c| !c.is_ascii_digit());
-    if starts_well && name.chars().all(valid) {
+    if is_label_name(name) {
         return Cow::Borrowed(name);
     }
+    let valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let starts_well = name.chars().next().is_some_and(|c| !c.is_ascii_digit());
     let mut out = String::with_capacity(name.len().saturating_add(1));
     if !starts_well {
         out.push('_');
@@ -154,10 +165,7 @@ pub struct MonitorParts {
 }
 
 /// The shortest interval a monitor may run at.
-pub const MIN_INTERVAL: Duration = MIN.as_duration();
-
-/// [`MIN_INTERVAL`] as an [`Interval`], to say it in a message.
-const MIN: Interval = Interval::from_secs(1);
+pub const MIN_INTERVAL: Interval = Interval::from_secs(1);
 
 impl Monitor {
     /// The monitor `parts` describe, once they meet its rules: the name is
@@ -175,8 +183,8 @@ impl Monitor {
         if name.trim().is_empty() {
             return Err(RuleError::new("monitor name must not be blank"));
         }
-        if interval.as_duration() < MIN_INTERVAL {
-            let message = format!("interval {interval} is below the minimum of {MIN}");
+        if interval < MIN_INTERVAL {
+            let message = format!("interval {interval} is below the minimum of {MIN_INTERVAL}");
             return Err(RuleError::new(message));
         }
         check_labels(&labels)?;
@@ -510,7 +518,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             Monitor::new(parts).map(|m| m.interval()).map_err(|rule| rule.to_string())
         };
         assert_eq!(build(&|_| {}), Ok(Interval::from_secs(30)));
-        assert_eq!(build(&|p| p.interval = MIN), Ok(MIN));
+        assert_eq!(build(&|p| p.interval = MIN_INTERVAL), Ok(MIN_INTERVAL));
         assert_eq!(
             build(&|p| p.interval = "500ms".parse().unwrap()),
             Err("interval 500ms is below the minimum of 1s".to_owned())
@@ -579,7 +587,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             "[[monitor]]\nname = \"db\"\ninterval = \"30s\"\ncheck = { postgres = { url = \"mysql://db\" } }",
             &["URL `mysql://db` must start with `postgres://`"],
         );
-        assert_eq!(parse_one(&monitor(&MIN.to_string(), "")).interval, MIN);
+        assert_eq!(parse_one(&monitor(&MIN_INTERVAL.to_string(), "")).interval, MIN_INTERVAL);
     }
 
     #[test]

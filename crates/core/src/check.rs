@@ -101,8 +101,9 @@ impl Check {
 }
 
 /// The timeout of a check that does not set one, whatever its kind: 10
-/// seconds. Each kind's `DEFAULT_TIMEOUT` is this.
-const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
+/// seconds. Each kind's `DEFAULT_TIMEOUT` is this, and so is the deadline of
+/// a kind that has no `timeout` of its own.
+pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
 
 /// The serde default of every kind's `timeout`.
 const fn default_timeout() -> Interval {
