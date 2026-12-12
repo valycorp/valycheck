@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{TlsPolicy, default_timeout};
+use super::{Host, TlsPolicy, default_timeout};
 use crate::{Interval, RuleError};
 
 /// An SMTP server that greets with `220` and accepts `EHLO`, then `QUIT`.
@@ -18,7 +18,7 @@ use crate::{Interval, RuleError};
 pub struct SmtpCheck {
     /// The server's host name or IP address, also the name its certificate
     /// is checked against.
-    pub host: String,
+    pub host: Host,
     /// The port; by default 587 with STARTTLS, 465 with TLS and 25 without.
     pub port: Option<u16>,
     /// How the connection is secured and its certificate judged; STARTTLS
@@ -120,7 +120,7 @@ impl SmtpTls {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SmtpDef {
-    host: String,
+    host: Host,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
     #[serde(default)]

@@ -239,7 +239,7 @@ async fn follow(
     left: impl Fn() -> Duration,
     failed: impl Fn(reqwest::Error) -> Error + Copy,
 ) -> Result<Response, Error> {
-    let headers = header_map(&check.headers).map_err(Error::Header)?;
+    let headers = header_map(check.headers()).map_err(Error::Header)?;
     let request = client.request(method.clone(), check.url()).headers(headers.clone());
     let mut response = request.timeout(left()).send().await.map_err(failed)?;
     // The URL the check names, as reqwest parsed it for the first request.
@@ -471,15 +471,8 @@ pub(crate) mod tests {
             vec![Assertion::BodyContains("POST hello".into())],
         );
         check.method = Method::Post;
-        check.headers.insert("X-Probe".into(), "hello".into());
+        check.set_headers([("X-Probe".into(), "hello".into())].into()).unwrap();
         assert_eq!(run(&check).await.verdict, Verdict::Up);
-    }
-
-    #[tokio::test]
-    async fn invalid_header_is_down() {
-        let mut check = check("http://127.0.0.1:1/".into(), Vec::new());
-        check.headers.insert("bad header".into(), "x".into());
-        assert!(reason(&run(&check).await).starts_with("invalid header name"));
     }
 
     #[tokio::test]
@@ -495,7 +488,7 @@ pub(crate) mod tests {
             format!("http://{addr}/redirect-echo"),
             vec![Assertion::BodyContains("GET hello".into())],
         );
-        check.headers.insert("X-Probe".into(), "hello".into());
+        check.set_headers([("X-Probe".into(), "hello".into())].into()).unwrap();
         assert_eq!(run(&check).await.verdict, Verdict::Up);
     }
 
@@ -507,7 +500,7 @@ pub(crate) mod tests {
             vec![Assertion::BodyContains("GET hello".into())],
         );
         check.method = Method::Post;
-        check.headers.insert("X-Probe".into(), "hello".into());
+        check.set_headers([("X-Probe".into(), "hello".into())].into()).unwrap();
         assert_eq!(run(&check).await.verdict, Verdict::Up);
     }
 
@@ -544,8 +537,8 @@ pub(crate) mod tests {
         let addr = serve_app(app).await;
 
         let mut away = check(format!("http://{addr}/away"), Vec::new());
-        away.headers.insert("X-Api-Key".into(), "s3cret".into());
-        away.headers.insert("Authorization".into(), "Bearer s3cret".into());
+        let secrets = [("X-Api-Key", "s3cret"), ("Authorization", "Bearer s3cret")];
+        away.set_headers(secrets.map(|(k, v)| (k.to_owned(), v.to_owned())).into()).unwrap();
         assert_eq!(reason(&run(&away).await), "status 303 not in 2xx");
         away.assertions = vec![status("3xx")];
         assert_eq!(run(&away).await.verdict, Verdict::Up);
@@ -569,8 +562,8 @@ pub(crate) mod tests {
         let mut away =
             check(format!("http://{addr}/away"), vec![Assertion::BodyContains("elsewhere".into())]);
         away.follow_redirects = FollowRedirects::AnyHost;
-        away.headers.insert("X-Api-Key".into(), "s3cret".into());
-        away.headers.insert("Authorization".into(), "Bearer s3cret".into());
+        let secrets = [("X-Api-Key", "s3cret"), ("Authorization", "Bearer s3cret")];
+        away.set_headers(secrets.map(|(k, v)| (k.to_owned(), v.to_owned())).into()).unwrap();
         let outcome = run(&away).await;
         assert_eq!(outcome.verdict, Verdict::Up, "{outcome:?}");
         let seen = seen.lock().unwrap().clone();

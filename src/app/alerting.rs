@@ -555,7 +555,7 @@ mod tests {
             labels: Labels::new(),
             source: Source::File,
             badges: false,
-            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
+            check: Check::Tcp(TcpCheck { host: "127.0.0.1".parse().unwrap(), port: 9 }),
         })
         .unwrap();
         store.insert_monitor(&monitor).await.unwrap();

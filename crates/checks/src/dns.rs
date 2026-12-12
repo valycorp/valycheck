@@ -234,7 +234,7 @@ mod tests {
 
     fn check(server: SocketAddr, name: &str, record: RecordType, expected: &[&str]) -> DnsCheck {
         DnsCheck {
-            name: name.into(),
+            name: name.parse().unwrap(),
             record,
             resolver: Some(server),
             expected: expected.iter().map(|&value| value.to_owned()).collect(),

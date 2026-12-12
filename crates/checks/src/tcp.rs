@@ -35,7 +35,7 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(300);
 
     fn check(addr: SocketAddr) -> TcpCheck {
-        TcpCheck { host: addr.ip().to_string(), port: addr.port() }
+        TcpCheck { host: addr.ip().to_string().parse().unwrap(), port: addr.port() }
     }
 
     #[tokio::test]

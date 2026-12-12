@@ -304,7 +304,7 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
             check: Check::Http({
                 let mut http = HttpCheck::new("https://api.example.com/health".to_owned()).unwrap();
                 http.method = Method::Get;
-                http.headers = BTreeMap::new();
+                http.set_headers(BTreeMap::new()).unwrap();
                 http.timeout = "10s".parse().unwrap();
                 http.tls = TlsPolicy::Verify;
                 http.follow_redirects = FollowRedirects::SameHost;
@@ -553,7 +553,7 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
             labels: label.map(|l| (l.to_owned(), "x".to_owned())).into_iter().collect(),
             source: Source::Ui,
             badges: false,
-            check: Check::Tcp(crate::TcpCheck { host: "h".to_owned(), port: 1 }),
+            check: Check::Tcp(crate::TcpCheck { host: "h".parse().unwrap(), port: 1 }),
         };
         for (interval, name, label, error) in [
             ("500ms", "api", None, "interval 500ms is below the minimum of 1s"),

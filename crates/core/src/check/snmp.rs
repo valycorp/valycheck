@@ -2,6 +2,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
+use super::Host;
 use crate::{Cmp, ParseError};
 
 /// An SNMP v2c `GET` of `oid` from the agent at `host:port`: up when the
@@ -17,7 +18,7 @@ use crate::{Cmp, ParseError};
 #[serde(deny_unknown_fields)]
 pub struct SnmpCheck {
     /// The agent's host name or IP address.
-    pub host: String,
+    pub host: Host,
     /// The agent's UDP port; 161 when left out.
     #[serde(default = "default_snmp_port")]
     pub port: u16,

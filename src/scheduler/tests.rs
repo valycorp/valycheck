@@ -162,14 +162,14 @@ fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
         labels: Labels::new(),
         source: Source::File,
         badges: false,
-        check: Check::Tcp(TcpCheck { host: host.to_owned(), port: 80 }),
+        check: Check::Tcp(TcpCheck { host: host.parse().unwrap(), port: 80 }),
     })
     .unwrap()
 }
 
 fn host(call: &Call) -> &str {
     match &call.check {
-        Check::Tcp(tcp) => &tcp.host,
+        Check::Tcp(tcp) => tcp.host.as_str(),
         other => panic!("runner called for {other:?}"),
     }
 }

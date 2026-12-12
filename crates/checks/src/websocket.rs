@@ -349,21 +349,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_invalid_header_is_down_without_its_value() {
-        let addr = serve().await;
-        let bad_name =
-            with_headers(format!("ws://{addr}/silent"), None, None, &[("bad header", "x")]);
-        assert!(reason(&run(&bad_name).await).starts_with("invalid header name \"bad header\""));
-
-        let headers = [("Authorization", "s3cret\nmore")];
-        let bad_value = with_headers(format!("ws://{addr}/silent"), None, None, &headers);
-        let outcome = run(&bad_value).await;
-        let reason = reason(&outcome);
-        assert!(reason.starts_with("invalid value for header \"Authorization\""), "{reason}");
-        assert!(!reason.contains("s3cret"), "{reason}");
-    }
-
-    #[tokio::test]
     async fn a_close_before_the_reply_is_down() {
         let addr = serve().await;
         let outcome = run(&check(format!("ws://{addr}/close"), Some("hi"), Some("x"))).await;

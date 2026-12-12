@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use super::{TlsPolicy, default_timeout, redact::header_names, redact_url, url_scheme};
+use super::{
+    TlsPolicy, default_timeout, header_rules, redact::header_names, redact_url, url_host,
+    url_scheme,
+};
 use crate::{Assertion, Interval, RuleError};
 
 /// An HTTP(S) request whose response must meet every assertion.
@@ -11,8 +14,10 @@ use crate::{Assertion, Interval, RuleError};
 /// [`redact_url`] does. Header values often carry one too (`Authorization`),
 /// so [`fmt::Debug`] shows only their names.
 ///
-/// The URL is set only through [`HttpCheck::new`], deserializing included,
-/// so it is always `http://` or `https://`.
+/// The URL is set only through [`HttpCheck::new`] and the headers only
+/// through [`HttpCheck::set_headers`], deserializing included, so the URL
+/// is always `http://` or `https://` with a host, and every header can be
+/// sent.
 ///
 /// [`Serialize`] writes the URL and the headers in clear: that is the form the store keeps, and
 /// it is the one use a check's serialization is for (see the decision on
@@ -23,8 +28,7 @@ pub struct HttpCheck {
     url: String,
     /// The request method; `GET` when left out.
     pub method: Method,
-    /// Extra request headers.
-    pub headers: BTreeMap<String, String>,
+    headers: BTreeMap<String, String>,
     /// How long to wait for the response; 10 seconds when left out.
     pub timeout: Interval,
     /// Whether to verify the server's certificate; verified when left out.
@@ -45,9 +49,11 @@ impl HttpCheck {
     ///
     /// # Errors
     ///
-    /// `url` is not `http://` or `https://` (shown as [`redact_url`] does).
+    /// `url` is not `http://` or `https://`, or names no host (shown as
+    /// [`redact_url`] does).
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, &["http", "https"])?;
+        url_host(&url)?;
         Ok(Self {
             url,
             method: Method::default(),
@@ -63,6 +69,25 @@ impl HttpCheck {
     #[must_use = "reading the URL has no effect on its own"]
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Extra request headers.
+    #[must_use = "reading the headers has no effect on its own"]
+    pub const fn headers(&self) -> &BTreeMap<String, String> {
+        &self.headers
+    }
+
+    /// Replaces the extra request headers with `headers`.
+    ///
+    /// # Errors
+    ///
+    /// A header name is not an RFC 9110 token, or a value holds a control
+    /// character other than tab (CR, LF and NUL among them). The error names
+    /// the header, never its value. The headers are left as they were.
+    pub fn set_headers(&mut self, headers: BTreeMap<String, String>) -> Result<(), RuleError> {
+        header_rules(&headers)?;
+        self.headers = headers;
+        Ok(())
     }
 }
 
@@ -90,7 +115,10 @@ impl TryFrom<HttpDef> for HttpCheck {
 
     fn try_from(def: HttpDef) -> Result<Self, Self::Error> {
         let HttpDef { url, method, headers, timeout, tls, follow_redirects, assertions } = def;
-        Ok(Self { method, headers, timeout, tls, follow_redirects, assertions, ..Self::new(url)? })
+        let mut check =
+            Self { method, timeout, tls, follow_redirects, assertions, ..Self::new(url)? };
+        check.set_headers(headers)?;
+        Ok(check)
     }
 }
 

@@ -351,7 +351,7 @@ pub(crate) mod tests {
             labels: Labels::from([("env".to_owned(), "prod".to_owned())]),
             source: Source::File,
             badges: false,
-            check: Check::Tcp(TcpCheck { host: "db.internal".to_owned(), port: 5432 }),
+            check: Check::Tcp(TcpCheck { host: "db.internal".parse().unwrap(), port: 5432 }),
         })
         .unwrap()
     }
@@ -368,7 +368,8 @@ pub(crate) mod tests {
             check: Check::Http({
                 let mut http = HttpCheck::new("https://example.com".to_owned()).unwrap();
                 http.method = Method::Head;
-                http.headers = BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]);
+                http.set_headers(BTreeMap::from([("Accept".to_owned(), "text/html".to_owned())]))
+                    .unwrap();
                 http.timeout = "5s".parse().unwrap();
                 http.tls = TlsPolicy::Insecure;
                 http.follow_redirects = FollowRedirects::AnyHost;

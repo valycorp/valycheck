@@ -2,7 +2,7 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{Deserialize, Serialize};
 
-use super::{TlsPolicy, default_timeout, redact_url, url_scheme};
+use super::{TlsPolicy, default_timeout, redact_url, url_host, url_scheme};
 use crate::{Interval, RuleError};
 
 /// A database engine a [`DatabaseCheck`] connects to, which names the URL
@@ -165,10 +165,11 @@ impl RedisCheck {
     ///
     /// # Errors
     ///
-    /// `url` is not `redis://` or `rediss://`; the error shows it as
-    /// [`redact_url`] does.
+    /// `url` is not `redis://` or `rediss://`, or names no host; the error
+    /// shows it as [`redact_url`] does.
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, &["redis", "rediss"])?;
+        url_host(&url)?;
         Ok(Self { url, timeout: Self::DEFAULT_TIMEOUT, tls: TlsPolicy::Verify })
     }
 

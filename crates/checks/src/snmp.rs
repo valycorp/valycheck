@@ -639,7 +639,7 @@ mod tests {
 
     fn check(addr: SocketAddr, expect: Option<SnmpExpect>) -> SnmpCheck {
         SnmpCheck {
-            host: addr.ip().to_string(),
+            host: addr.ip().to_string().parse().unwrap(),
             port: addr.port(),
             community: "public".to_owned(),
             oid: oid("1.3.6.1.2.1.2.2.1.8.1"),
