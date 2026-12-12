@@ -220,11 +220,12 @@ async fn create(
 }
 
 /// `GET /monitors/{id}/edit`: the form filled in; read-only for a file
-/// monitor.
+/// monitor. Never stored: it shows the check's credentials and a push
+/// monitor's token in the clear.
 async fn edit_page(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Markup, Failure> {
+) -> Result<Response, Failure> {
     let id = MonitorId::new(id);
     let monitor = load(&state, &id).await?;
     let paused = is_paused(&state, &id).await?;
@@ -236,7 +237,7 @@ async fn edit_page(
         paused,
         push_url: push_url(&state, &monitor),
     };
-    Ok(monitor_form::edit_page(&edit, None))
+    Ok(views::no_store(monitor_form::edit_page(&edit, None)))
 }
 
 /// `POST /monitors/{id}/edit`: replaces a UI monitor and restarts it. A
@@ -256,7 +257,7 @@ async fn update(
     let show_again = |form: &MonitorForm, error: &FormError| {
         let push_url = push_url(&state, &stored);
         let edit = Edit { id: &id, form, source: stored.source, paused, push_url };
-        invalid(monitor_form::edit_page(&edit, Some(&error_flash(error))))
+        views::no_store(invalid(monitor_form::edit_page(&edit, Some(&error_flash(error)))))
     };
     let form = match MonitorForm::from_pairs(pairs) {
         Ok(form) => form,

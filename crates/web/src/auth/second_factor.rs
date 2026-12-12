@@ -194,18 +194,20 @@ async fn account(
 }
 
 /// `GET /account`: the admin's account, with the second factor's state.
+/// Never stored: while a key is being enrolled it shows the key.
 async fn account_page(
     State(state): State<AppState>,
     session: Session,
 ) -> Result<Response, Failure> {
-    Ok(account(&state, &session, None).await?.into_response())
+    Ok(views::no_store(account(&state, &session, None).await?))
 }
 
-/// `422` with the account page and `message` as an error.
+/// `422` with the account page and `message` as an error, never stored
+/// since it may show the key being enrolled.
 async fn refused(state: &AppState, session: &Session, message: &str) -> Result<Response, Failure> {
     let flash = Flash::new(FlashKind::Error, message);
     let page = account(state, session, Some(&flash)).await?;
-    Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+    Ok(views::no_store((StatusCode::UNPROCESSABLE_ENTITY, page)))
 }
 
 /// `POST /account/totp/enrol`: a new key to set up, kept in the session

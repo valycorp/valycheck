@@ -216,7 +216,10 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     let response = app.post("/account/totp/enrol", "", Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/account");
-    let page = body(app.get("/account", Some(&cookie)).await).await;
+    let response = app.get("/account", Some(&cookie)).await;
+    // The key is on the page, so the browser keeps no copy of it.
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let page = body(response).await;
     assert!(page.contains("otpauth://totp/valycheck:admin?secret="), "{page}");
     assert!(page.contains("<svg"), "{page}");
     let secret = enrolled_key(&page);
@@ -227,6 +230,7 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     let wrong = format!("code={}", wrong_code(&secret));
     let response = app.post("/account/totp/confirm", &wrong, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert!(app.store.totp().await.unwrap().is_none());
 
     let right = format!("code={}", code(&secret, now()));

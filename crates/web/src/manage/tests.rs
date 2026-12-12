@@ -294,12 +294,21 @@ async fn a_push_monitor_gets_a_random_token_and_shows_its_url() {
     assert!(push.token().bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(push.grace, Some("5m".parse().unwrap()));
 
-    let html = body(app.get(&format!("/monitors/{}/edit", monitor.id)).await).await;
+    let response = app.get(&format!("/monitors/{}/edit", monitor.id)).await;
+    // The token is on the page, so the browser keeps no copy of it.
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let html = body(response).await;
     assert!(html.contains(&format!("https://status.example.com/push/{}", push.token())), "{html}");
+
+    // Shown again after a mistake, it is not stored either.
+    let path = format!("/monitors/{}/edit", monitor.id);
+    let wrong = [("kind", "push"), ("name", "cron"), ("interval", "often"), ("grace", "")];
+    let response = app.post_fields(&path, &wrong).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     // Editing keeps the token; a second monitor gets another.
     let edit = [("kind", "push"), ("name", "cron"), ("interval", "2h"), ("grace", "")];
-    let path = format!("/monitors/{}/edit", monitor.id);
     assert_eq!(app.post_fields(&path, &edit).await.status(), StatusCode::SEE_OTHER);
     let edited = app.only_monitor().await;
     assert_eq!(
