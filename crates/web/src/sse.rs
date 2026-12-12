@@ -43,7 +43,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use axum::extract::{Query, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -86,9 +86,8 @@ impl LiveRows {
     /// `beat`'s slot, made empty and kept, dropping the oldest beyond
     /// [`RECENT_BEATS`], on first use.
     fn slot(&self, beat: &Beat) -> Slot {
-        // A panic cannot leave the queue half-changed: every change is one
-        // push or pop.
-        let mut recent = self.beats.lock().unwrap_or_else(PoisonError::into_inner);
+        #[expect(clippy::expect_used, reason = "a poisoned queue must not serve rows")]
+        let mut recent = self.beats.lock().expect("live rows mutex poisoned");
         let found = recent.iter().find(|((id, at), _)| *at == beat.at && *id == beat.monitor);
         if let Some((_, slot)) = found {
             return Arc::clone(slot);
@@ -121,8 +120,8 @@ impl LiveRows {
         F: Future<Output = valycheck_store::Result<Snapshot>>,
     {
         let in_flight = {
-            // A panic cannot leave the handle half-changed: it is one store.
-            let mut current = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+            #[expect(clippy::expect_used, reason = "a poisoned handle must not serve a snapshot")]
+            let mut current = self.snapshot.lock().expect("live rows snapshot mutex poisoned");
             match current.upgrade() {
                 Some(cell) if !cell.initialized() => cell,
                 _ => {
