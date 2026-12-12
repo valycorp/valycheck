@@ -102,6 +102,9 @@ pub struct AppState {
     /// The monitor list's rows rendered for recent beats, shared by every
     /// subscriber of the live list ([`sse::LiveRows`]).
     live_rows: Arc<sse::LiveRows>,
+    /// The public badges drawn recently, served for a short while
+    /// ([`badge::BadgeCache`]).
+    badges: Arc<badge::BadgeCache>,
     /// Told about every monitor the web adds, changes or deletes; without
     /// one, changes reach the scheduler when it next starts.
     control: Option<Arc<dyn MonitorControl>>,
@@ -151,6 +154,7 @@ impl AppState {
             push: Arc::new(push::NoPushes),
             events,
             live_rows: Arc::default(),
+            badges: Arc::default(),
             control: None,
             base_url: None,
             trusted_proxies: Arc::new([]),
