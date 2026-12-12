@@ -1119,7 +1119,7 @@ async fn a_file_monitor_that_could_not_be_stored_is_added_by_the_next_reload() {
         labels: Labels::new(),
         source: Source::Ui,
         badges: false,
-        check: Check::Tcp(TcpCheck { host: "c.test".to_owned(), port: 80 }),
+        check: Check::Tcp(TcpCheck { host: "c.test".parse().unwrap(), port: 80 }),
     })
     .unwrap();
     store.insert_monitor(&squatter).await.unwrap();
