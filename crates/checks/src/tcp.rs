@@ -13,7 +13,7 @@ use crate::{quote, up, within};
 /// Connects to the check's `host:port`, resolving the host first, and closes
 /// the connection at once. Up when the handshake completes within `timeout`.
 pub(crate) async fn run(check: &TcpCheck, timeout: Duration) -> Outcome {
-    let what = format!("connecting to {}", quote::address(&check.host, check.port));
+    let what = format!("connecting to {}", quote::address(check.host.as_str(), check.port));
     let start = Instant::now();
     let connect = TcpStream::connect((check.host.as_str(), check.port));
     within(timeout, Some(&what), connect).await.map_or_else(identity, |_stream| up(start.elapsed()))
@@ -52,7 +52,7 @@ mod tests {
     #[tokio::test]
     async fn an_ipv6_target_is_named_in_brackets() {
         let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-        let outcome = run(&TcpCheck { host: "::1".to_owned(), port }, SHORT).await;
+        let outcome = run(&TcpCheck { host: "::1".parse().unwrap(), port }, SHORT).await;
         let reason = reason(&outcome);
         assert!(reason.starts_with(&format!("connecting to [::1]:{port} ")), "{reason}");
     }
