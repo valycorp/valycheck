@@ -28,8 +28,17 @@ impl Interval {
         (printable && !duration.is_zero()).then_some(Self(duration))
     }
 
-    /// A whole number of seconds; `secs` must not be zero.
+    /// A whole number of seconds, from 1 to `i64::MAX` (the longest
+    /// interval that prints).
+    ///
+    /// # Panics
+    ///
+    /// `secs` is zero or over `i64::MAX`. It is a `const fn` for literals,
+    /// so in a `const` such as [`crate::DEFAULT_TIMEOUT`] a wrong value is a
+    /// compile error, not a panic at run time.
     pub(crate) const fn from_secs(secs: u64) -> Self {
+        assert!(secs != 0, "an Interval must not be zero");
+        assert!(secs <= i64::MAX.unsigned_abs(), "an Interval must be at most i64::MAX seconds");
         Self(Duration::from_secs(secs))
     }
 
@@ -105,6 +114,15 @@ mod tests {
             assert_eq!(interval.to_string(), input);
             assert_eq!(interval.to_string().parse::<Interval>(), Ok(interval));
         }
+    }
+
+    #[test]
+    fn from_secs_keeps_the_interval_rules() {
+        assert_eq!(Interval::from_secs(1), secs(1));
+        let longest = Interval::from_secs(i64::MAX.unsigned_abs());
+        assert_eq!(Interval::new(longest.as_duration()), Some(longest));
+        assert!(std::panic::catch_unwind(|| Interval::from_secs(0)).is_err());
+        assert!(std::panic::catch_unwind(|| Interval::from_secs(u64::MAX)).is_err());
     }
 
     #[test]
