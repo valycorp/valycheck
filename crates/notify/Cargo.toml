@@ -31,13 +31,16 @@ reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "sync", "time"] }
+# `rt` for the dispatcher's tokio::spawn, `macros` for select!, `sync` for
+# its channels, `time` for sleeps and timeouts.
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 valycheck-core.workspace = true
 valycheck-store.workspace = true
-# Wipes `Secret` (webhook and SMTP passwords) when it is dropped.
-zeroize.workspace = true
+# Wipes `Secret` (webhook and SMTP passwords) when it is dropped; `derive`
+# generates that drop from the same `Zeroize` impl the tests exercise.
+zeroize = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
@@ -46,3 +49,5 @@ proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 toml.workspace = true
+# Captures the dispatcher's log events in tests.
+tracing-subscriber = { workspace = true, features = ["fmt"] }
