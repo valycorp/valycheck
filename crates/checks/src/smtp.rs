@@ -22,6 +22,7 @@ use valycheck_core::{Outcome, SmtpCheck, SmtpTls, Verdict, cert_expires_after};
 use crate::{
     Certificate,
     endpoint::Stream,
+    quote,
     tls::{self, Alpn},
     within,
 };
@@ -143,7 +144,7 @@ async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(),
     let (host, port) = (check.host.as_str(), check.port());
     let tcp = TcpStream::connect((host, port))
         .await
-        .map_err(|source| Error::Connect { addr: format!("{host}:{port}"), source })?;
+        .map_err(|source| Error::Connect { addr: quote::address(host, port), source })?;
     let ehlo = ehlo_command(tcp.local_addr());
     let policy = check.security.certificate();
     match check.security.tls() {

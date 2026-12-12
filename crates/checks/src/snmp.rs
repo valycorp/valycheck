@@ -18,7 +18,7 @@ use tokio::{
 };
 use valycheck_core::{Oid, Outcome, SnmpCheck};
 
-use crate::{down, up};
+use crate::{down, quote, up};
 
 /// The BER tags an SNMP v2c `GET` uses.
 mod tag {
@@ -78,7 +78,7 @@ const ERROR_STATUS: [&str; 19] = [
 /// expectation, if it has one. A lost datagram is not sent again: the
 /// monitor's retries cover it.
 pub(crate) async fn run(check: &SnmpCheck, timeout: Duration) -> Outcome {
-    let target = format!("{}:{}", check.host, check.port);
+    let target = quote::address(&check.host, check.port);
     let oid = &check.oid;
     let start = Instant::now();
     let value = match time::timeout(timeout, get(check)).await {

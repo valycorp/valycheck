@@ -8,12 +8,12 @@ use std::{
 use tokio::net::TcpStream;
 use valycheck_core::{Outcome, TcpCheck};
 
-use crate::{up, within};
+use crate::{quote, up, within};
 
 /// Connects to the check's `host:port`, resolving the host first, and closes
 /// the connection at once. Up when the handshake completes within `timeout`.
 pub(crate) async fn run(check: &TcpCheck, timeout: Duration) -> Outcome {
-    let what = format!("connecting to {}:{}", check.host, check.port);
+    let what = format!("connecting to {}", quote::address(&check.host, check.port));
     let start = Instant::now();
     let connect = TcpStream::connect((check.host.as_str(), check.port));
     within(timeout, Some(&what), connect).await.map_or_else(identity, |_stream| up(start.elapsed()))
@@ -44,6 +44,17 @@ mod tests {
         let outcome = run(&check(listener.local_addr().unwrap()), SHORT).await;
         assert_eq!(outcome.verdict, Verdict::Up);
         assert!(outcome.latency.is_some());
+    }
+
+    /// The reason names an IPv6 target in brackets, so its port stands
+    /// apart. Whether the host has IPv6 at all does not matter: a refusal, an
+    /// unreachable network and a timeout all name the target.
+    #[tokio::test]
+    async fn an_ipv6_target_is_named_in_brackets() {
+        let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let outcome = run(&TcpCheck { host: "::1".to_owned(), port }, SHORT).await;
+        let reason = reason(&outcome);
+        assert!(reason.starts_with(&format!("connecting to [::1]:{port} ")), "{reason}");
     }
 
     #[tokio::test]

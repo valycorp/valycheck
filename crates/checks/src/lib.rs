@@ -13,6 +13,7 @@ mod endpoint;
 mod http;
 mod mqtt;
 mod ping;
+mod quote;
 mod redis;
 mod smtp;
 mod snmp;
