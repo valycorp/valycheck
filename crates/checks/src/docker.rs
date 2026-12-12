@@ -24,7 +24,7 @@ use tokio::{
 };
 use valycheck_core::{DockerCheck, DockerHost, Outcome};
 
-use crate::{down, up, within};
+use crate::{down, quote, up, within};
 
 /// The most of a response body read; an inspect answer is a few KiB.
 const MAX_BODY: usize = 1 << 20;
@@ -155,11 +155,19 @@ struct ApiError {
 fn failure(check: &DockerCheck, answer: &Answer) -> Option<String> {
     let container = &check.container;
     if !answer.status.is_success() {
+        let what = match answer.status {
+            StatusCode::NOT_FOUND => format!("no container {container}"),
+            status => format!("Docker answered {status} for {container}"),
+        };
+        // A body that is not Docker's error, such as a proxy's page, gives
+        // no message, and the reason ends with what was asked.
         let message = serde_json::from_slice::<ApiError>(&answer.body)
-            .map_or_else(|_| String::new(), |e| truncate(&e.message).to_owned());
-        return Some(match answer.status {
-            StatusCode::NOT_FOUND => format!("no container {container}: {message}"),
-            status => format!("Docker answered {status} for {container}: {message}"),
+            .ok()
+            .map(|e| e.message)
+            .filter(|message| !message.is_empty());
+        return Some(match message {
+            Some(message) => format!("{what}: {}", quote::cut(&message, MAX_MESSAGE)),
+            None => what,
         });
     }
     let state = match serde_json::from_slice::<Inspect>(&answer.body) {
@@ -168,19 +176,18 @@ fn failure(check: &DockerCheck, answer: &Answer) -> Option<String> {
     };
     // Docker reports paused and restarting containers as running too.
     if !state.running || state.status != "running" {
-        return Some(format!("container {container} is {}", truncate(&state.status)));
+        return Some(format!(
+            "container {container} is {}",
+            quote::cut(&state.status, MAX_MESSAGE)
+        ));
     }
     match state.health.map(|h| h.status) {
-        Some(status) if !matches!(status.as_str(), "healthy" | "none") => {
-            Some(format!("container {container} is running but {}", truncate(&status)))
-        }
+        Some(status) if !matches!(status.as_str(), "healthy" | "none") => Some(format!(
+            "container {container} is running but {}",
+            quote::cut(&status, MAX_MESSAGE)
+        )),
         _ => None,
     }
-}
-
-/// `text` cut to [`MAX_MESSAGE`] bytes at a character boundary.
-fn truncate(text: &str) -> &str {
-    text.get(..text.floor_char_boundary(MAX_MESSAGE)).unwrap_or(text)
 }
 
 #[cfg(test)]
@@ -336,7 +343,10 @@ mod tests {
     async fn an_api_error_or_garbage_is_down() {
         let mock = Mock::new(500, "not json");
         let outcome = run_unix(&mock, "web").await;
-        assert!(reason(&outcome).starts_with("Docker answered 500"), "{outcome:?}");
+        assert_eq!(reason(&outcome), "Docker answered 500 Internal Server Error for web");
+        // A reverse proxy in front of the daemon answers without Docker's body.
+        let mock = Mock::new(404, "not json");
+        assert_eq!(reason(&run_unix(&mock, "web").await), "no container web");
         let mock = Mock::new(200, "{}");
         let outcome = run_unix(&mock, "web").await;
         assert!(reason(&outcome).contains("did not parse"), "{outcome:?}");
@@ -384,10 +394,11 @@ mod tests {
         assert!(seen[0].to_ascii_lowercase().contains(&format!("host: {address}\r\n")), "{seen:?}");
     }
 
-    #[test]
-    fn long_messages_are_cut_at_a_character_boundary() {
-        let text = "é".repeat(MAX_MESSAGE);
-        let cut = truncate(&text);
-        assert!(cut.len() <= MAX_MESSAGE && text.starts_with(cut));
+    #[tokio::test]
+    async fn a_long_message_is_marked_as_cut() {
+        let message = "x".repeat(MAX_MESSAGE.saturating_add(1));
+        let mock = Mock::new(404, &format!(r#"{{"message":"{message}"}}"#));
+        let kept = "x".repeat(MAX_MESSAGE);
+        assert_eq!(reason(&run_unix(&mock, "web").await), format!("no container web: {kept}…"));
     }
 }

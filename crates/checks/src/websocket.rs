@@ -31,10 +31,11 @@ use crate::{
     endpoint::{ConnectError, Endpoint, Schemes},
     finish,
     http::{HeaderError, MAX_BODY, header_map},
+    quote,
     tls::Alpn,
 };
 
-/// The most characters of a reply a down reason quotes.
+/// The most of a reply or close reason a down reason quotes, in bytes.
 const MAX_SHOWN: usize = 100;
 
 /// `ws://`, and `wss://` over TLS, on the HTTP ports.
@@ -73,7 +74,11 @@ impl fmt::Display for Error {
             Self::Send(err) => write!(f, "sending the message failed: {err}"),
             Self::Read(err) => write!(f, "reading the reply failed: {err}"),
             Self::Mismatch { reply, expected } => {
-                write!(f, "the reply `{}` does not contain `{expected}`", shown(reply))
+                write!(
+                    f,
+                    "the reply `{}` does not contain `{expected}`",
+                    quote::cut(reply, MAX_SHOWN)
+                )
             }
             Self::Closed(frame) => closed(f, frame.as_ref()),
         }
@@ -161,16 +166,10 @@ fn closed(f: &mut fmt::Formatter<'_>, frame: Option<&CloseFrame>) -> fmt::Result
     let reason = "the server closed the connection before replying";
     match frame {
         Some(frame) if frame.reason.is_empty() => write!(f, "{reason} (code {})", frame.code),
-        Some(frame) => write!(f, "{reason} (code {}: {})", frame.code, shown(&frame.reason)),
+        Some(frame) => {
+            write!(f, "{reason} (code {}: {})", frame.code, quote::cut(&frame.reason, MAX_SHOWN))
+        }
         None => f.write_str(reason),
-    }
-}
-
-/// `text` cut to [`MAX_SHOWN`] characters, marked with `…` when cut.
-fn shown(text: &str) -> String {
-    match text.char_indices().nth(MAX_SHOWN) {
-        Some((end, _)) => format!("{}…", text.get(..end).unwrap_or(text)),
-        None => text.to_owned(),
     }
 }
 
@@ -460,10 +459,12 @@ mod tests {
 
     #[test]
     fn long_replies_are_cut_when_shown() {
-        assert_eq!(shown("short"), "short");
-        let cut = shown(&"é".repeat(MAX_SHOWN.saturating_add(5)));
-        assert_eq!(cut.chars().count(), MAX_SHOWN.saturating_add(1));
-        assert!(cut.ends_with('…'));
+        let short = Error::Mismatch { reply: "short".into(), expected: "x".into() };
+        assert_eq!(short.to_string(), "the reply `short` does not contain `x`");
+        // `é` is two bytes: the limit keeps half as many characters.
+        let long = Error::Mismatch { reply: "é".repeat(MAX_SHOWN), expected: "x".into() };
+        let kept = "é".repeat(MAX_SHOWN / 2);
+        assert_eq!(long.to_string(), format!("the reply `{kept}…` does not contain `x`"));
     }
 
     #[tokio::test]
