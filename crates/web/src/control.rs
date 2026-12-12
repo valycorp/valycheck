@@ -35,7 +35,8 @@ pub trait MonitorControl: fmt::Debug + Send + Sync + 'static {
     /// [`Health::Up`]: valycheck_core::Health::Up
     /// [`Health::Paused`]: valycheck_core::Health::Paused
     fn resume(&self, id: MonitorId) -> ControlFuture<'_>;
-    /// Stops the monitor.
+    /// Stops the monitor, resolving once its task has stopped, so that no
+    /// beat of it is stored after.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_>;
 }
 

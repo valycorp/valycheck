@@ -53,7 +53,20 @@ use crate::{
 pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
     let store = open_store(&settings).await?;
     tracing::info!(database = %settings.database(), "store opened");
-    scheduler::sync_at_startup(&store, &file)
+    // Bound before the close, so every way out of `serve` closes the store.
+    let served = serve(settings, file, &store).await;
+    store.close().await;
+    served
+}
+
+/// Everything [`run`] does once the store is open, until it stops; the
+/// caller closes `store` whatever this returns.
+async fn serve(
+    settings: Settings,
+    mut file: FileConfig,
+    store: &Store,
+) -> Result<(), Box<dyn Error>> {
+    scheduler::sync_at_startup(store, &mut file)
         .await
         .map_err(|e| format!("cannot sync the file monitors into the store: {e}"))?;
 
@@ -73,7 +86,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     let shutdown = CancellationToken::new();
     let mut tasks = Tasks::default();
     let Parts { metrics, maintenance, alerts, scheduler, handle, state } =
-        Parts::build(&settings, &file, &store, &shutdown, &mut tasks).await?;
+        Parts::build(&settings, &file, store, &shutdown, &mut tasks).await?;
 
     let transitions = scheduler::log_transitions(handle.subscribe(), shutdown.clone());
     tasks.spawn_job("transition log", transitions);
@@ -85,7 +98,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     let retention = settings.retention.as_duration();
     let upkeep = jobs::upkeep(store.clone(), retention, metrics, shutdown.clone());
     tasks.spawn_job("upkeep", upkeep);
-    if let Some(backups) = crate::backup::job(&settings, &store, &shutdown) {
+    if let Some(backups) = crate::backup::job(&settings, store, &shutdown) {
         tasks.spawn_job("scheduled backups", backups);
     }
     let reloader = Reloader {
@@ -103,7 +116,6 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     tracing::info!("valycheck started");
 
     let stopped = stop(&mut tasks, &mut signals, &shutdown).await;
-    store.close().await;
     Ok(stopped?)
 }
 
@@ -288,9 +300,12 @@ impl Reloader {
     async fn reload(&mut self, path: &Path) {
         let before = self.current.monitors.clone();
         let pages = self.current.status_pages.clone();
-        scheduler::reload(&mut self.current, path, &self.store, &self.handle).await;
-        // Paused and stopped, they emit no event to resolve them by.
+        let reloaded = scheduler::reload(&mut self.current, path, &self.store, &self.handle).await;
+        // Paused and stopped, they emit no event to resolve them by. Resolved
+        // only once their tasks have stopped, so no beat of theirs fires an
+        // alert after the resolve.
         let removed = config::diff(&before, &self.current.monitors).removed;
+        reloaded.applied().await;
         self.alerts.resolve_removed(removed).await;
         self.alerts.reload(&self.current, &self.web).await;
         self.maintenance.set_file(self.current.maintenance.clone()).await;
@@ -570,9 +585,9 @@ receiver = "{receiver}"
             let args = args.into_iter().chain(["--config", path.to_str().unwrap()]);
             let args = std::iter::once("valycheck").chain(args).chain(["--secure-cookie=false"]);
             let settings = Settings::try_parse_from(args).unwrap();
-            let file = FileConfig::read(&path).await.unwrap();
+            let mut file = FileConfig::read(&path).await.unwrap();
             let store = open_store(&settings).await.unwrap();
-            scheduler::sync_at_startup(&store, &file).await.unwrap();
+            scheduler::sync_at_startup(&store, &mut file).await.unwrap();
             let password = PASSWORD.to_owned().into();
             crate::admin::set_password(&store, Some("admin"), password).await.unwrap();
             let shutdown = CancellationToken::new();

@@ -1,5 +1,8 @@
 //! The web UI's [`MonitorControl`] over the scheduler's command channel,
 //! and [`Control`], which also resolves a deleted monitor's open alert.
+//!
+//! Every call resolves once its command is queued, but for `remove`, which
+//! waits until the supervisor has stopped the monitor's task.
 
 use valycheck_core::{Monitor, MonitorId};
 use valycheck_notify::{Clock, DispatchHandle};
@@ -8,8 +11,9 @@ use valycheck_web::{ControlFuture, MonitorControl, SchedulerStopped};
 use crate::scheduler::{Command, Handle};
 
 impl Handle {
+    /// Queues `command`.
     fn control(&self, command: Command) -> ControlFuture<'_> {
-        Box::pin(async move { self.send(command).await.map_err(|_| SchedulerStopped) })
+        Box::pin(async move { self.send(command).await.map(drop).map_err(|_| SchedulerStopped) })
     }
 }
 
@@ -35,8 +39,13 @@ impl MonitorControl for Handle {
         self.control(Command::Resume(id))
     }
 
+    /// Resolves once the monitor's task has stopped, so none of its beats
+    /// is stored or published after.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
-        self.control(Command::Remove(id))
+        Box::pin(async move {
+            let queued = self.send(Command::Remove(id)).await.map_err(|_| SchedulerStopped)?;
+            queued.wait().await.map_err(|_| SchedulerStopped)
+        })
     }
 }
 
@@ -81,15 +90,18 @@ impl MonitorControl for Control {
         self.scheduler.resume(id)
     }
 
-    /// Stops the monitor, then resolves its open alert and waits until that
-    /// is stored. Removing is only done to delete.
+    /// Stops the monitor and waits until its task has ended, then resolves
+    /// its open alert and waits until that is stored, so no beat of the
+    /// task can fire an alert after it. A scheduler that has stopped runs
+    /// no task, so the alert is resolved then too, and [`SchedulerStopped`]
+    /// returned. Removing is only done to delete.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         Box::pin(async move {
-            self.scheduler.remove(id.clone()).await?;
+            let stopped = self.scheduler.remove(id.clone()).await;
             if self.alerts.resolve(&id, self.clock.now()).await.is_err() {
                 tracing::debug!(monitor = %id, "the dispatcher has stopped; alert not resolved");
             }
-            Ok(())
+            stopped
         })
     }
 }

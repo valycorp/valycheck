@@ -174,23 +174,50 @@ pub enum Command {
     Remove(MonitorId),
 }
 
+/// A command waiting for the supervisor, and who learns once it is applied.
+#[derive(Debug)]
+struct Queued {
+    command: Command,
+    applied: oneshot::Sender<()>,
+}
+
+/// Resolves once the supervisor has applied a queued command.
+#[derive(Debug)]
+pub struct Applied(oneshot::Receiver<()>);
+
+impl Applied {
+    /// Waits until the supervisor has applied the command: for
+    /// [`Command::Remove`] and [`Command::Pause`], until the monitor's task
+    /// has stopped.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] when the scheduler stopped before applying it.
+    pub async fn wait(self) -> Result<(), Stopped> {
+        self.0.await.map_err(|_| Stopped)
+    }
+}
+
 /// The cheap, cloneable side of the scheduler: send commands, subscribe to
 /// events.
 #[derive(Debug, Clone)]
 pub struct Handle {
-    commands: mpsc::Sender<Command>,
+    commands: mpsc::Sender<Queued>,
     events: broadcast::Sender<Event>,
     pushes: Arc<Pushes>,
 }
 
 impl Handle {
-    /// Queues `command` for the supervisor.
+    /// Queues `command` for the supervisor. Resolves once it is queued, not
+    /// applied: wait on the returned [`Applied`] for that.
     ///
     /// # Errors
     ///
     /// [`Stopped`] when the scheduler has stopped.
-    pub async fn send(&self, command: Command) -> Result<(), Stopped> {
-        self.commands.send(command).await.map_err(|_| Stopped)
+    pub async fn send(&self, command: Command) -> Result<Applied, Stopped> {
+        let (applied, done) = oneshot::channel();
+        self.commands.send(Queued { command, applied }).await.map_err(|_| Stopped)?;
+        Ok(Applied(done))
     }
 
     /// A receiver of every event published from now on.
@@ -343,7 +370,7 @@ struct Running {
 /// The supervisor: owns every monitor task.
 pub struct Scheduler<S, R> {
     shared: Arc<Shared<S, R>>,
-    commands: mpsc::Receiver<Command>,
+    commands: mpsc::Receiver<Queued>,
     shutdown: CancellationToken,
     tasks: JoinSet<()>,
     running: HashMap<MonitorId, Running>,
@@ -433,7 +460,11 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         loop {
             tokio::select! {
                 () = self.shutdown.cancelled() => break,
-                Some(command) = self.commands.recv() => self.apply(command).await,
+                Some(Queued { command, applied }) = self.commands.recv() => {
+                    self.apply(command).await;
+                    // Nobody waiting is not an error: most senders only queue.
+                    let _ = applied.send(());
+                }
                 Some(Err(e)) = self.tasks.join_next() => self.failed(&e).await,
             }
         }
@@ -726,22 +757,27 @@ fn jitter(period: Duration, seed: u64) -> Duration {
 /// Makes the store's file monitors match `file` before the scheduler starts.
 ///
 /// A file monitor paused because it left the config counts as absent, so one
-/// that is back in `file` is revived like a newly added one.
+/// that is back in `file` is revived like a newly added one. A monitor that
+/// cannot be stored is put back in `file` as it is stored (left out when it
+/// is not), so the next reload sees it as still to apply and tries again.
 ///
 /// # Errors
 ///
 /// When the stored monitors or their health cannot be read.
-pub async fn sync_at_startup(store: &Store, file: &FileConfig) -> valycheck_store::Result<()> {
+pub async fn sync_at_startup(store: &Store, file: &mut FileConfig) -> valycheck_store::Result<()> {
     let (monitors, states) = tokio::try_join!(store.monitors(), store.states())?;
     let paused = stored(states, Health::Paused);
     let active: Vec<Monitor> = monitors
         .into_iter()
         .filter(|monitor| !(monitor.source == Source::File && paused.contains(&monitor.id)))
         .collect();
+    let Synced { commands, skipped } =
+        sync_file_monitors(store, config::diff(&active, &file.monitors)).await;
+    unapply(&mut file.monitors, &active, &skipped);
     // Nothing runs yet, so the commands for a running scheduler are dropped,
     // but for the pauses: none has a task to stop first, so each is stored
     // now, where the scheduler stores it as it applies [`Command::Pause`].
-    for command in sync_file_monitors(store, config::diff(&active, &file.monitors)).await {
+    for command in commands {
         if let Command::Pause(id) = command {
             pause(store, &id).await;
         }
@@ -749,17 +785,44 @@ pub async fn sync_at_startup(store: &Store, file: &FileConfig) -> valycheck_stor
     Ok(())
 }
 
+/// What [`sync_file_monitors`] did.
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// The commands that bring a running scheduler in line.
+    pub commands: Vec<Command>,
+    /// The added or changed monitors that could not be stored, and so got no
+    /// command.
+    pub skipped: Vec<MonitorId>,
+}
+
+/// Puts each of `skipped` in `monitors` back as `before` had it, or takes
+/// it out when `before` did not have it, so that `monitors` holds only
+/// what was applied and the next diff against it finds the rest again.
+fn unapply(monitors: &mut Vec<Monitor>, before: &[Monitor], skipped: &[MonitorId]) {
+    for id in skipped {
+        match before.iter().find(|m| &m.id == id) {
+            Some(old) => {
+                if let Some(slot) = monitors.iter_mut().find(|m| &m.id == id) {
+                    slot.clone_from(old);
+                }
+            }
+            None => monitors.retain(|m| &m.id != id),
+        }
+    }
+}
+
 /// Makes the store's file monitors match `diff` and returns the commands
 /// that bring a running scheduler in line. A monitor that cannot be stored is
-/// logged and skipped.
+/// logged and listed as skipped.
 ///
 /// A removed monitor keeps its row, beats and rollups: it comes back as a
 /// [`Command::Pause`], which stores it [`Health::Paused`] once its task has
 /// stopped; when its name returns to the file it is upserted under the same
 /// id and set back to [`Health::Up`], its history intact.
-pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
+pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Synced {
     let Diff { added, changed, removed } = diff;
     let mut commands = Vec::new();
+    let mut skipped = Vec::new();
     if !added.is_empty() {
         // One read for them all: whether each is stored paused is all a
         // monitor needs to know to be revived.
@@ -769,6 +832,7 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
                 for monitor in added {
                     if let Err(e) = store.upsert_file_monitor(&monitor).await {
                         tracing::error!(monitor = %monitor.id, error = %e, "cannot add file monitor");
+                        skipped.push(monitor.id);
                         continue;
                     }
                     // A monitor paused by leaving the file starts again from
@@ -777,6 +841,7 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
                         && let Err(e) = store.set_state(&monitor.id, Health::Up).await
                     {
                         tracing::error!(monitor = %monitor.id, error = %e, "cannot resume file monitor");
+                        skipped.push(monitor.id);
                         continue;
                     }
                     commands.push(Command::Add(monitor));
@@ -786,6 +851,7 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
             // checked: none is added until its health can be read.
             Err(e) => {
                 tracing::error!(error = %e, "cannot read the monitors' health; no file monitor added");
+                skipped.extend(added.into_iter().map(|monitor| monitor.id));
             }
         }
     }
@@ -794,11 +860,12 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Vec<Command> {
             Ok(()) => commands.push(Command::Restart(monitor.id)),
             Err(e) => {
                 tracing::error!(monitor = %monitor.id, error = %e, "cannot update file monitor");
+                skipped.push(monitor.id);
             }
         }
     }
     commands.extend(removed.into_iter().map(Command::Pause));
-    commands
+    Synced { commands, skipped }
 }
 
 /// The monitors stored `health`, out of every monitor's stored health.
@@ -816,17 +883,31 @@ async fn pause<S: Repo>(repo: &S, id: &MonitorId) {
 /// Reloads `valycheck.toml` from `path` into `current` and applies what
 /// changed to the store and the scheduler. An invalid file is logged and
 /// changes nothing.
-pub async fn reload(current: &mut FileConfig, path: &Path, store: &Store, handle: &Handle) {
+///
+/// `current` ends up holding only what was applied: a monitor that could not
+/// be stored is kept in it as it was before (left out when it is new), and
+/// when the scheduler has stopped its monitors stay as they were, so the
+/// next reload finds them changed again and retries them.
+///
+/// Returns once the commands are queued; wait on the returned [`Reloaded`]
+/// for the scheduler to have applied them.
+pub async fn reload(
+    current: &mut FileConfig,
+    path: &Path,
+    store: &Store,
+    handle: &Handle,
+) -> Reloaded {
+    let before = current.monitors.clone();
     let diff = match config::reload(current, path).await {
         Ok(diff) => diff,
         Err(e) => {
             tracing::error!(error = %e, "reload failed, keeping the running config");
-            return;
+            return Reloaded::default();
         }
     };
     if diff.is_empty() {
         tracing::info!(path = %path.display(), "reloaded: no monitor changed");
-        return;
+        return Reloaded::default();
     }
     tracing::info!(
         path = %path.display(),
@@ -835,10 +916,40 @@ pub async fn reload(current: &mut FileConfig, path: &Path, store: &Store, handle
         removed = diff.removed.len(),
         "reloaded"
     );
-    for command in sync_file_monitors(store, diff).await {
-        if handle.send(command).await.is_err() {
+    let Synced { commands, skipped } = sync_file_monitors(store, diff).await;
+    if !skipped.is_empty() {
+        tracing::warn!(
+            monitors = ?skipped,
+            "file monitors not applied; the next reload tries them again"
+        );
+        unapply(&mut current.monitors, &before, &skipped);
+    }
+    let mut applied = Vec::with_capacity(commands.len());
+    for command in commands {
+        let Ok(queued) = handle.send(command).await else {
             tracing::warn!("scheduler stopped; reload not applied to it");
-            return;
+            current.monitors = before;
+            break;
+        };
+        applied.push(queued);
+    }
+    Reloaded { applied }
+}
+
+/// The commands a reload queued.
+#[derive(Debug, Default)]
+pub struct Reloaded {
+    applied: Vec<Applied>,
+}
+
+impl Reloaded {
+    /// Waits until the scheduler has applied every command, or has stopped:
+    /// once it returns, a monitor the reload removed has no task running.
+    pub async fn applied(self) {
+        for queued in self.applied {
+            if queued.wait().await.is_err() {
+                return;
+            }
         }
     }
 }
