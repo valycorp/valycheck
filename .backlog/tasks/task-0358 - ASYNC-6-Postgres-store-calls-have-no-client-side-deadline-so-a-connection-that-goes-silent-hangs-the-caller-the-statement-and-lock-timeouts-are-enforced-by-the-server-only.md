@@ -1,10 +1,10 @@
 ---
 id: TASK-0358
 title: 'ASYNC-6: Postgres store calls have no client-side deadline, so a connection that goes silent hangs the caller; the statement and lock timeouts are enforced by the server only'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - async

@@ -1,10 +1,10 @@
 ---
 id: TASK-0357
 title: 'SEC-29: is_local looks only at the host, so a remote hostaddr (URL parameter or PGHOSTADDR) beside a local or absent host keeps sslmode=prefer'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - security

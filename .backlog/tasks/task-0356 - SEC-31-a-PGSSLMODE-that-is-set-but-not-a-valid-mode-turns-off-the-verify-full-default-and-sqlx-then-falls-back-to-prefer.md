@@ -1,10 +1,10 @@
 ---
 id: TASK-0356
 title: 'SEC-31: a PGSSLMODE that is set but not a valid mode turns off the verify-full default, and sqlx then falls back to prefer'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - security

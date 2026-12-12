@@ -1,10 +1,10 @@
 ---
 id: TASK-0359
 title: 'CL-3: one stored beat or bucket that does not decode stops every later rollup, and with it the pruning of beats, with no way past the row'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - cognitive-load

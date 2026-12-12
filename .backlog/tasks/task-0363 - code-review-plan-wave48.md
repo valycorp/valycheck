@@ -1,10 +1,10 @@
 ---
 id: TASK-0363
 title: 'code-review-plan-wave48'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:47'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-wave
 dependencies:
@@ -42,4 +42,8 @@ valycheck-store: Postgres TLS default (PGSSLMODE, hostaddr), client-side deadlin
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0363
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0363
+
 <!-- SECTION:NOTES:END -->
