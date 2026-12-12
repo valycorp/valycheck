@@ -1,10 +1,10 @@
 ---
 id: TASK-0347
 title: 'READ-5: Recurrence::new keeps weekdays as given while the config path sorts and dedups them'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:28'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - readability
@@ -29,12 +29,16 @@ dedup_key: 'READ-5:crates/notify/src/maintenance.rs:Recurrence::new'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Recurrence::new` normalizes `weekdays` (sorted Monday first, no repeats), and `TryFrom<RecurringDef>` relies on it
-- [ ] #2 A test shows two recurrences built from the same days in different order, with repeats, are equal and display the same
+- [x] #1 `Recurrence::new` normalizes `weekdays` (sorted Monday first, no repeats), and `TryFrom<RecurringDef>` relies on it
+- [x] #2 A test shows two recurrences built from the same days in different order, with repeats, are equal and display the same
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.04; parent link cleared at triage so the wave can own it.
+
+Recurrence::new sorts weekdays Monday first and dedups them; TryFrom<RecurringDef> only maps names. Test a_recurrence_keeps_its_days_sorted_monday_first_without_repeats compares new() with different orders/repeats and the TOML-built value.
+
 <!-- SECTION:NOTES:END -->

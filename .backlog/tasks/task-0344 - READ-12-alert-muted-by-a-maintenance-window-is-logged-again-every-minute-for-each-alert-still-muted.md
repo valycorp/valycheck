@@ -1,10 +1,10 @@
 ---
 id: TASK-0344
 title: 'READ-12: "alert muted by a maintenance window" is logged again every minute for each alert still muted'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:28'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - readability
@@ -29,12 +29,16 @@ dedup_key: 'READ-12:crates/notify/src/dispatch.rs:Dispatcher::group'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An alert muted by a window logs the info event once, when it enters `muted`, not at every recheck while it stays muted
-- [ ] #2 A test or log assertion covers a muted alert staying muted across at least two rechecks
+- [x] #1 An alert muted by a window logs the info event once, when it enters `muted`, not at every recheck while it stays muted
+- [x] #2 A test or log assertion covers a muted alert staying muted across at least two rechecks
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.04; parent link cleared at triage so the wave can own it.
+
+group() logs "alert muted by a maintenance window" only when the fingerprint newly enters `muted`. Test a_muted_alert_is_logged_as_muted_once_not_at_every_recheck captures logs (tracing-subscriber fmt dev-dependency) across five rechecks and asserts one line; it fails with 7 lines on the old code.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0345
 title: 'TEST-32: secret_is_zeroized_on_drop checks only the hand-written marker impl, not that the buffer is wiped'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:28'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - test-quality
@@ -29,12 +29,16 @@ dedup_key: 'TEST-32:crates/notify/src/secret.rs:tests::secret_is_zeroized_on_dro
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test fails when `Drop for Secret` no longer wipes the string (for example by deriving `ZeroizeOnDrop` so the marker and the wipe cannot drift apart, or by observing the buffer through a test seam), or it is renamed to say it checks only the marker
-- [ ] #2 No tautological marker-only check is left under a name that claims the wipe is tested
+- [x] #1 The test fails when `Drop for Secret` no longer wipes the string (for example by deriving `ZeroizeOnDrop` so the marker and the wipe cannot drift apart, or by observing the buffer through a test seam), or it is renamed to say it checks only the marker
+- [x] #2 No tautological marker-only check is left under a name that claims the wipe is tested
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.04; parent link cleared at triage so the wave can own it.
+
+Secret now derives Zeroize and ZeroizeOnDrop (zeroize `derive` feature); the hand-written Drop and empty marker impl are gone, so the marker and the wipe cannot drift. secret_is_zeroized_on_drop replaced by zeroize_wipes_the_secret, which asserts the derived Zeroize empties the string.
+
 <!-- SECTION:NOTES:END -->

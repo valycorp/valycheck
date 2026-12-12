@@ -1,10 +1,10 @@
 ---
 id: TASK-0346
 title: 'SEC-30: an SMTP login is accepted with tls = "none", sending the password in clear text with no check or warning'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:28'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - security
@@ -31,13 +31,17 @@ dedup_key: 'SEC-30:crates/notify/src/email.rs:TryFrom<SmtpDef> for Smtp'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Loading an `[smtp]` table with `tls = "none"` and a login either fails with a message naming both settings or requires an explicit opt-in, or at minimum logs a warning once at startup
-- [ ] #2 A test covers the `tls = "none"` plus login combination
-- [ ] #3 The decision for `basic_auth` over an `http://` webhook URL is recorded (same treatment or documented exception)
+- [x] #1 Loading an `[smtp]` table with `tls = "none"` and a login either fails with a message naming both settings or requires an explicit opt-in, or at minimum logs a warning once at startup
+- [x] #2 A test covers the `tls = "none"` plus login combination
+- [x] #3 The decision for `basic_auth` over an `http://` webhook URL is recorded (same treatment or documented exception)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.04; parent link cleared at triage so the wave can own it.
+
+TryFrom<SmtpDef> now refuses tls = "none" with a login unless the host is loopback (localhost, 127.0.0.0/8, ::1), with a message naming `tls = "none"` and `username`; SmtpTls::None docs and examples/valycheck.toml say so. Test: a_login_without_tls_is_refused_unless_the_relay_is_local. AC #3 decision: webhook basic_auth over a remote http:// URL gets the same treatment; implementation is outside this wave's file scope and filed as TASK-0367 (Triage).
+
 <!-- SECTION:NOTES:END -->

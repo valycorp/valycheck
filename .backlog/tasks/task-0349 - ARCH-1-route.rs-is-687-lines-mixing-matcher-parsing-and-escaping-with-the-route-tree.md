@@ -1,10 +1,10 @@
 ---
 id: TASK-0349
 title: 'ARCH-1: route.rs is 687 lines mixing matcher parsing and escaping with the route tree'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:28'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - architecture
@@ -29,13 +29,17 @@ dedup_key: 'ARCH-1:crates/notify/src/route.rs:module'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `Matcher`, its errors, parsing and the quoting helpers live in their own module (for example `matcher.rs`) with their tests, re-exported so the public paths in lib.rs do not change
-- [ ] #2 `group.rs` and `maintenance.rs` import the matcher and quoting items from that module, not from `route`
-- [ ] #3 route.rs is under 500 lines of production code
+- [x] #1 `Matcher`, its errors, parsing and the quoting helpers live in their own module (for example `matcher.rs`) with their tests, re-exported so the public paths in lib.rs do not change
+- [x] #2 `group.rs` and `maintenance.rs` import the matcher and quoting items from that module, not from `route`
+- [x] #3 route.rs is under 500 lines of production code
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.04; parent link cleared at triage so the wave can own it.
+
+Matcher, MatchOp, MatcherError, LabelNameError, parsing, write_quoted/unescape moved to matcher.rs with their tests (matchers_parse, quoted values, round-trip proptest); lib.rs re-exports keep public paths. group.rs and maintenance.rs import from crate::matcher. route.rs is 449 lines of production code.
+
 <!-- SECTION:NOTES:END -->

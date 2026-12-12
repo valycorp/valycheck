@@ -1,10 +1,10 @@
 ---
 id: TASK-0343
 title: 'ARCH-11: valycheck-notify calls tokio::spawn without declaring the tokio `rt` feature'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:28'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-rust
   - architecture
@@ -29,12 +29,16 @@ dedup_key: 'ARCH-11:crates/notify/Cargo.toml:dependencies.tokio'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 crates/notify/Cargo.toml lists `rt` among the tokio features under [dependencies]
-- [ ] #2 The manifest names every tokio feature the non-test code uses (spawn, select!, sync channels, time)
+- [x] #1 crates/notify/Cargo.toml lists `rt` among the tokio features under [dependencies]
+- [x] #2 The manifest names every tokio feature the non-test code uses (spawn, select!, sync channels, time)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.04; parent link cleared at triage so the wave can own it.
+
+tokio features under [dependencies] are now macros, rt, sync, time, with a comment naming what each covers (spawn, select!, channels, sleeps/timeouts).
+
 <!-- SECTION:NOTES:END -->
