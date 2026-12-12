@@ -15,9 +15,10 @@ use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, Executor, mysql::MySqlConnectOptions,
     postgres::PgConnectOptions,
 };
+use tokio::time;
 use valycheck_core::{DatabaseCheck, DatabaseKind, MysqlCheck, Outcome, PostgresCheck};
 
-use crate::{down, finish};
+use crate::{down, up, within};
 
 /// Statements a session runs before the check's query, so that the server
 /// stops a statement that outlives the check's timeout.
@@ -36,7 +37,6 @@ enum Error {
     Connect(sqlx::Error),
     Setup(sqlx::Error),
     Query(sqlx::Error),
-    Close(sqlx::Error),
 }
 
 impl fmt::Display for Error {
@@ -45,7 +45,6 @@ impl fmt::Display for Error {
             Self::Connect(err) => write!(f, "connecting failed: {err}"),
             Self::Setup(err) => write!(f, "setting up the session failed: {err}"),
             Self::Query(err) => write!(f, "the query failed: {err}"),
-            Self::Close(err) => write!(f, "closing the connection failed: {err}"),
         }
     }
 }
@@ -101,8 +100,13 @@ fn mysql_timeout_sql(timeout: Duration) -> Vec<String> {
 }
 
 /// Connects with `options`, runs `setup` and then the check's query as
-/// simple (unprepared) statements and closes the connection. Up when all of
-/// it ends within the timeout; any error is the down reason.
+/// simple (unprepared) statements, then closes the connection. Up when the
+/// query ends within the timeout; any error before then is the down reason.
+///
+/// The close is attempted in what is left of the timeout, but its outcome
+/// does not count: the server has already run the query, so a farewell that
+/// fails or is slow must not turn a passed check down, as with the SMTP,
+/// MQTT and WebSocket checks.
 async fn probe<K, O>(check: &DatabaseCheck<K>, options: O, setup: Setup) -> Outcome
 where
     K: DatabaseKind,
@@ -125,9 +129,16 @@ where
         // The query is the admin's own text, run as written, like psql's `-c`.
         let query = sqlx::raw_sql(AssertSqlSafe(check.query.clone()));
         query.execute(&mut conn).await.map_err(Error::Query)?;
-        conn.close().await.map_err(Error::Close)
+        Ok::<_, Error>(conn)
     };
-    finish(timeout, start, session).await
+    match within(timeout, None, session).await {
+        Ok(conn) => {
+            let latency = start.elapsed();
+            let _ = time::timeout(timeout.saturating_sub(latency), conn.close()).await;
+            up(latency)
+        }
+        Err(outcome) => outcome,
+    }
 }
 
 #[cfg(test)]
