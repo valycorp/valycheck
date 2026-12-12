@@ -249,7 +249,7 @@ impl Settings {
         let none = || "(none)".to_owned();
         let names: Vec<&str> = file.monitors.iter().map(Monitor::name).collect();
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
-        let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
+        let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug().as_str()).collect();
         let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
         let proxies: Vec<String> = self.trusted_proxies.iter().map(ToString::to_string).collect();
         let mut out = String::new();
@@ -474,10 +474,9 @@ impl FileConfig {
         }
         let mut slugs = BTreeSet::new();
         for page in &self.status_pages {
-            if !slugs.insert(&page.slug) {
-                return Err(format!("status page slug `{}` is used more than once", page.slug));
+            if !slugs.insert(page.slug()) {
+                return Err(format!("status page slug `{}` is used more than once", page.slug()));
             }
-            page.check().map_err(|e| format!("status page `{}`: {e}", page.slug))?;
         }
         let mut windows = BTreeSet::new();
         for window in &self.maintenance {

@@ -111,8 +111,8 @@ pub fn page(page: &StatusPage, entries: &[Entry]) -> Markup {
     let overall = Overall::of(entries);
     let content = html! {
         section.status-page {
-            h1 { (page.title) }
-            @if let Some(description) = &page.description {
+            h1 { (page.title()) }
+            @if let Some(description) = page.description() {
                 p.description { (description) }
             }
             p class=(overall.class()) role="status" { (overall.text()) }
@@ -143,7 +143,7 @@ pub fn page(page: &StatusPage, entries: &[Entry]) -> Markup {
             }
         }
     };
-    public_layout(&page.title, Some(REFRESH_S), &content)
+    public_layout(page.title(), Some(REFRESH_S), &content)
 }
 
 /// A public `404`: no status page has that slug.

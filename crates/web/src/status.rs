@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::de::{self, Deserializer};
 use valycheck_core::{Labels, RESERVED_LABELS};
 use valycheck_notify::Matcher;
 use valycheck_store::Store;
@@ -50,50 +51,98 @@ pub(crate) fn routes() -> Router<AppState> {
 ///
 /// A page with no matchers shows every monitor, as a route with none
 /// matches every alert.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
+///
+/// Its title is never blank and no matcher is on a reserved label: both
+/// [`StatusPage::new`] and deserializing refuse such a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusPage {
-    /// Where the page is: `/status/<slug>`.
-    pub slug: Slug,
-    /// The page's heading and title.
-    pub title: String,
-    /// A paragraph under the heading.
+    slug: Slug,
+    title: String,
+    description: Option<String>,
+    matchers: Vec<Matcher>,
+}
+
+/// A `[[status_page]]` table as written, before [`StatusPage::new`]
+/// checks it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusPageDef {
+    slug: Slug,
+    title: String,
     #[serde(default)]
-    pub description: Option<String>,
-    /// Which monitors the page shows: those whose labels satisfy all of these.
+    description: Option<String>,
     #[serde(default)]
-    pub matchers: Vec<Matcher>,
+    matchers: Vec<Matcher>,
+}
+
+impl<'de> Deserialize<'de> for StatusPage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let StatusPageDef { slug, title, description, matchers } =
+            StatusPageDef::deserialize(deserializer)?;
+        let named = slug.clone();
+        Self::new(slug, title, description, matchers)
+            .map_err(|e| de::Error::custom(format_args!("status page `{named}`: {e}")))
+    }
 }
 
 impl StatusPage {
-    /// Whether a monitor with `labels` is on this page.
-    #[must_use]
-    pub fn selects(&self, labels: &Labels) -> bool {
-        self.matchers.iter().all(|matcher| matcher.matches(labels))
-    }
-
-    /// Checks the rules serde cannot: a title that is not blank, and no
-    /// matcher on a reserved label, which monitors never carry and so would
-    /// silently match nothing (or everything).
+    /// The page at `/status/<slug>`, headed `title` with `description`
+    /// under it, showing the monitors whose labels satisfy all of
+    /// `matchers`.
     ///
     /// # Errors
     ///
     /// [`InvalidStatusPage::EmptyTitle`] for a blank title, or
     /// [`InvalidStatusPage::ReservedLabel`] with the first matcher on a
-    /// reserved label.
-    pub fn check(&self) -> Result<(), InvalidStatusPage> {
-        if self.title.trim().is_empty() {
+    /// reserved label, which monitors never carry and so would silently
+    /// match nothing (or everything).
+    pub fn new(
+        slug: Slug,
+        title: String,
+        description: Option<String>,
+        matchers: Vec<Matcher>,
+    ) -> Result<Self, InvalidStatusPage> {
+        if title.trim().is_empty() {
             return Err(InvalidStatusPage::EmptyTitle);
         }
-        if let Some(matcher) = self.matchers.iter().find(|m| RESERVED_LABELS.contains(&m.name())) {
+        if let Some(matcher) = matchers.iter().find(|m| RESERVED_LABELS.contains(&m.name())) {
             return Err(InvalidStatusPage::ReservedLabel(matcher.clone()));
         }
-        Ok(())
+        Ok(Self { slug, title, description, matchers })
+    }
+
+    /// Where the page is: `/status/<slug>`.
+    #[must_use]
+    pub fn slug(&self) -> &Slug {
+        &self.slug
+    }
+
+    /// The page's heading and title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// A paragraph under the heading.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Which monitors the page shows: those whose labels satisfy all of these.
+    #[must_use]
+    pub fn matchers(&self) -> &[Matcher] {
+        &self.matchers
+    }
+
+    /// Whether a monitor with `labels` is on this page.
+    #[must_use]
+    pub fn selects(&self, labels: &Labels) -> bool {
+        self.matchers.iter().all(|matcher| matcher.matches(labels))
     }
 }
 
-/// A rule a [`StatusPage`] breaks, from [`StatusPage::check`].
+/// A rule a [`StatusPage`] breaks, from [`StatusPage::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InvalidStatusPage {
@@ -249,14 +298,14 @@ impl EntriesCache {
 /// at most once per [`ENTRIES_TTL`].
 async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
     let status_pages = state.status_pages.get();
-    let Some(page) = status_pages.pages.iter().find(|page| page.slug.as_str() == slug) else {
+    let Some(page) = status_pages.pages.iter().find(|page| page.slug().as_str() == slug) else {
         return views::status::not_found().into_response();
     };
     let read = || entries(&state.store, page, Timestamp::now());
-    match status_pages.cache.get_or_read(&page.slug, Instant::now, read).await {
+    match status_pages.cache.get_or_read(page.slug(), Instant::now, read).await {
         Ok(entries) => views::status::page(page, &entries).into_response(),
         Err(e) => {
-            tracing::error!(slug = %page.slug, error = %e, "cannot render a status page");
+            tracing::error!(slug = %page.slug(), error = %e, "cannot render a status page");
             views::status::unavailable().into_response()
         }
     }
@@ -324,7 +373,7 @@ mod tests {
             matchers = ["env = prod", "team != infra"]
             "#,
         );
-        assert_eq!(page.description, None);
+        assert_eq!(page.description(), None);
         let labels = |pairs: &[(&str, &str)]| -> Labels {
             pairs.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()
         };
@@ -332,18 +381,25 @@ mod tests {
         assert!(page.selects(&labels(&[("env", "prod"), ("team", "core")])));
         assert!(!page.selects(&labels(&[("env", "prod"), ("team", "infra")])));
         assert!(!page.selects(&labels(&[])));
-        assert!(page.check().is_ok());
     }
 
     #[test]
-    fn check_rejects_blank_titles_and_reserved_labels() {
-        let blank = page("slug = \"a\"\ntitle = \" \"");
-        assert_eq!(blank.check(), Err(InvalidStatusPage::EmptyTitle));
+    fn pages_with_a_blank_title_or_a_reserved_label_cannot_be_built() {
+        let slug = || "a".parse::<Slug>().unwrap();
+        let blank = StatusPage::new(slug(), " ".to_owned(), None, Vec::new());
+        assert_eq!(blank, Err(InvalidStatusPage::EmptyTitle));
         assert_eq!(InvalidStatusPage::EmptyTitle.to_string(), "the title is empty");
-        let reserved = page("slug = \"a\"\ntitle = \"A\"\nmatchers = [\"monitor = api\"]");
-        let error = reserved.check().unwrap_err();
+        let matcher: Matcher = "monitor = api".parse().unwrap();
+        let error = StatusPage::new(slug(), "A".to_owned(), None, vec![matcher]).unwrap_err();
         assert!(matches!(&error, InvalidStatusPage::ReservedLabel(m) if m.name() == "monitor"));
         assert!(error.to_string().contains("not a monitor label"), "{error}");
+
+        // Deserializing goes through the same rules, with the same messages.
+        let blank = toml::from_str::<StatusPage>("slug = \"a\"\ntitle = \" \"").unwrap_err();
+        assert!(blank.to_string().contains("status page `a`: the title is empty"), "{blank}");
+        let reserved = "slug = \"a\"\ntitle = \"A\"\nmatchers = [\"monitor = api\"]";
+        let reserved = toml::from_str::<StatusPage>(reserved).unwrap_err().to_string();
+        assert!(reserved.contains(&format!("status page `a`: {error}")), "{reserved}");
         assert!(toml::from_str::<StatusPage>("slug = \"a\"\ntitle = \"A\"\nurl = \"x\"").is_err());
     }
 
