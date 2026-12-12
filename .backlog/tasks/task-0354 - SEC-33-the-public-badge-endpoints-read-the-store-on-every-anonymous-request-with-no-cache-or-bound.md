@@ -1,10 +1,10 @@
 ---
 id: TASK-0354
 title: 'SEC-33: the public badge endpoints read the store on every anonymous request, with no cache or bound'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:31'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - security
@@ -29,9 +29,10 @@ dedup_key: 'SEC-33:crates/web/src/badge.rs:routes'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A badge for one (monitor, kind, range) is read from the store at most once per stated period, however many anonymous requests arrive; concurrent misses share one read
-- [ ] #2 The cache has a stated key, value, maximum size and TTL (PERF-16); unknown ids cannot grow it without bound
-- [ ] #3 A test shows repeated requests for one badge within the period cause one store read
+- [x] #1 A badge for one (monitor, kind, range) is read from the store at most once per stated period, however many anonymous requests arrive; concurrent misses share one read
+- [x] #2 The cache has a stated key, value, maximum size and TTL (PERF-16); unknown ids cannot grow it without bound
+- [x] #3 A test shows repeated requests for one badge within the period cause one store read
+
 <!-- AC:END -->
 
 ## Implementation Notes

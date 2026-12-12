@@ -1,10 +1,10 @@
 ---
 id: TASK-0353
 title: 'API-2: StatusPage derives Deserialize with public fields and leaves its rules to a separate check() the caller must remember'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:31'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:36'
 labels:
   - code-review-rust
   - api
@@ -30,9 +30,10 @@ dedup_key: 'API-2:crates/web/src/status.rs:StatusPage'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A StatusPage that breaks the rules of check() cannot be built: deserialization goes through a validating step (serde try_from a raw struct, or a deserialize_with), and the fields are private or the constructor is fallible
-- [ ] #2 A blank title or a reserved-label matcher fails at toml::from_str with the same messages InvalidStatusPage gives today
-- [ ] #3 src/config.rs no longer needs a separate page.check() call
+- [x] #1 A StatusPage that breaks the rules of check() cannot be built: deserialization goes through a validating step (serde try_from a raw struct, or a deserialize_with), and the fields are private or the constructor is fallible
+- [x] #2 A blank title or a reserved-label matcher fails at toml::from_str with the same messages InvalidStatusPage gives today
+- [x] #3 src/config.rs no longer needs a separate page.check() call
+
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -1,10 +1,10 @@
 ---
 id: TASK-0351
 title: 'SEC-21: the account page shows the TOTP key being enrolled without Cache-Control: no-store'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:31'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:32'
 labels:
   - code-review-rust
   - security
@@ -29,8 +29,9 @@ dedup_key: 'SEC-21:crates/web/src/auth/second_factor.rs:account_page'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every response that renders TotpView::Enrolling carries Cache-Control: no-store (GET /account and the 422 from POST /account/totp/confirm)
-- [ ] #2 A test asserts the header on GET /account while a key is being enrolled
+- [x] #1 Every response that renders TotpView::Enrolling carries Cache-Control: no-store (GET /account and the 422 from POST /account/totp/confirm)
+- [x] #2 A test asserts the header on GET /account while a key is being enrolled
+
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -1,10 +1,10 @@
 ---
 id: TASK-0352
 title: 'SEC-21: the monitor edit page shows the push URL token and check credentials without Cache-Control: no-store'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:31'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:32'
 labels:
   - code-review-rust
   - security
@@ -29,8 +29,9 @@ dedup_key: 'SEC-21:crates/web/src/manage.rs:edit_page'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 GET /monitors/{id}/edit and the 422 of POST /monitors/{id}/edit carry Cache-Control: no-store
-- [ ] #2 A test asserts the header for a push monitor's edit page
+- [x] #1 GET /monitors/{id}/edit and the 422 of POST /monitors/{id}/edit carry Cache-Control: no-store
+- [x] #2 A test asserts the header for a push monitor's edit page
+
 <!-- AC:END -->
 
 ## Implementation Notes

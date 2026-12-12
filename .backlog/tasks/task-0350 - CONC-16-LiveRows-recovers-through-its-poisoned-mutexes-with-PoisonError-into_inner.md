@@ -1,10 +1,10 @@
 ---
 id: TASK-0350
 title: 'CONC-16: LiveRows recovers through its poisoned mutexes with PoisonError::into_inner'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:31'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:32'
 labels:
   - code-review-rust
   - concurrency
@@ -29,9 +29,10 @@ dedup_key: 'CONC-16:crates/web/src/sse.rs:LiveRows'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 LiveRows::slot and LiveRows::snapshot propagate a poisoned lock (expect with a reason, as Limiter::lock does) instead of PoisonError::into_inner
-- [ ] #2 No PoisonError::into_inner, get_ref, get_mut or clear_poison remains in crates/web/src
-- [ ] #3 The two 'a panic cannot leave ... half-changed' comments are removed or replaced by the expect reason
+- [x] #1 LiveRows::slot and LiveRows::snapshot propagate a poisoned lock (expect with a reason, as Limiter::lock does) instead of PoisonError::into_inner
+- [x] #2 No PoisonError::into_inner, get_ref, get_mut or clear_poison remains in crates/web/src
+- [x] #3 The two 'a panic cannot leave ... half-changed' comments are removed or replaced by the expect reason
+
 <!-- AC:END -->
 
 ## Implementation Notes
