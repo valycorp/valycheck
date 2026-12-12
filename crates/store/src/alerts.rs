@@ -149,27 +149,30 @@ impl Store {
     /// [`Error::EpisodeOpen`] when another episode of the fingerprint is
     /// open, or when the query fails.
     pub async fn save_alert(&self, alert: &StoredAlert) -> Result<()> {
-        let labels = json_to_db("labels", &alert.labels)?;
-        let annotations = json_to_db("annotations", &alert.annotations)?;
-        let sql = "INSERT INTO alerts \
+        self.bounded(async {
+            let labels = json_to_db("labels", &alert.labels)?;
+            let annotations = json_to_db("annotations", &alert.annotations)?;
+            let sql = "INSERT INTO alerts \
                    (monitor_id, fingerprint, labels, annotations, started_at, ended_at) \
                    VALUES ($1, $2, $3, $4, $5, $6) \
                    ON CONFLICT (fingerprint, started_at) DO UPDATE SET \
                    ended_at = coalesce(alerts.ended_at, excluded.ended_at), \
                    annotations = excluded.annotations";
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(alert.monitor.as_str())
-                .bind(alert.fingerprint.cast_signed())
-                .bind(&labels)
-                .bind(&annotations)
-                .bind(time_to_db(alert.started_at))
-                .bind(alert.ended_at.map(time_to_db))
-                .execute(pool)
-                .await
-                .map_err(|e| refused(alert, e))?;
-        });
-        Ok(())
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(alert.monitor.as_str())
+                    .bind(alert.fingerprint.cast_signed())
+                    .bind(&labels)
+                    .bind(&annotations)
+                    .bind(time_to_db(alert.started_at))
+                    .bind(alert.ended_at.map(time_to_db))
+                    .execute(pool)
+                    .await
+                    .map_err(|e| refused(alert, e))?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     /// Every alert still firing, oldest first.
@@ -178,10 +181,13 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn open_alerts(&self) -> Result<Vec<StoredAlert>> {
-        let sql = select_alerts!("WHERE ended_at IS NULL ORDER BY started_at, id");
-        with_pool!(self, pool => {
-            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_alert).collect()
+        self.bounded(async {
+            let sql = select_alerts!("WHERE ended_at IS NULL ORDER BY started_at, id");
+            with_pool!(self, pool => {
+                sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_alert).collect()
+            })
         })
+        .await
     }
 
     /// The latest episode of each of `fingerprints` that has one, in the
@@ -191,32 +197,35 @@ impl Store {
     ///
     /// When a query fails or a stored alert no longer decodes.
     pub async fn latest_alerts(&self, fingerprints: &[u64]) -> Result<Vec<StoredAlert>> {
-        // An episode is unique by (fingerprint, started_at), so the latest
-        // start of each fingerprint names exactly one row.
-        let head = select_alerts!(
-            "WHERE (fingerprint, started_at) IN (SELECT fingerprint, max(started_at) \
+        self.bounded(async {
+            // An episode is unique by (fingerprint, started_at), so the latest
+            // start of each fingerprint names exactly one row.
+            let head = select_alerts!(
+                "WHERE (fingerprint, started_at) IN (SELECT fingerprint, max(started_at) \
              FROM alerts WHERE fingerprint IN ("
-        );
-        let mut latest = HashMap::with_capacity(fingerprints.len());
-        for chunk in fingerprints.chunks(LATEST_CHUNK) {
-            let alerts = with_pool!(self, pool => {
-                let mut query = QueryBuilder::new(head);
-                let mut list = query.separated(", ");
-                for fp in chunk {
-                    list.push_bind(fp.cast_signed());
-                }
-                query.push(") GROUP BY fingerprint)");
-                query
-                    .build()
-                    .fetch_all(pool)
-                    .await?
-                    .iter()
-                    .map(decode_alert)
-                    .collect::<Result<Vec<_>>>()?
-            });
-            latest.extend(alerts.into_iter().map(|alert| (alert.fingerprint, alert)));
-        }
-        Ok(fingerprints.iter().filter_map(|fp| latest.get(fp).cloned()).collect())
+            );
+            let mut latest = HashMap::with_capacity(fingerprints.len());
+            for chunk in fingerprints.chunks(LATEST_CHUNK) {
+                let alerts = with_pool!(self, pool => {
+                    let mut query = QueryBuilder::new(head);
+                    let mut list = query.separated(", ");
+                    for fp in chunk {
+                        list.push_bind(fp.cast_signed());
+                    }
+                    query.push(") GROUP BY fingerprint)");
+                    query
+                        .build()
+                        .fetch_all(pool)
+                        .await?
+                        .iter()
+                        .map(decode_alert)
+                        .collect::<Result<Vec<_>>>()?
+                });
+                latest.extend(alerts.into_iter().map(|alert| (alert.fingerprint, alert)));
+            }
+            Ok(fingerprints.iter().filter_map(|fp| latest.get(fp).cloned()).collect())
+        })
+        .await
     }
 
     /// Appends `send` to the notification log.
@@ -225,6 +234,7 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn record_send(&self, send: &SendRecord) -> Result<()> {
+        self.bounded(async {
         let firing = fingerprints_to_db("firing", &send.firing)?;
         let resolved = fingerprints_to_db("resolved", &send.resolved)?;
         let sql = "INSERT INTO notifications (receiver, group_key, at, firing, resolved, error) \
@@ -241,6 +251,7 @@ impl Store {
                 .await?;
         });
         Ok(())
+        }).await
     }
 
     /// The latest successful send of each receiver and group, where that
@@ -253,15 +264,18 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn last_sends(&self) -> Result<Vec<SendRecord>> {
-        // `firing` is always written by `fingerprints_to_db`, so an empty list
-        // is exactly `[]` on either backend.
-        let sql = select_sends!(
-            "WHERE id IN (SELECT max(id) FROM notifications WHERE error IS NULL \
+        self.bounded(async {
+            // `firing` is always written by `fingerprints_to_db`, so an empty list
+            // is exactly `[]` on either backend.
+            let sql = select_sends!(
+                "WHERE id IN (SELECT max(id) FROM notifications WHERE error IS NULL \
              GROUP BY receiver, group_key) AND firing <> '[]' ORDER BY id"
-        );
-        with_pool!(self, pool => {
-            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_send).collect()
+            );
+            with_pool!(self, pool => {
+                sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_send).collect()
+            })
         })
+        .await
     }
     /// The latest `limit` alert episodes, firing or resolved, the latest
     /// started first: the alert history.
@@ -270,16 +284,19 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn alert_history(&self, limit: u32) -> Result<Vec<StoredAlert>> {
-        let sql = select_alerts!("ORDER BY started_at DESC, id DESC LIMIT $1");
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(i64::from(limit))
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(decode_alert)
-                .collect()
+        self.bounded(async {
+            let sql = select_alerts!("ORDER BY started_at DESC, id DESC LIMIT $1");
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(i64::from(limit))
+                    .fetch_all(pool)
+                    .await?
+                    .iter()
+                    .map(decode_alert)
+                    .collect()
+            })
         })
+        .await
     }
 
     /// The latest `limit` resolved alert episodes, the latest resolved
@@ -289,17 +306,21 @@ impl Store {
     ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn resolved_alerts(&self, limit: u32) -> Result<Vec<StoredAlert>> {
-        let sql =
-            select_alerts!("WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT $1");
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(i64::from(limit))
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(decode_alert)
-                .collect()
+        self.bounded(async {
+            let sql = select_alerts!(
+                "WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT $1"
+            );
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(i64::from(limit))
+                    .fetch_all(pool)
+                    .await?
+                    .iter()
+                    .map(decode_alert)
+                    .collect()
+            })
         })
+        .await
     }
 
     /// The latest `limit` send attempts to `receiver`, successful or not,
@@ -309,17 +330,20 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn sends_to(&self, receiver: &str, limit: u32) -> Result<Vec<SendRecord>> {
-        let sql = select_sends!("WHERE receiver = $1 ORDER BY id DESC LIMIT $2");
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(receiver)
-                .bind(i64::from(limit))
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(decode_send)
-                .collect()
+        self.bounded(async {
+            let sql = select_sends!("WHERE receiver = $1 ORDER BY id DESC LIMIT $2");
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(receiver)
+                    .bind(i64::from(limit))
+                    .fetch_all(pool)
+                    .await?
+                    .iter()
+                    .map(decode_send)
+                    .collect()
+            })
         })
+        .await
     }
 }
 

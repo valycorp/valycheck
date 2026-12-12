@@ -96,14 +96,17 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn totp(&self) -> Result<Option<StoredTotp>> {
-        let sql = "SELECT secret, last_step FROM admin_totp WHERE id = 1";
-        with_pool!(self, pool => {
-            let Some(row) = sqlx::query(sql).fetch_optional(pool).await? else {
-                return Ok(None);
-            };
-            let secret = TotpKey::new(row.col("secret")?);
-            Ok(Some(StoredTotp { secret, last_step: row.col("last_step")? }))
+        self.bounded(async {
+            let sql = "SELECT secret, last_step FROM admin_totp WHERE id = 1";
+            with_pool!(self, pool => {
+                let Some(row) = sqlx::query(sql).fetch_optional(pool).await? else {
+                    return Ok(None);
+                };
+                let secret = TotpKey::new(row.col("secret")?);
+                Ok(Some(StoredTotp { secret, last_step: row.col("last_step")? }))
+            })
         })
+        .await
     }
 
     /// Turns the second factor on with `secret`, the code for `step`
@@ -122,22 +125,25 @@ impl Store {
         step: i64,
         recovery_hashes: &[String],
     ) -> Result<bool> {
-        // Checked here first, as the `admin_totp` check cannot say which
-        // value it was about; it still refuses what slips past.
-        if secret.len() < 16 {
-            return Err(Error::Invalid { what: "TOTP key", reason: "is under 16 bytes" });
-        }
-        check_codes(recovery_hashes)?;
-        let enable = "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, $1, $2) \
+        self.bounded(async {
+            // Checked here first, as the `admin_totp` check cannot say which
+            // value it was about; it still refuses what slips past.
+            if secret.len() < 16 {
+                return Err(Error::Invalid { what: "TOTP key", reason: "is under 16 bytes" });
+            }
+            check_codes(recovery_hashes)?;
+            let enable = "INSERT INTO admin_totp (id, secret, last_step) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO NOTHING";
-        let done = with_pool!(self, pool => {
-            then_replace_recovery_codes!(
-                pool,
-                sqlx::query(enable).bind(secret).bind(step),
-                recovery_hashes
-            )
-        });
-        Ok(done)
+            let done = with_pool!(self, pool => {
+                then_replace_recovery_codes!(
+                    pool,
+                    sqlx::query(enable).bind(secret).bind(step),
+                    recovery_hashes
+                )
+            });
+            Ok(done)
+        })
+        .await
     }
 
     /// Records that a code for `step` from the key `secret` was accepted;
@@ -152,12 +158,14 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn accept_totp_step(&self, secret: &[u8], step: i64) -> Result<bool> {
+        self.bounded(async {
         let sql =
             "UPDATE admin_totp SET last_step = $1 WHERE id = 1 AND secret = $2 AND last_step < $3";
         let done = with_pool!(self, pool => {
             sqlx::query(sql).bind(step).bind(secret).bind(step).execute(pool).await?.rows_affected()
         });
         Ok(done == 1)
+        }).await
     }
 
     /// Uses up the recovery code hashing to `hash`; false when there is no
@@ -167,11 +175,14 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn use_recovery_code(&self, hash: &str) -> Result<bool> {
-        let sql = "DELETE FROM totp_recovery_codes WHERE hash = $1";
-        let done = with_pool!(self, pool => {
-            sqlx::query(sql).bind(hash).execute(pool).await?.rows_affected()
-        });
-        Ok(done == 1)
+        self.bounded(async {
+            let sql = "DELETE FROM totp_recovery_codes WHERE hash = $1";
+            let done = with_pool!(self, pool => {
+                sqlx::query(sql).bind(hash).execute(pool).await?.rows_affected()
+            });
+            Ok(done == 1)
+        })
+        .await
     }
 
     /// How many recovery codes are left unused.
@@ -180,9 +191,13 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn recovery_codes_left(&self) -> Result<u64> {
-        let sql = "SELECT count(*) FROM totp_recovery_codes";
-        let count: i64 = with_pool!(self, pool => sqlx::query_scalar(sql).fetch_one(pool).await?);
-        Ok(u64::try_from(count).unwrap_or_default())
+        self.bounded(async {
+            let sql = "SELECT count(*) FROM totp_recovery_codes";
+            let count: i64 =
+                with_pool!(self, pool => sqlx::query_scalar(sql).fetch_one(pool).await?);
+            Ok(u64::try_from(count).unwrap_or_default())
+        })
+        .await
     }
 
     /// Replaces every recovery code with `recovery_hashes`, if the key is
@@ -201,12 +216,15 @@ impl Store {
         secret: &[u8],
         recovery_hashes: &[String],
     ) -> Result<bool> {
-        check_codes(recovery_hashes)?;
-        let key = "UPDATE admin_totp SET secret = secret WHERE id = 1 AND secret = $1";
-        let done = with_pool!(self, pool => {
-            then_replace_recovery_codes!(pool, sqlx::query(key).bind(secret), recovery_hashes)
-        });
-        Ok(done)
+        self.bounded(async {
+            check_codes(recovery_hashes)?;
+            let key = "UPDATE admin_totp SET secret = secret WHERE id = 1 AND secret = $1";
+            let done = with_pool!(self, pool => {
+                then_replace_recovery_codes!(pool, sqlx::query(key).bind(secret), recovery_hashes)
+            });
+            Ok(done)
+        })
+        .await
     }
 
     /// Turns the second factor off, whatever its key, deleting the key and
@@ -234,6 +252,7 @@ impl Store {
     /// recovery codes, only if a key was deleted: codes stored by an
     /// enrolment that won a race belong to its key.
     async fn delete_totp(&self, secret: Option<&[u8]>) -> Result<bool> {
+        self.bounded(async {
         let done = with_pool!(self, pool => {
             let mut tx = pool.begin().await?;
             let key = match secret {
@@ -248,6 +267,7 @@ impl Store {
             done
         });
         Ok(done == 1)
+        }).await
     }
 }
 

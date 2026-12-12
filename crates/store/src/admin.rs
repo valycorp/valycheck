@@ -46,6 +46,7 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn admin(&self) -> Result<Option<Admin>> {
+        self.bounded(async {
         let sql = "SELECT username, password_hash FROM admin WHERE id = 1";
         with_pool!(self, pool => {
             let Some(row) = sqlx::query(sql).fetch_optional(pool).await? else {
@@ -53,6 +54,7 @@ impl Store {
             };
             Ok(Some(Admin { username: row.col("username")?, password_hash: row.col("password_hash")? }))
         })
+        }).await
     }
 
     /// Stores `admin` as the admin account unless one exists already; true
@@ -63,18 +65,21 @@ impl Store {
     /// [`Error::Invalid`] when the username is blank or the hash is not
     /// argon2id; otherwise when the query fails.
     pub async fn create_admin(&self, admin: &Admin) -> Result<bool> {
-        check_rules(admin)?;
-        let sql = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
+        self.bounded(async {
+            check_rules(admin)?;
+            let sql = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
                    ON CONFLICT (id) DO NOTHING";
-        let done = with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(&admin.username)
-                .bind(&admin.password_hash)
-                .execute(pool)
-                .await?
-                .rows_affected()
-        });
-        Ok(done == 1)
+            let done = with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(&admin.username)
+                    .bind(&admin.password_hash)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            });
+            Ok(done == 1)
+        })
+        .await
     }
 
     /// Makes `admin` the admin account, replacing the one there is, and
@@ -86,26 +91,29 @@ impl Store {
     /// [`Error::Invalid`] when the username is blank or the hash is not
     /// argon2id; then nothing changes. Otherwise when a query fails.
     pub async fn replace_admin(&self, admin: &Admin) -> Result<()> {
-        check_rules(admin)?;
-        let upsert = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
+        self.bounded(async {
+            check_rules(admin)?;
+            let upsert = "INSERT INTO admin (id, username, password_hash) VALUES (1, $1, $2) \
                       ON CONFLICT (id) DO UPDATE SET username = excluded.username, \
                       password_hash = excluded.password_hash";
-        // Each backend's session store keeps its own table.
-        let end_sessions = match &self.pool {
-            Pool::Sqlite(_) => "DELETE FROM tower_sessions",
-            Pool::Postgres(_) => "DELETE FROM tower_sessions.session",
-        };
-        with_pool!(self, pool => {
-            let mut tx = pool.begin().await?;
-            sqlx::query(upsert)
-                .bind(&admin.username)
-                .bind(&admin.password_hash)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(end_sessions).execute(&mut *tx).await?;
-            tx.commit().await?;
-        });
-        Ok(())
+            // Each backend's session store keeps its own table.
+            let end_sessions = match &self.pool {
+                Pool::Sqlite(_) => "DELETE FROM tower_sessions",
+                Pool::Postgres(_) => "DELETE FROM tower_sessions.session",
+            };
+            with_pool!(self, pool => {
+                let mut tx = pool.begin().await?;
+                sqlx::query(upsert)
+                    .bind(&admin.username)
+                    .bind(&admin.password_hash)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(end_sessions).execute(&mut *tx).await?;
+                tx.commit().await?;
+            });
+            Ok(())
+        })
+        .await
     }
 }
 

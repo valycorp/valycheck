@@ -10,6 +10,13 @@ use crate::Result;
 pub enum Error {
     /// The database refused or failed a query.
     Db(sqlx::Error),
+    /// The Postgres database did not answer a call within `within`: the
+    /// connection went silent, or the server is unreachable. The connection
+    /// is closed, not reused.
+    NoAnswer {
+        /// The bound the call waited for.
+        within: std::time::Duration,
+    },
     /// A migration failed.
     Migrate(sqlx::migrate::MigrateError),
     /// A stored value no longer decodes into its domain type.
@@ -133,6 +140,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Db(e) => write!(f, "database error: {e}"),
+            Self::NoAnswer { within } => {
+                write!(f, "the database did not answer within {}s", within.as_secs())
+            }
             Self::Migrate(e) => write!(f, "migration failed: {e}"),
             Self::Corrupt { row: None, column, reason } => {
                 write!(f, "corrupt value in `{column}`: {reason}")

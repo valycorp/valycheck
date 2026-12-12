@@ -20,7 +20,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use jiff::Timestamp;
-use valycheck_core::{LatencyHistogram, MonitorId, Rollup};
+use valycheck_core::{Beat, LatencyHistogram, MonitorId, Rollup};
 
 use crate::{
     Error, Pool, Result, Store,
@@ -224,6 +224,45 @@ fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollu
     })
 }
 
+/// A beat the minutely rollup reads, or `None` when it does not decode
+/// (see [`skip_undecodable`]).
+fn decode_beat(row: &impl Columns) -> Result<Option<Beat>> {
+    skip_undecodable(crate::beats::decode(row), "beats", || int_key(row, "id"))
+}
+
+/// A bucket of `level` that the next level's rollup reads, or `None` when
+/// it does not decode (see [`skip_undecodable`]).
+fn decode_source(row: &impl Columns, level: Level) -> Result<Option<(String, i64, Rollup)>> {
+    skip_undecodable(decode_rollup(row, level), level.table(), || bucket_key(row))
+}
+
+/// `decoded`, a row of `table` that a rollup reads: when the row itself
+/// does not decode (a value out of range, a histogram of another length),
+/// it is logged with its key and left out as `None`. Failing the run instead
+/// would fail every later run at the same row, and with the watermark stuck
+/// there, stop the rollups and the pruning of beats for good. Any other
+/// error is returned.
+fn skip_undecodable<T>(
+    decoded: Result<T>,
+    table: &'static str,
+    key: impl FnOnce() -> Result<String>,
+) -> Result<Option<T>> {
+    match decoded {
+        Ok(value) => Ok(Some(value)),
+        Err(e @ (Error::Corrupt { .. } | Error::Db(sqlx::Error::ColumnDecode { .. }))) => {
+            let key = key().unwrap_or_else(|e| format!("a key that cannot be read ({e})"));
+            tracing::warn!(
+                table,
+                row = %key,
+                error = %e,
+                "rollup left out a stored row that does not decode"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 type Buckets = BTreeMap<(String, i64), Rollup>;
 
 mod steps;
@@ -236,9 +275,13 @@ impl Store {
     /// Resumable and idempotent: each level picks up at its watermark, so a
     /// second run with the same `now` writes nothing.
     ///
+    /// A stored beat or bucket that no longer decodes is logged, with its
+    /// row's key, and left out of the bucket it would count into; the level
+    /// still moves past it.
+    ///
     /// # Errors
     ///
-    /// When a query fails or a stored beat or bucket no longer decodes.
+    /// When a query fails; the level it was filling keeps its watermark.
     pub async fn roll_up(&self, now: Timestamp) -> Result<RollupReport> {
         let settled = time_to_db(now).saturating_sub(SETTLE_US);
         Ok(RollupReport {
@@ -296,28 +339,31 @@ impl Store {
         range: ChartRange,
         now: Timestamp,
     ) -> Result<Vec<Bucket>> {
-        let level = range.level();
-        let from = floor(time_to_db(now).saturating_sub(range.span_us()), level.width_us());
-        let sql = per_level!(
-            level,
-            select_rollups_from!(),
-            " WHERE monitor_id = $1 AND bucket >= $2 ORDER BY bucket"
-        );
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(id.as_str())
-                .bind(from)
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(|row| {
-                    decode_row(row, level.table(), bucket_key, |row| {
-                        let (_, start, rollup) = decode_rollup(row, level)?;
-                        Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+        self.bounded(async {
+            let level = range.level();
+            let from = floor(time_to_db(now).saturating_sub(range.span_us()), level.width_us());
+            let sql = per_level!(
+                level,
+                select_rollups_from!(),
+                " WHERE monitor_id = $1 AND bucket >= $2 ORDER BY bucket"
+            );
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(id.as_str())
+                    .bind(from)
+                    .fetch_all(pool)
+                    .await?
+                    .iter()
+                    .map(|row| {
+                        decode_row(row, level.table(), bucket_key, |row| {
+                            let (_, start, rollup) = decode_rollup(row, level)?;
+                            Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+                        })
                     })
-                })
-                .collect()
+                    .collect()
+            })
         })
+        .await
     }
 }
 
@@ -649,6 +695,55 @@ pub(crate) mod tests {
             assert_eq!(total, pruned, "{prunes:?}");
             assert_eq!(all_levels(&raced).await, all_levels(&once).await);
             assert_eq!(raw_beats(&raced).await, raw_beats(&once).await);
+        }
+
+        async fn a_row_that_does_not_decode_is_left_out_and_the_jobs_move_past_it(db) {
+            let end = T0 + 3 * HOUR_US;
+            let beats = synthetic(end, 60);
+            let store = seeded(db, &beats).await;
+            // A beat in the first minute whose certificate expiry is past
+            // jiff's range, and a minutely bucket of `b`, in a minute with no
+            // beat of `b` to overwrite it, whose histogram has 2 buckets.
+            let (health, attempt) = health_to_db(Health::Up);
+            let beat = "INSERT INTO beats (monitor_id, at, cert_expires_at, health, attempt) \
+                        VALUES ('a', $1, $2, $3, $4)";
+            let bucket = "INSERT INTO rollup_minutely (monitor_id, bucket, up, down, excluded, \
+                          latency_total_us, latency) VALUES ('b', $1, 1, 0, 0, 5, '[1, 2]')";
+            with_pool!(store, pool => {
+                sqlx::query(beat)
+                    .bind(T0 + 30 * SECOND_US)
+                    .bind(i64::MAX)
+                    .bind(health)
+                    .bind(attempt)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                sqlx::query(bucket).bind(T0 + MINUTE_US).execute(pool).await.unwrap();
+            });
+
+            let now = end + SETTLE_US;
+            let report = store.roll_up(at(now)).await.unwrap();
+            let minutes = floor(end, MINUTE_US);
+            let want = [
+                expected(&beats, MINUTE_US, i64::MIN, minutes),
+                expected(&beats, HOUR_US, i64::MIN, end),
+            ];
+            assert_eq!(report.hourly, 6, "three hours of two monitors: {report:?}");
+            assert_eq!([stored(&store, Level::Minutely).await, stored(&store, Level::Hourly).await], want);
+
+            // Both bad rows are behind the watermarks, so prune deletes them
+            // with everything else rolled up.
+            let pruned = store.prune(at(T0 + 10 * DAY_US), Duration::ZERO).await.unwrap();
+            assert_eq!(pruned.beats, u64::try_from(beats.len()).unwrap().saturating_add(1));
+            assert_eq!(raw_beats(&store).await, 0);
+            let bad_left: i64 = with_pool!(store, pool => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM rollup_minutely WHERE latency = '[1, 2]'")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap()
+            });
+            assert_eq!(bad_left, 0);
+            store.close().await;
         }
 
         async fn a_bad_histogram_is_corrupt(db) {

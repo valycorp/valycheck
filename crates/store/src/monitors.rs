@@ -135,6 +135,7 @@ impl Store {
     ///
     /// When a query fails.
     pub(crate) async fn rewrite_legacy_pointers(&self) -> Result<usize> {
+        self.bounded(async {
         let rows: Vec<(String, String)> = with_pool!(self, pool => {
             sqlx::query_as("SELECT id, check_json FROM monitors").fetch_all(pool).await?
         });
@@ -156,6 +157,7 @@ impl Store {
             }
         }
         Ok(rewritten)
+        }).await
     }
 
     /// Adds `monitor`.
@@ -165,25 +167,28 @@ impl Store {
     /// [`Error::NameTaken`] when another monitor has the name; otherwise when
     /// a monitor with the same id exists, or the query fails.
     pub async fn insert_monitor(&self, monitor: &Monitor) -> Result<()> {
-        let enc = Encoded::new(monitor)?;
-        let sql = "INSERT INTO monitors \
+        self.bounded(async {
+            let enc = Encoded::new(monitor)?;
+            let sql = "INSERT INTO monitors \
                    (id, name, interval, retries, labels, source, badges, check_json) \
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(monitor.id.as_str())
-                .bind(monitor.name())
-                .bind(&enc.interval)
-                .bind(i64::from(monitor.retries))
-                .bind(&enc.labels)
-                .bind(source_to_db(monitor.source))
-                .bind(monitor.badges)
-                .bind(&enc.check)
-                .execute(pool)
-                .await
-                .map_err(|e| name_taken(monitor, e))?;
-        });
-        Ok(())
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(monitor.id.as_str())
+                    .bind(monitor.name())
+                    .bind(&enc.interval)
+                    .bind(i64::from(monitor.retries))
+                    .bind(&enc.labels)
+                    .bind(source_to_db(monitor.source))
+                    .bind(monitor.badges)
+                    .bind(&enc.check)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| name_taken(monitor, e))?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     /// Replaces the stored monitor that has `monitor.id`; false when there
@@ -194,25 +199,28 @@ impl Store {
     /// [`Error::NameTaken`] when another monitor has the new name, or when
     /// the query fails.
     pub async fn update_monitor(&self, monitor: &Monitor) -> Result<bool> {
-        let enc = Encoded::new(monitor)?;
-        let sql = "UPDATE monitors SET name = $1, interval = $2, retries = $3, labels = $4, \
+        self.bounded(async {
+            let enc = Encoded::new(monitor)?;
+            let sql = "UPDATE monitors SET name = $1, interval = $2, retries = $3, labels = $4, \
                    source = $5, badges = $6, check_json = $7 WHERE id = $8";
-        let done = with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(monitor.name())
-                .bind(&enc.interval)
-                .bind(i64::from(monitor.retries))
-                .bind(&enc.labels)
-                .bind(source_to_db(monitor.source))
-                .bind(monitor.badges)
-                .bind(&enc.check)
-                .bind(monitor.id.as_str())
-                .execute(pool)
-                .await
-                .map_err(|e| name_taken(monitor, e))?
-                .rows_affected()
-        });
-        Ok(done > 0)
+            let done = with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(monitor.name())
+                    .bind(&enc.interval)
+                    .bind(i64::from(monitor.retries))
+                    .bind(&enc.labels)
+                    .bind(source_to_db(monitor.source))
+                    .bind(monitor.badges)
+                    .bind(&enc.check)
+                    .bind(monitor.id.as_str())
+                    .execute(pool)
+                    .await
+                    .map_err(|e| name_taken(monitor, e))?
+                    .rows_affected()
+            });
+            Ok(done > 0)
+        })
+        .await
     }
 
     /// Adds or updates a monitor declared in the config file, matched by
@@ -225,11 +233,12 @@ impl Store {
     /// is not its name, [`Error::NameTaken`] when a UI monitor has the name,
     /// or when the query fails.
     pub async fn upsert_file_monitor(&self, monitor: &Monitor) -> Result<()> {
-        if monitor.source != Source::File || monitor.id.as_str() != monitor.name() {
-            return Err(Error::NotFromFile(monitor.id.clone()));
-        }
-        let enc = Encoded::new(monitor)?;
-        let sql = "INSERT INTO monitors \
+        self.bounded(async {
+            if monitor.source != Source::File || monitor.id.as_str() != monitor.name() {
+                return Err(Error::NotFromFile(monitor.id.clone()));
+            }
+            let enc = Encoded::new(monitor)?;
+            let sql = "INSERT INTO monitors \
                    (id, name, interval, retries, labels, source, badges, check_json) \
                    VALUES ($1, $2, $3, $4, $5, 'file', $6, $7) \
                    ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
@@ -237,25 +246,29 @@ impl Store {
                    labels = excluded.labels, badges = excluded.badges, \
                    check_json = excluded.check_json \
                    WHERE monitors.source = 'file'";
-        let done = with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(monitor.id.as_str())
-                .bind(monitor.name())
-                .bind(&enc.interval)
-                .bind(i64::from(monitor.retries))
-                .bind(&enc.labels)
-                .bind(monitor.badges)
-                .bind(&enc.check)
-                .execute(pool)
-                .await
-                .map(|done| done.rows_affected())
-        });
-        match done {
-            Ok(rows) if rows > 0 => Ok(()),
-            Ok(_) => Err(Error::NameTaken(monitor.name().to_owned())),
-            Err(e) if is_unique_violation(&e) => Err(Error::NameTaken(monitor.name().to_owned())),
-            Err(e) => Err(e.into()),
-        }
+            let done = with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(monitor.id.as_str())
+                    .bind(monitor.name())
+                    .bind(&enc.interval)
+                    .bind(i64::from(monitor.retries))
+                    .bind(&enc.labels)
+                    .bind(monitor.badges)
+                    .bind(&enc.check)
+                    .execute(pool)
+                    .await
+                    .map(|done| done.rows_affected())
+            });
+            match done {
+                Ok(rows) if rows > 0 => Ok(()),
+                Ok(_) => Err(Error::NameTaken(monitor.name().to_owned())),
+                Err(e) if is_unique_violation(&e) => {
+                    Err(Error::NameTaken(monitor.name().to_owned()))
+                }
+                Err(e) => Err(e.into()),
+            }
+        })
+        .await
     }
 
     /// The monitor with `id`, if any.
@@ -264,16 +277,19 @@ impl Store {
     ///
     /// When the query fails or the stored monitor no longer decodes.
     pub async fn monitor(&self, id: &MonitorId) -> Result<Option<Monitor>> {
-        let sql = select_monitors!("WHERE id = $1");
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(id.as_str())
-                .fetch_optional(pool)
-                .await?
-                .as_ref()
-                .map(decode)
-                .transpose()
+        self.bounded(async {
+            let sql = select_monitors!("WHERE id = $1");
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(id.as_str())
+                    .fetch_optional(pool)
+                    .await?
+                    .as_ref()
+                    .map(decode)
+                    .transpose()
+            })
         })
+        .await
     }
 
     /// Every monitor that decodes, by name. A stored row that does not
@@ -297,22 +313,25 @@ impl Store {
     /// Every monitor that decodes, by name, and the [`Error::Corrupt`] of
     /// each row that does not.
     async fn decoded_monitors(&self) -> Result<(Vec<Monitor>, Vec<Error>)> {
-        let sql = select_monitors!();
-        let decoded: Vec<Result<Monitor>> = with_pool!(self, pool => {
-            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
-        });
-        let (mut monitors, mut skipped) = (Vec::new(), Vec::new());
-        for monitor in decoded {
-            match monitor {
-                Ok(monitor) => monitors.push(monitor),
-                Err(e @ Error::Corrupt { .. }) => skipped.push(e),
-                Err(e) => return Err(e),
+        self.bounded(async {
+            let sql = select_monitors!();
+            let decoded: Vec<Result<Monitor>> = with_pool!(self, pool => {
+                sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+            });
+            let (mut monitors, mut skipped) = (Vec::new(), Vec::new());
+            for monitor in decoded {
+                match monitor {
+                    Ok(monitor) => monitors.push(monitor),
+                    Err(e @ Error::Corrupt { .. }) => skipped.push(e),
+                    Err(e) => return Err(e),
+                }
             }
-        }
-        // Sorted here rather than by the database, whose text order depends
-        // on the backend and, on Postgres, the collation.
-        monitors.sort_unstable_by(|a, b| a.name().cmp(b.name()));
-        Ok((monitors, skipped))
+            // Sorted here rather than by the database, whose text order depends
+            // on the backend and, on Postgres, the collation.
+            monitors.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+            Ok((monitors, skipped))
+        })
+        .await
     }
 
     /// Deletes the monitor with `id` together with its beats, state and
@@ -322,14 +341,17 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn delete_monitor(&self, id: &MonitorId) -> Result<bool> {
-        let done = with_pool!(self, pool => {
-            sqlx::query("DELETE FROM monitors WHERE id = $1")
-                .bind(id.as_str())
-                .execute(pool)
-                .await?
-                .rows_affected()
-        });
-        Ok(done > 0)
+        self.bounded(async {
+            let done = with_pool!(self, pool => {
+                sqlx::query("DELETE FROM monitors WHERE id = $1")
+                    .bind(id.as_str())
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            });
+            Ok(done > 0)
+        })
+        .await
     }
 }
 
