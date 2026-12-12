@@ -36,6 +36,9 @@ enum Call {
 struct Recorder {
     calls: Mutex<Vec<Call>>,
     stopped: AtomicBool,
+    /// A store closed by the next `remove`, so what the handler stores
+    /// after it fails.
+    close_on_remove: Mutex<Option<Store>>,
 }
 
 impl Recorder {
@@ -72,7 +75,14 @@ impl MonitorControl for Recorder {
     }
 
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
-        self.record(Call::Remove(id))
+        let closing = self.close_on_remove.lock().unwrap().take();
+        let removed = self.record(Call::Remove(id));
+        Box::pin(async move {
+            if let Some(store) = closing {
+                store.close().await;
+            }
+            removed.await
+        })
     }
 }
 
@@ -574,6 +584,22 @@ async fn deleting_while_the_scheduler_has_stopped_deletes_the_monitor() {
     assert_eq!(location(&response), "/");
     assert_eq!(app.store.monitors().await.unwrap(), []);
     assert_eq!(app.control.take(), [Call::Remove(id)]);
+}
+
+#[tokio::test]
+async fn a_delete_the_store_refuses_starts_the_stopped_monitor_again() {
+    let app = App::new().await;
+    app.post_fields("/monitors/new", &http_fields("api", &[])).await;
+    let id = app.only_monitor().await.id;
+    app.control.take();
+    *app.control.close_on_remove.lock().unwrap() = Some(app.store.clone());
+
+    let (_guard, logs) = capture_logs();
+    let response = app.post(&format!("/monitors/{id}/delete"), "").await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // Still stored, so started again rather than left stopped.
+    assert_eq!(app.control.take(), [Call::Remove(id.clone()), Call::Restart(id)]);
+    assert!(logs.text().contains("monitor management failed"), "{}", logs.text());
 }
 
 #[tokio::test]

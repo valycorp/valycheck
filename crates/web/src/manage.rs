@@ -359,12 +359,24 @@ async fn delete(
     // Stopped first, so no beat of a running task lands after the delete. A
     // stopped scheduler runs no task, so the delete goes ahead: answering
     // `Failure::Stopped` here would claim a change was saved that was not.
-    if let Some(control) = control(&state) {
-        match control.remove(id.clone()).await {
-            Ok(()) | Err(SchedulerStopped) => {}
+    // The control that stopped the monitor's task, if one did.
+    let stopped_by = match control(&state) {
+        Some(control) => match control.remove(id.clone()).await {
+            Ok(()) => Some(control),
+            Err(SchedulerStopped) => None,
+        },
+        None => None,
+    };
+    if let Err(e) = state.store.delete_monitor(&id).await {
+        // Still stored, so it must still run: start it again from what is
+        // stored rather than leave it listed with no check behind it.
+        if let Some(control) = stopped_by
+            && control.restart(id.clone()).await.is_err()
+        {
+            tracing::warn!(monitor = %id, "the scheduler stopped; the monitor was not restarted");
         }
+        return Err(internal(e));
     }
-    state.store.delete_monitor(&id).await.map_err(internal)?;
     Ok(redirect(&headers, "/"))
 }
 
