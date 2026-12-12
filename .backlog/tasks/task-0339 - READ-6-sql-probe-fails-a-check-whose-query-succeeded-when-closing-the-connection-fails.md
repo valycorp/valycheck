@@ -1,10 +1,10 @@
 ---
 id: TASK-0339
 title: 'READ-6: sql probe fails a check whose query succeeded when closing the connection fails'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:29'
 labels:
   - code-review-rust
   - readability
@@ -35,13 +35,17 @@ The other checks in this crate treat the farewell the opposite way, and say why:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A Postgres or MySQL check whose query succeeded is up whether or not the connection closes cleanly, as the SMTP, MQTT and WebSocket checks are
-- [ ] #2 The close is still attempted, so the server is not left with an abandoned session
-- [ ] #3 Error::Close is removed if nothing constructs it any more
+- [x] #1 A Postgres or MySQL check whose query succeeded is up whether or not the connection closes cleanly, as the SMTP, MQTT and WebSocket checks are
+- [x] #2 The close is still attempted, so the server is not left with an abandoned session
+- [x] #3 Error::Close is removed if nothing constructs it any more
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.02; parent link cleared at triage so the wave can own it.
+
+sql::probe now runs connect, setup and query within the timeout and returns the connection; once the query has passed, latency is taken and conn.close() is attempted within what is left of the timeout, its result ignored, as SMTP/MQTT/WebSocket do. Error::Close removed (no producer left).
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0340
 title: 'DUP-3: four hand-written "host:port" formats print an IPv6 address without brackets in down reasons'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:29'
 labels:
   - code-review-rust
   - duplication
@@ -34,13 +34,17 @@ The tests only assert the reason for IPv4 targets (for example `crates/checks/sr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One helper formats a host and port for down reasons, writing an IPv6 literal in brackets ([::1]:6379)
-- [ ] #2 endpoint.rs, tcp.rs, smtp.rs and snmp.rs use it
-- [ ] #3 A test asserts the reason of a failed check against an IPv6 literal target
+- [x] #1 One helper formats a host and port for down reasons, writing an IPv6 literal in brackets ([::1]:6379)
+- [x] #2 endpoint.rs, tcp.rs, smtp.rs and snmp.rs use it
+- [x] #3 A test asserts the reason of a failed check against an IPv6 literal target
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.02; parent link cleared at triage so the wave can own it.
+
+New crate module quote with quote::address(host, port), bracketing an IPv6 literal ([::1]:6379). endpoint.rs, tcp.rs, smtp.rs and snmp.rs use it. Tests: quote unit tests, and tcp::an_ipv6_target_is_named_in_brackets asserts the reason of a failed check against ::1.
+
 <!-- SECTION:NOTES:END -->

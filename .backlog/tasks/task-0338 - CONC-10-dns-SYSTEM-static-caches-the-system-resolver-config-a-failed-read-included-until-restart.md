@@ -1,10 +1,10 @@
 ---
 id: TASK-0338
 title: 'CONC-10: dns SYSTEM static caches the system resolver config, a failed read included, until restart'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:29'
 labels:
   - code-review-rust
   - concurrency
@@ -36,14 +36,18 @@ The doc comment on `SYSTEM` names this cost as accepted. It is filed so triage c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A failed read of the system resolver configuration is not cached: a later DNS check reads it again
-- [ ] #2 A changed system resolver configuration is picked up without a restart (re-read on a bounded interval or on file change), or the decision to keep the process-lifetime cache is recorded with the down reason telling the admin to restart
-- [ ] #3 The read does not block an executor thread (spawn_blocking or equivalent)
-- [ ] #4 A test covers a failed first read followed by a successful one
+- [x] #1 A failed read of the system resolver configuration is not cached: a later DNS check reads it again
+- [x] #2 A changed system resolver configuration is picked up without a restart (re-read on a bounded interval or on file change), or the decision to keep the process-lifetime cache is recorded with the down reason telling the admin to restart
+- [x] #3 The read does not block an executor thread (spawn_blocking or equivalent)
+- [x] #4 A test covers a failed first read followed by a successful one
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.02; parent link cleared at triage so the wave can own it.
+
+Removed the SYSTEM LazyLock: dns::system_conf reads the system resolver configuration afresh for every DNS check that uses it, on the blocking pool (spawn_blocking in system_builder), so a failed read is never kept and a changed resolv.conf is used by the next check (AC2 met by re-reading per check, interval zero). resolver() takes the reader as a fn pointer; test a_failed_system_read_is_retried_by_the_next_check covers a failed read followed by a good one.
+
 <!-- SECTION:NOTES:END -->

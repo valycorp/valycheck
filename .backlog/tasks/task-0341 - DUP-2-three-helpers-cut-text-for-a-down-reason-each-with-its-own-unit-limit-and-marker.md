@@ -1,10 +1,10 @@
 ---
 id: TASK-0341
 title: 'DUP-2: three helpers cut text for a down reason, each with its own unit, limit and marker'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:29'
 labels:
   - code-review-rust
   - duplication
@@ -40,13 +40,17 @@ DUP-9 applies: if the units are meant to differ, the minimum is making `docker::
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One crate-level helper cuts text to a limit at a character boundary and marks the cut
-- [ ] #2 docker.rs, dns.rs and websocket.rs use it, each with its own limit constant
-- [ ] #3 A Docker message longer than the limit is marked as cut in the down reason, with a test
+- [x] #1 One crate-level helper cuts text to a limit at a character boundary and marks the cut
+- [x] #2 docker.rs, dns.rs and websocket.rs use it, each with its own limit constant
+- [x] #3 A Docker message longer than the limit is marked as cut in the down reason, with a test
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.02; parent link cleared at triage so the wave can own it.
+
+quote::cut(text, limit) cuts at a character boundary (limit in bytes) and appends … when cut. docker (MAX_MESSAGE 256), dns (MAX_SHOWN 256) and websocket (MAX_SHOWN 100, now bytes instead of characters) use it; docker::truncate, dns::shown and websocket::shown removed. Test docker::a_long_message_is_marked_as_cut.
+
 <!-- SECTION:NOTES:END -->

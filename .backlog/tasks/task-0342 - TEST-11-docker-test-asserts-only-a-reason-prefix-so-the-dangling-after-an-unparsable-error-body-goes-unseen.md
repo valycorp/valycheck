@@ -1,10 +1,10 @@
 ---
 id: TASK-0342
 title: 'TEST-11: docker test asserts only a reason prefix, so the dangling ": " after an unparsable error body goes unseen'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:29'
 labels:
   - code-review-rust
   - test-quality
@@ -31,13 +31,17 @@ The prefix assertion passes either way, so the test neither documents nor catche
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test asserts the whole reason for a non-JSON error body, for a 5xx and for a 404
-- [ ] #2 failure() omits the ": " separator when the daemon gave no message
-- [ ] #3 The reason with a message is unchanged (no container web: No such container: web)
+- [x] #1 The test asserts the whole reason for a non-JSON error body, for a 5xx and for a 404
+- [x] #2 failure() omits the ": " separator when the daemon gave no message
+- [x] #3 The reason with a message is unchanged (no container web: No such container: web)
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.02; parent link cleared at triage so the wave can own it.
+
+docker::failure omits ": " when the error body carries no (or an empty) message. an_api_error_or_garbage_is_down asserts the whole reason for a non-JSON 500 and 404; a_missing_container_is_down_with_dockers_message still asserts "no container web: No such container: web".
+
 <!-- SECTION:NOTES:END -->

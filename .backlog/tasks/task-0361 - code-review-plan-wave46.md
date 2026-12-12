@@ -1,10 +1,10 @@
 ---
 id: TASK-0361
 title: 'code-review-plan-wave46'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:47'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:30'
 labels:
   - code-review-wave
 dependencies:
@@ -47,4 +47,8 @@ valycheck-checks probes: DNS resolver cache, sql close, host:port formatting, sh
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0361
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0361
+
 <!-- SECTION:NOTES:END -->
