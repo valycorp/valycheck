@@ -217,6 +217,31 @@ fn bad_smtp_tables_are_rejected_with_a_useful_error() {
 }
 
 #[test]
+fn a_login_without_tls_is_refused_unless_the_relay_is_local() {
+    for login in ["username = \"u\"\npassword = \"p\"", "username = \"u\"\npassword_env = \"PW\""] {
+        let extra = format!("tls = \"none\"\n{login}");
+        let err = smtp("mail.example.com", "a@b", &extra).unwrap_err();
+        assert!(
+            err.contains("`tls = \"none\"` with `username` would send the password in clear text")
+                && err.contains("`mail.example.com`"),
+            "{err}"
+        );
+        for local in ["localhost", "LOCALHOST", "127.0.0.1", "127.1.2.3", "::1", "[::1]"] {
+            let parsed = smtp(local, "a@b", &extra).unwrap();
+            assert_eq!((parsed.tls, parsed.auth.is_some()), (SmtpTls::None, true), "{local}");
+        }
+        // Not loopback, however close the name.
+        for remote in ["10.0.0.1", "localhost.example.com", "::2"] {
+            assert!(smtp(remote, "a@b", &extra).is_err(), "{remote}");
+        }
+        // With TLS, a remote login is fine.
+        smtp("mail.example.com", "a@b", login).unwrap();
+    }
+    // Without a login, plain text to a remote relay stays allowed.
+    smtp("mail.example.com", "a@b", "tls = \"none\"").unwrap();
+}
+
+#[test]
 fn the_password_comes_from_the_environment_when_the_mailer_is_built() {
     let with_env = smtp("mail.example.com", "a@b", "username = \"u\"\npassword_env = \"PW\"");
     let with_env = with_env.unwrap();
