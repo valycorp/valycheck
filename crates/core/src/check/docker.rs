@@ -157,7 +157,7 @@ impl FromStr for DockerHost {
         if let Some(address) = s.strip_prefix("tcp://") {
             let valid = address
                 .rsplit_once(':')
-                .is_some_and(|(host, port)| valid_tcp_host(host) && port.parse::<u16>().is_ok());
+                .is_some_and(|(host, port)| valid_tcp_host(host) && valid_tcp_port(port));
             if !valid {
                 return Err(err(
                     "a tcp address needs a host and a port, as in tcp://127.0.0.1:2375",
@@ -169,13 +169,27 @@ impl FromStr for DockerHost {
     }
 }
 
-/// A DNS name, an IPv4 address or a bracketed IPv6 address.
+/// A DNS name, an IPv4 address or a bracketed IPv6 address. A name is
+/// labels joined by `.` (one trailing `.` allowed), each of letters,
+/// digits, `-` and `_` with a letter or digit in it, so neither `...`
+/// nor `-` nor `a..b` is a name.
 fn valid_tcp_host(host: &str) -> bool {
     if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         return inner.parse::<std::net::Ipv6Addr>().is_ok();
     }
-    !host.is_empty()
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    let name = host.strip_suffix('.').unwrap_or(host);
+    !name.is_empty()
+        && name.split('.').all(|label| {
+            label.bytes().any(|b| b.is_ascii_alphanumeric())
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+/// A TCP port written as ASCII digits only (no sign), from 1 to 65535.
+fn valid_tcp_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
 }
 
 impl fmt::Display for DockerHost {
@@ -215,6 +229,8 @@ mod tests {
             "tcp://127.0.0.1:2375",
             "tcp://[::1]:2375",
             "tcp://docker.internal:2375",
+            "tcp://docker-1.internal.:65535",
+            "tcp://my_host:1",
         ] {
             assert_eq!(text.parse::<DockerHost>().unwrap().to_string(), text);
         }
@@ -228,6 +244,13 @@ mod tests {
             "tcp://host",
             "tcp://:2375",
             "tcp://h:99999",
+            "tcp://h:+2375",
+            "tcp://h:0",
+            "tcp://h:",
+            "tcp://...:2375",
+            "tcp://-:2375",
+            "tcp://a..b:2375",
+            "tcp://.h:2375",
             "tcp://bad/path:2375",
             "tcp://::1:2375",
             "tcp://[nope]:2375",
