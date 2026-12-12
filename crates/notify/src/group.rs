@@ -17,7 +17,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use valycheck_core::Labels;
 
-use crate::route::write_quoted;
+use crate::matcher::write_quoted;
 use crate::{Alert, AlertState, Annotations, Fingerprint, Route, RouteTree};
 
 /// The group key of a test notification ([`Notification::test`]).
@@ -39,7 +39,7 @@ pub const TEST_ALERTNAME: &str = "TestNotification";
 /// route with no matchers above it. It stays the same across restarts and
 /// reloads and when routes are inserted or reordered, since it depends on
 /// no route's position. Values are quoted by the crate's own escaping
-/// (`route::write_quoted`), never by `{:?}`, whose output follows the
+/// (`matcher::write_quoted`), never by `{:?}`, whose output follows the
 /// toolchain's Unicode tables.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupKey(String);
