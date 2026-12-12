@@ -1082,3 +1082,47 @@ fn deadline_with_no_year_left_is_now() {
     assert_eq!(edge.checked_add(YEAR), None);
     assert_eq!(deadline(edge, Duration::from_secs(1)), edge);
 }
+
+/// Log lines written by a [`tracing_subscriber::fmt`] subscriber.
+#[derive(Clone, Debug, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    /// How many logged lines contain `text`.
+    fn count(&self, text: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|l| l.contains(text))
+            .count()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_muted_alert_is_logged_as_muted_once_not_at_every_recheck() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber =
+        tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    // The test's runtime is single-threaded, so the dispatcher logs here.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (windows, maintenance) = watch::channel(db_window(600));
+    let h = Harness::muting(route(r#"group_wait = "10s""#), Arc::default(), origin(), maintenance);
+    h.down(&monitor("db", "db")).await;
+    // Five rechecks find the alert still covered by the window.
+    h.until(330).await;
+    assert_eq!(h.sent(), []);
+    assert_eq!(logs.count("alert muted by a maintenance window"), 1);
+    drop(windows);
+    h.stop().await;
+}
