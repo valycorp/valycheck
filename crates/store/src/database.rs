@@ -1,6 +1,6 @@
 //! Which database the store lives in.
 
-use std::{fmt, net::IpAddr, path::PathBuf, str::FromStr, time::Duration};
+use std::{ffi::OsStr, fmt, net::IpAddr, path::PathBuf, str::FromStr, time::Duration};
 
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use valycheck_core::redact_url;
@@ -34,11 +34,14 @@ impl fmt::Display for Database {
 /// It may hold a password, so [`fmt::Debug`] and [`fmt::Display`] show it as
 /// [`redact_url`] does.
 ///
-/// Without an `sslmode` in the URL or `PGSSLMODE`, a server reached over
-/// the network is connected to with `sslmode=verify-full`, not sqlx's
+/// Without an `sslmode` in the URL or a valid `PGSSLMODE`, a server reached
+/// over the network is connected to with `sslmode=verify-full`, not sqlx's
 /// `prefer` (unverified TLS that falls back to plaintext); a loopback
-/// address, `localhost` or a Unix socket keeps `prefer`. An explicit
-/// `sslmode` is always honoured.
+/// address, `localhost` or a Unix socket keeps `prefer`. Where the
+/// connection goes is the `hostaddr` (from the URL or `PGHOSTADDR`) when
+/// one is set, as sqlx connects there rather than to the host. An explicit
+/// `sslmode` is always honoured; a `PGSSLMODE` that is not a mode, which
+/// sqlx would quietly read as `prefer`, is ignored with a warning.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PostgresUrl(String);
 
@@ -46,14 +49,34 @@ impl PostgresUrl {
     /// The connection options the URL describes, with the TLS default above
     /// and the store's statement and lock timeouts.
     pub(crate) fn options(&self) -> Result<PgConnectOptions> {
-        self.options_given(std::env::var_os("PGSSLMODE").is_some())
+        let sslmode = std::env::var_os("PGSSLMODE");
+        let sslmode = sslmode.as_deref().map(OsStr::to_str);
+        if sslmode.is_some_and(|mode| !is_sslmode(mode)) {
+            tracing::warn!(
+                "PGSSLMODE is not one of disable, allow, prefer, require, verify-ca or \
+                 verify-full; ignoring it"
+            );
+        }
+        let hostaddr = std::env::var("PGHOSTADDR").ok();
+        let env = Env { sslmode: sslmode.flatten(), hostaddr: hostaddr.as_deref() };
+        self.options_given(env)
     }
 
-    /// [`Self::options`], given whether `PGSSLMODE` is set (`env_sslmode`),
-    /// so the decision can be tested without touching the environment.
-    fn options_given(&self, env_sslmode: bool) -> Result<PgConnectOptions> {
-        let explicit = self.names_sslmode() || env_sslmode;
-        Ok(with_timeouts(with_tls_default(self.0.parse()?, explicit)))
+    /// [`Self::options`], given the `PG*` variables it reads (`env`), so the
+    /// decision can be tested without touching the environment.
+    fn options_given(&self, env: Env<'_>) -> Result<PgConnectOptions> {
+        let explicit = self.names_sslmode() || is_sslmode(env.sslmode);
+        let options = self.0.parse()?;
+        let local = is_local(&options, self.hostaddr().or_else(|| parse_hostaddr(env.hostaddr)));
+        Ok(with_timeouts(with_tls_default(options, explicit, local)))
+    }
+
+    /// The URL's `hostaddr` parameter, the last one when it repeats, as sqlx
+    /// reads it. sqlx refuses a URL whose `hostaddr` is not an IP address.
+    fn hostaddr(&self) -> Option<IpAddr> {
+        let url = url::Url::parse(&self.0).ok()?;
+        let value = url.query_pairs().filter(|(key, _)| key == "hostaddr").last()?.1;
+        value.parse().ok()
     }
 
     /// Whether the URL's query sets `sslmode` (or sqlx's `ssl-mode`).
@@ -67,24 +90,54 @@ impl PostgresUrl {
     }
 }
 
+/// The `PG*` environment variables the TLS default depends on; `None` for
+/// one that is unset or not UTF-8.
+#[derive(Debug, Clone, Copy, Default)]
+struct Env<'a> {
+    /// `PGSSLMODE`.
+    sslmode: Option<&'a str>,
+    /// `PGHOSTADDR`.
+    hostaddr: Option<&'a str>,
+}
+
+/// Whether `mode` is an `sslmode` sqlx takes. sqlx reads any other
+/// `PGSSLMODE` (empty, mistyped, not UTF-8) as `prefer`, so it names no
+/// mode, and the default must still apply.
+fn is_sslmode(mode: Option<&str>) -> bool {
+    mode.is_some_and(|mode| mode.parse::<PgSslMode>().is_ok())
+}
+
+/// `PGHOSTADDR` as sqlx reads it: an IP address, or nothing.
+fn parse_hostaddr(env: Option<&str>) -> Option<IpAddr> {
+    env.and_then(|addr| addr.parse().ok())
+}
+
 /// `options` with `sslmode=verify-full` unless the mode was given
-/// (`explicit`) or the server is on this machine.
-fn with_tls_default(options: PgConnectOptions, explicit: bool) -> PgConnectOptions {
-    if explicit || is_local(&options) { options } else { options.ssl_mode(PgSslMode::VerifyFull) }
+/// (`explicit`) or the server is on this machine (`local`).
+fn with_tls_default(options: PgConnectOptions, explicit: bool, local: bool) -> PgConnectOptions {
+    if explicit || local { options } else { options.ssl_mode(PgSslMode::VerifyFull) }
 }
 
 /// Whether `options` reach the server over a Unix socket or a loopback
-/// address.
-fn is_local(options: &PgConnectOptions) -> bool {
+/// address. `hostaddr` is the address sqlx connects to in place of the
+/// host when it is set (from the URL or `PGHOSTADDR`); over a Unix socket
+/// sqlx ignores it.
+fn is_local(options: &PgConnectOptions, hostaddr: Option<IpAddr>) -> bool {
     let host = options.get_host();
-    options.get_socket().is_some()
-        || host.starts_with('/')
-        || host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    if options.get_socket().is_some() || host.starts_with('/') {
+        return true;
+    }
+    match hostaddr {
+        Some(addr) => addr.is_loopback(),
+        None => {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+    }
 }
 
 /// `options` with the session's `statement_timeout` and `lock_timeout`
@@ -184,9 +237,76 @@ mod tests {
         assert!(!shown.contains("s3cret"), "{shown}");
     }
 
-    fn ssl_mode(url: &str, env_sslmode: bool) -> PgSslMode {
+    fn ssl_mode_in(url: &str, env: Env<'_>) -> PgSslMode {
         let url: PostgresUrl = url.parse().unwrap();
-        url.options_given(env_sslmode).unwrap().get_ssl_mode()
+        url.options_given(env).unwrap().get_ssl_mode()
+    }
+
+    /// The mode for `url`, with `PGSSLMODE` set to a valid mode when
+    /// `env_sslmode` and unset otherwise, and no `PGHOSTADDR`.
+    fn ssl_mode(url: &str, env_sslmode: bool) -> PgSslMode {
+        let sslmode = env_sslmode.then_some("require");
+        ssl_mode_in(url, Env { sslmode, hostaddr: None })
+    }
+
+    #[test]
+    fn a_pgsslmode_that_is_not_a_mode_leaves_the_default_on() {
+        let remote = "postgres://u:p@db.example:5432/v";
+        for bad in ["", "verify_full", "verifyfull", "required", " require"] {
+            let env = Env { sslmode: Some(bad), hostaddr: None };
+            assert_matches!(ssl_mode_in(remote, env), PgSslMode::VerifyFull, "{bad:?}");
+            assert!(!is_sslmode(Some(bad)), "{bad:?}");
+        }
+        // A valid one is left for sqlx to apply, which reads it from the
+        // environment itself (unset here, so sqlx's `prefer` shows).
+        for good in ["disable", "prefer", "require", "verify-ca", "VERIFY-FULL"] {
+            let env = Env { sslmode: Some(good), hostaddr: None };
+            assert!(is_sslmode(Some(good)), "{good}");
+            assert!(!matches!(ssl_mode_in(remote, env), PgSslMode::VerifyFull), "{good}");
+        }
+        // Unset, or not UTF-8, which `options` passes as unset.
+        assert!(!is_sslmode(None));
+    }
+
+    #[test]
+    fn a_remote_hostaddr_is_not_local_whatever_the_host() {
+        let local = |url: &str, env_hostaddr: Option<&str>| {
+            let url: PostgresUrl = url.parse().unwrap();
+            let options: PgConnectOptions = url.0.parse().unwrap();
+            let hostaddr = url.hostaddr().or_else(|| parse_hostaddr(env_hostaddr));
+            let socket = options.get_socket().is_some() || options.get_host().starts_with('/');
+            (is_local(&options, hostaddr), socket)
+        };
+        // No host in the URL: sqlx picks a Unix socket when it finds one
+        // (where it ignores hostaddr), and `localhost` otherwise.
+        let (is, socket) = local("postgres:///v?hostaddr=10.0.0.5", None);
+        assert_eq!(is, socket);
+        assert_eq!(local("postgres://u:p@localhost/v?hostaddr=10.0.0.5", None), (false, false));
+        assert_eq!(local("postgres://u:p@127.0.0.1/v?hostaddr=10.0.0.5", None), (false, false));
+        assert_eq!(local("postgres://u:p@localhost/v", Some("10.0.0.5")), (false, false));
+        assert_eq!(local("postgres://u:p@localhost/v?hostaddr=%3A%3A1", None), (true, false));
+        assert_eq!(local("postgres://u:p@db.example/v?hostaddr=127.0.0.1", None), (true, false));
+        assert_eq!(local("postgres://u:p@db.example/v", Some("::1")), (true, false));
+        // The URL's hostaddr wins over the environment's, as in sqlx.
+        assert_eq!(
+            local("postgres://u:p@db.example/v?hostaddr=::1", Some("10.0.0.5")),
+            (true, false)
+        );
+        assert_eq!(
+            local("postgres://u:p@%2Fvar%2Frun%2Fpostgresql/v?hostaddr=10.0.0.5", None),
+            (true, true)
+        );
+        // And the default follows: a remote hostaddr gets verify-full.
+        let env = Env { sslmode: None, hostaddr: Some("10.0.0.5") };
+        assert_matches!(ssl_mode_in("postgres://u:p@localhost/v", env), PgSslMode::VerifyFull);
+        assert_matches!(
+            ssl_mode("postgres://u:p@localhost/v?hostaddr=10.0.0.5", false),
+            PgSslMode::VerifyFull
+        );
+        assert!(!matches!(
+            ssl_mode("postgres://u:p@db.example/v?hostaddr=127.0.0.1", false),
+            PgSslMode::VerifyFull
+        ));
     }
 
     #[test]
@@ -217,9 +337,9 @@ mod tests {
             "postgres:///v?host=/var/run/postgresql",
         ] {
             let url: PostgresUrl = local.parse().unwrap();
-            assert!(is_local(&url.0.parse().unwrap()), "{local}");
+            assert!(is_local(&url.0.parse().unwrap(), url.hostaddr()), "{local}");
         }
-        assert!(!is_local(&"postgres://u:p@db.example/v".parse().unwrap()));
+        assert!(!is_local(&"postgres://u:p@db.example/v".parse().unwrap(), None));
     }
 
     #[test]
