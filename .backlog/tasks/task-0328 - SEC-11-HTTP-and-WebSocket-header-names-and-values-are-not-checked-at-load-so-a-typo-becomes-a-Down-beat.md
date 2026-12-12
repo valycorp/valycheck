@@ -1,10 +1,10 @@
 ---
 id: TASK-0328
 title: 'SEC-11: HTTP and WebSocket header names and values are not checked at load, so a typo becomes a Down beat'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:26'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - security
@@ -30,13 +30,17 @@ dedup_key: 'SEC-11:crates/core/src/check/http.rs:HttpCheck'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 HttpCheck and WebSocketCheck refuse, at construction and at deserialization, a header name that is not an RFC 9110 token and a value holding CR, LF or NUL, with a RuleError naming the header and never its value
-- [ ] #2 HttpCheck.headers can no longer be set to an unchecked map from outside the crate (private field with a checked setter or constructor, as WebSocketCheck has)
-- [ ] #3 Tests cover a refused name and a refused value for both kinds from TOML and JSON, and that the error does not quote the value
+- [x] #1 HttpCheck and WebSocketCheck refuse, at construction and at deserialization, a header name that is not an RFC 9110 token and a value holding CR, LF or NUL, with a RuleError naming the header and never its value
+- [x] #2 HttpCheck.headers can no longer be set to an unchecked map from outside the crate (private field with a checked setter or constructor, as WebSocketCheck has)
+- [x] #3 Tests cover a refused name and a refused value for both kinds from TOML and JSON, and that the error does not quote the value
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.03; parent link cleared at triage so the wave can own it.
+
+Header rules live in core check.rs (header_rules): name must be an RFC 9110 token, value must hold no control character but tab (CR, LF, NUL included). HttpCheck.headers is now private with headers() and a checked set_headers(); WebSocketCheck::new and both TryFrom defs run the rules. Errors name the header, never the value. Tests: check.rs bad_header_names_and_values_cannot_be_deserialized (TOML and JSON, both kinds, asserts s3cret absent) and a_refused_header_leaves_an_http_checks_headers_as_they_were. The checks-crate tests that pinned the run-time "invalid header name" Down were removed: such a check can no longer be built. The web form now goes through set_headers, so a bad header is a form error.
+
 <!-- SECTION:NOTES:END -->

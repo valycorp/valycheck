@@ -1,10 +1,10 @@
 ---
 id: TASK-0330
 title: 'API-2: Interval::from_secs builds a zero Interval; the "must not be zero" rule is a comment only'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:26'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - api
@@ -29,12 +29,16 @@ dedup_key: 'API-2:crates/core/src/interval.rs:Interval::from_secs'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Interval::from_secs cannot yield a zero or unprintable Interval: a wrong literal in a const fails to compile (const assert or a NonZero parameter)
-- [ ] #2 DEFAULT_TIMEOUT and MIN_INTERVAL still build as consts, and the doc line states what is enforced
+- [x] #1 Interval::from_secs cannot yield a zero or unprintable Interval: a wrong literal in a const fails to compile (const assert or a NonZero parameter)
+- [x] #2 DEFAULT_TIMEOUT and MIN_INTERVAL still build as consts, and the doc line states what is enforced
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.03; parent link cleared at triage so the wave can own it.
+
+Interval::from_secs now asserts 1 <= secs <= i64::MAX in its const body, so a wrong literal in DEFAULT_TIMEOUT or MIN_INTERVAL fails const evaluation at compile time; doc states the rule under # Panics. Test from_secs_keeps_the_interval_rules.
+
 <!-- SECTION:NOTES:END -->

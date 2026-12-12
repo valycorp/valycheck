@@ -1,10 +1,10 @@
 ---
 id: TASK-0333
 title: 'TEST-9: redact_url is only example-tested; no property checks that a secret never survives redaction'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:26'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - test-quality
@@ -29,13 +29,17 @@ dedup_key: 'TEST-9:crates/core/src/check/redact.rs:redact_url'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A proptest generates URLs from parts (scheme, optional user and password, host, path, query pairs with keys drawn from and around SECRET_QUERY_KEYS, fragment) and asserts the password and every secret-keyed value are absent from redact_url output
-- [ ] #2 A proptest feeds arbitrary strings and asserts redact_url does not panic and returns *** or a string that keeps the scheme
-- [ ] #3 Any counterexample found is fixed or filed
+- [x] #1 A proptest generates URLs from parts (scheme, optional user and password, host, path, query pairs with keys drawn from and around SECRET_QUERY_KEYS, fragment) and asserts the password and every secret-keyed value are absent from redact_url output
+- [x] #2 A proptest feeds arbitrary strings and asserts redact_url does not panic and returns *** or a string that keeps the scheme
+- [x] #3 Any counterexample found is fixed or filed
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.03; parent link cleared at triage so the wave can own it.
+
+Added proptest module redact::tests::properties: no_password_or_secret_parameter_survives_redaction (URLs from scheme, optional user/password, host, port, path, query pairs with keys built around SECRET_QUERY_KEYS in mixed case with optional percent-encoded letter, fragment; secrets carry delimiters such as @ / ? % :) and any_text_redacts_to_stars_or_keeps_its_scheme (arbitrary strings and scheme://-shaped strings). Both pass; no counterexample found, so nothing to fix or file.
+
 <!-- SECTION:NOTES:END -->

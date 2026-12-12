@@ -1,10 +1,10 @@
 ---
 id: TASK-0331
 title: 'API-2: DockerHost accepts a signed or zero TCP port and a host of only dots or dashes'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:26'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - api
@@ -31,13 +31,17 @@ dedup_key: 'API-2:crates/core/src/check/docker.rs:DockerHost::from_str'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 tcp://h:+2375 and tcp://h:0 are refused with the existing "needs a host and a port" error; the port must be ASCII digits in 1-65535
-- [ ] #2 A host made only of dots or dashes, or with an empty label, is refused
-- [ ] #3 docker_hosts_parse_and_display_as_written lists these as bad inputs
+- [x] #1 tcp://h:+2375 and tcp://h:0 are refused with the existing "needs a host and a port" error; the port must be ASCII digits in 1-65535
+- [x] #2 A host made only of dots or dashes, or with an empty label, is refused
+- [x] #3 docker_hosts_parse_and_display_as_written lists these as bad inputs
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.03; parent link cleared at triage so the wave can own it.
+
+DockerHost tcp port must be ASCII digits only and 1-65535 (valid_tcp_port); a host name must be dot-separated labels each holding a letter or digit (one trailing dot allowed), so ..., -, a..b and .h are refused. Bad inputs added to docker_hosts_parse_and_display_as_written.
+
 <!-- SECTION:NOTES:END -->

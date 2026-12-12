@@ -1,10 +1,10 @@
 ---
 id: TASK-0329
 title: 'SEC-11: Tcp, Ping, Dns, Smtp and Snmp checks accept an empty or blank host from valycheck.toml'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:26'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - security
@@ -33,13 +33,17 @@ dedup_key: 'SEC-11:crates/core/src/check.rs:TcpCheck'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A blank host or DNS name is refused when a Tcp, Ping, Dns, Smtp or Snmp check is built or deserialized, with an error naming the field
-- [ ] #2 The web form relies on the core rule instead of its own required() calls for these fields, or the two are shown by a test to agree
-- [ ] #3 Decide and record whether a URL with an empty authority (http://, redis://) is refused at load too
+- [x] #1 A blank host or DNS name is refused when a Tcp, Ping, Dns, Smtp or Snmp check is built or deserialized, with an error naming the field
+- [x] #2 The web form relies on the core rule instead of its own required() calls for these fields, or the two are shown by a test to agree
+- [x] #3 Decide and record whether a URL with an empty authority (http://, redis://) is refused at load too
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.03; parent link cleared at triage so the wave can own it.
+
+New core newtypes Host and DnsName (non-blank, serde via FromStr) back TcpCheck.host, PingCheck.host, SmtpCheck.host, SnmpCheck.host and DnsCheck.name, so a blank value cannot be built or deserialized; the error is "invalid host ``: it must not be blank" / "invalid DNS name ...". AC#2: the web form now parses every one of these fields through the core type (parsed::<Host>/DnsName after required()), so the core rule is what admits the value; required() stays only for its friendlier "Host is required." message. AC#3 decision: a URL with no host is refused at load for http(s), ws(s), mqtt(s) and redis(s) (url_host in check.rs, "URL `...` has no host"); postgres and mysql URLs keep an empty authority allowed, since postgres:///db?host=/run/postgresql names a Unix socket.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0360
 title: 'code-review-plan-wave45'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:47'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:34'
 labels:
   - code-review-wave
 dependencies:
@@ -50,4 +50,8 @@ Core check config validation at load: headers, hosts, Interval, DockerHost, empt
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0360
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0360
+
 <!-- SECTION:NOTES:END -->

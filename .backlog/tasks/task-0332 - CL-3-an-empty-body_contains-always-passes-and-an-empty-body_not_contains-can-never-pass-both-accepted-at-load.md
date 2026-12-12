@@ -1,10 +1,10 @@
 ---
 id: TASK-0332
 title: 'CL-3: an empty body_contains always passes and an empty body_not_contains can never pass, both accepted at load'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:26'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:33'
 labels:
   - code-review-rust
   - readability
@@ -30,12 +30,16 @@ dedup_key: 'CL-3:crates/core/src/assertion.rs:Assertion'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An empty body_contains or body_not_contains text is refused at load with an error naming the assertion, or the chosen meaning of an empty text is documented on both variants and body_not_contains = "" no longer fails every response
-- [ ] #2 A test covers the empty-text case for both variants
+- [x] #1 An empty body_contains or body_not_contains text is refused at load with an error naming the assertion, or the chosen meaning of an empty text is documented on both variants and body_not_contains = "" no longer fails every response
+- [x] #2 A test covers the empty-text case for both variants
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.03; parent link cleared at triage so the wave can own it.
+
+Chose refusal at load: Assertion::BodyContains/BodyNotContains deserialize through deserialize_with helpers that refuse an empty text with "body_contains text must not be empty" / "body_not_contains ...". Variants document it. Test an_empty_body_text_is_refused_at_load covers both variants from TOML and JSON.
+
 <!-- SECTION:NOTES:END -->
