@@ -1,10 +1,10 @@
 ---
 id: TASK-0356
 title: 'SEC-31: a PGSSLMODE that is set but not a valid mode turns off the verify-full default, and sqlx then falls back to prefer'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 23:30'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - security
@@ -29,13 +29,17 @@ dedup_key: 'SEC-31:crates/store/src/database.rs:PostgresUrl::options'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A PGSSLMODE that is set but is not a mode sqlx parses (empty, a typo, not UTF-8) does not count as an explicit mode: either Store::connect fails naming PGSSLMODE (without the URL), or the verify-full default still applies to a remote server
-- [ ] #2 A valid PGSSLMODE is still honoured for a remote server, as now
-- [ ] #3 A test covers an empty and a mistyped PGSSLMODE value through the shipped decision code, without setting the process environment
+- [x] #1 A PGSSLMODE that is set but is not a mode sqlx parses (empty, a typo, not UTF-8) does not count as an explicit mode: either Store::connect fails naming PGSSLMODE (without the URL), or the verify-full default still applies to a remote server
+- [x] #2 A valid PGSSLMODE is still honoured for a remote server, as now
+- [x] #3 A test covers an empty and a mistyped PGSSLMODE value through the shipped decision code, without setting the process environment
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.05; parent link cleared at triage so the wave can own it.
+
+PGSSLMODE counts as explicit only when it parses as a PgSslMode (is_sslmode); an empty, mistyped or non-UTF-8 value is ignored with a warning and the verify-full default applies. options_given takes an Env {sslmode, hostaddr}; test a_pgsslmode_that_is_not_a_mode_leaves_the_default_on.
+
 <!-- SECTION:NOTES:END -->

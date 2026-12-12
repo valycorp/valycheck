@@ -1,10 +1,10 @@
 ---
 id: TASK-0359
 title: 'CL-3: one stored beat or bucket that does not decode stops every later rollup, and with it the pruning of beats, with no way past the row'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 23:30'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - cognitive-load
@@ -32,13 +32,17 @@ The stall also stops retention: `prune` deletes beats before `min(now - retentio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A beat or source bucket that does not decode no longer stops the level: the job logs it with its row key, leaves it out of the bucket it would have counted into, and advances the watermark past it (or the schema gains the checks that make such a row impossible, with both migration sets)
-- [ ] #2 A query failure still fails the run without advancing the watermark, as now
-- [ ] #3 Tests on both backends: a hand-written beat with an out-of-range time and a bucket with a wrong-length latency array each leave later minutes and hours rolled up, and prune still deletes old beats afterwards
+- [x] #1 A beat or source bucket that does not decode no longer stops the level: the job logs it with its row key, leaves it out of the bucket it would have counted into, and advances the watermark past it (or the schema gains the checks that make such a row impossible, with both migration sets)
+- [x] #2 A query failure still fails the run without advancing the watermark, as now
+- [x] #3 Tests on both backends: a hand-written beat with an out-of-range time and a bucket with a wrong-length latency array each leave later minutes and hours rolled up, and prune still deletes old beats afterwards
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.05; parent link cleared at triage so the wave can own it.
+
+rollups_of_beats/rollups_of_rollups go through skip_undecodable: Error::Corrupt or a sqlx ColumnDecode error is logged with table and row key and the row is left out; query errors still fail the run before set_watermark. Test a_row_that_does_not_decode_is_left_out_and_the_jobs_move_past_it ran on SQLite and Postgres. The chart query still fails on such a bucket: filed TASK-0370.
+
 <!-- SECTION:NOTES:END -->

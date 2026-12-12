@@ -1,10 +1,10 @@
 ---
 id: TASK-0357
 title: 'SEC-29: is_local looks only at the host, so a remote hostaddr (URL parameter or PGHOSTADDR) beside a local or absent host keeps sslmode=prefer'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 23:30'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - security
@@ -33,13 +33,17 @@ dedup_key: 'SEC-29:crates/store/src/database.rs:is_local'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The locality decision uses the address sqlx will connect to: with a hostaddr (from the URL or PGHOSTADDR) that is not loopback and no Unix socket in use, the server is not local and gets verify-full unless a mode is given
-- [ ] #2 A loopback hostaddr, or a Unix socket host (where sqlx ignores hostaddr), is still local
-- [ ] #3 Tests cover a URL with only a remote hostaddr, a localhost host with a remote hostaddr, and a remote host with a loopback hostaddr
+- [x] #1 The locality decision uses the address sqlx will connect to: with a hostaddr (from the URL or PGHOSTADDR) that is not loopback and no Unix socket in use, the server is not local and gets verify-full unless a mode is given
+- [x] #2 A loopback hostaddr, or a Unix socket host (where sqlx ignores hostaddr), is still local
+- [x] #3 Tests cover a URL with only a remote hostaddr, a localhost host with a remote hostaddr, and a remote host with a loopback hostaddr
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.05; parent link cleared at triage so the wave can own it.
+
+is_local now takes the hostaddr sqlx connects to (URL hostaddr parameter, last wins, else PGHOSTADDR); a Unix socket is local regardless. Test a_remote_hostaddr_is_not_local_whatever_the_host covers hostaddr-only, localhost+remote hostaddr, remote host+loopback hostaddr and PGHOSTADDR.
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0358
 title: 'ASYNC-6: Postgres store calls have no client-side deadline, so a connection that goes silent hangs the caller; the statement and lock timeouts are enforced by the server only'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12 17:32'
-updated_date: '2026-12-12 23:30'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - async
@@ -30,14 +30,18 @@ dedup_key: 'ASYNC-6:crates/store/src/lib.rs:Store::connect'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every query a Store method sends to Postgres is bounded on the client as well: a call whose connection goes silent returns an error within a stated bound (somewhat above STATEMENT_TIMEOUT for one statement), and that connection is not handed back to the pool as healthy
-- [ ] #2 The timeout surfaces as a store Error that says the database did not answer within the bound, not as a bare Elapsed
-- [ ] #3 The doc on STATEMENT_TIMEOUT says which failures the server-side setting covers and which the client-side bound covers
-- [ ] #4 A test shows a store call against a server that stops answering (a paused container or a socket that accepts and never replies) returns an error instead of hanging
+- [x] #1 Every query a Store method sends to Postgres is bounded on the client as well: a call whose connection goes silent returns an error within a stated bound (somewhat above STATEMENT_TIMEOUT for one statement), and that connection is not handed back to the pool as healthy
+- [x] #2 The timeout surfaces as a store Error that says the database did not answer within the bound, not as a bare Elapsed
+- [x] #3 The doc on STATEMENT_TIMEOUT says which failures the server-side setting covers and which the client-side bound covers
+- [x] #4 A test shows a store call against a server that stops answering (a paused container or a socket that accepts and never replies) returns an error instead of hanging
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.05; parent link cleared at triage so the wave can own it.
+
+Every Store method that queries wraps its body in Store::bounded (Postgres: tokio timeout of ANSWER_WITHIN = STATEMENT_TIMEOUT + 1 min; SQLite unbounded); the rollup/prune jobs bound each statement; the Postgres session store is bounded too. Timeout -> Error::NoAnswer { within } ('the database did not answer within Ns'). A PgPoolOptions after_release hook pings within the bound and close_hard()s a silent connection instead of returning it to the pool. Test a_call_on_a_silent_connection_fails_within_the_bound (Postgres suite, through a silencing TCP proxy) passed locally with Docker. Startup migrations remain unbounded on the client: filed TASK-0369.
+
 <!-- SECTION:NOTES:END -->
