@@ -1,10 +1,10 @@
 ---
 id: TASK-0334
 title: 'CL-3: A SIGHUP reload swaps in the new config before the store sync succeeds, so a file monitor that could not be stored is never retried'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - structure
@@ -32,13 +32,17 @@ The next SIGHUP diffs the file against `current`, finds nothing changed, and log
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A file monitor that sync_file_monitors could not store, or whose command could not be sent, is applied by the next SIGHUP without editing the file (for example by keeping it out of the running config, or by diffing against what was applied)
-- [ ] #2 A test reloads with a store that fails the upsert once, reloads the same file again, and sees the monitor added or restarted
-- [ ] #3 The reload log does not say 'no monitor changed' while a monitor from the file is still unapplied
+- [x] #1 A file monitor that sync_file_monitors could not store, or whose command could not be sent, is applied by the next SIGHUP without editing the file (for example by keeping it out of the running config, or by diffing against what was applied)
+- [x] #2 A test reloads with a store that fails the upsert once, reloads the same file again, and sees the monitor added or restarted
+- [x] #3 The reload log does not say 'no monitor changed' while a monitor from the file is still unapplied
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.01; parent link cleared at triage so the wave can own it.
+
+scheduler::reload now keeps in the running config only what was applied: sync_file_monitors returns Synced { commands, skipped }, and a skipped monitor is put back as it was before (left out when new); a stopped scheduler restores the previous monitors. sync_at_startup does the same against the stored monitors (it now takes &mut FileConfig). Test: a_file_monitor_that_could_not_be_stored_is_added_by_the_next_reload (a UI monitor holding the name makes the upsert fail; the same file reloaded after it is gone adds the monitor). A skipped monitor keeps the diff non-empty, so the log never says "no monitor changed" while one is unapplied; a warning names the skipped monitors.
+
 <!-- SECTION:NOTES:END -->

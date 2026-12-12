@@ -1,10 +1,10 @@
 ---
 id: TASK-0365
 title: 'code-review-plan-wave50'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:47'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:40'
 labels:
   - code-review-wave
 dependencies:
@@ -45,4 +45,8 @@ Monitor lifecycle consistency across scheduler, store and app: reload ordering, 
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: TASK-0364 (crates/web/src/manage.rs, src/config.rs)
+
+Branch: code-review/TASK-0365
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0365
+
 <!-- SECTION:NOTES:END -->

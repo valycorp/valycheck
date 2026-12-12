@@ -1,10 +1,10 @@
 ---
 id: TASK-0337
 title: 'CL-3: The scheduled backup timer starts from process start, so a process restarted more often than VALYCHECK_BACKUP_INTERVAL never backs up'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - structure
@@ -31,13 +31,17 @@ The timer therefore assumes the process stays up longer than the interval. With 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After a restart the first scheduled backup is due when the newest existing scheduled backup is one interval old (at once when there is none or it is older), not one interval after process start
-- [ ] #2 A test starts the job with a newest backup older than the interval and sees a backup made without waiting a full interval, and with a fresh one sees none made early
-- [ ] #3 Restarting more often than the interval still produces a backup every interval
+- [x] #1 After a restart the first scheduled backup is due when the newest existing scheduled backup is one interval old (at once when there is none or it is older), not one interval after process start
+- [x] #2 A test starts the job with a newest backup older than the interval and sees a backup made without waiting a full interval, and with a fresh one sees none made early
+- [x] #3 Restarting more often than the interval still produces a backup every interval
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.01; parent link cleared at triage so the wave can own it.
+
+backup::scheduled now starts its interval at first_due(newest backup in the directory, every, now): every after the newest scheduled backup, at once when there is none or it is older; a future-stamped one counts as now. backup_time parses the name. Tests: the_first_backup_is_due_an_interval_after_the_newest, a_restart_backs_up_at_once_when_the_newest_backup_is_older_than_the_interval, a_restart_does_not_back_up_early_when_the_newest_backup_is_fresh.
+
 <!-- SECTION:NOTES:END -->

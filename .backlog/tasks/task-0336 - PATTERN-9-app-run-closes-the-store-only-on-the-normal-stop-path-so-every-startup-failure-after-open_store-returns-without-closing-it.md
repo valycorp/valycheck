@@ -1,10 +1,10 @@
 ---
 id: TASK-0336
 title: 'PATTERN-9: app::run closes the store only on the normal stop path, so every startup failure after open_store returns without closing it'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - idioms
@@ -31,12 +31,16 @@ Every other user of the store closes it on both outcomes: `set_password` and `di
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every return from app::run after open_store succeeded closes the store, by one construct rather than a close call per exit (for example an inner fallible function whose result is bound before the close)
-- [ ] #2 A test or the e2e 'taken listen address' case shows the store closed (no WAL left to checkpoint) after a failed start
+- [x] #1 Every return from app::run after open_store succeeded closes the store, by one construct rather than a close call per exit (for example an inner fallible function whose result is bound before the close)
+- [x] #2 A test or the e2e 'taken listen address' case shows the store closed (no WAL left to checkpoint) after a failed start
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.01; parent link cleared at triage so the wave can own it.
+
+app::run now opens the store, binds the result of a new inner serve(settings, file, &store) and closes the store before returning it, so every exit after open_store closes it. tests/cli.rs a_taken_listen_address_is_named_in_the_startup_error_on_stderr now also asserts no valycheck.db-wal is left.
+
 <!-- SECTION:NOTES:END -->

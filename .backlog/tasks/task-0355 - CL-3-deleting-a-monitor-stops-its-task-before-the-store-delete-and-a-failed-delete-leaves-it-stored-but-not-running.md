@@ -1,10 +1,10 @@
 ---
 id: TASK-0355
 title: 'CL-3: deleting a monitor stops its task before the store delete, and a failed delete leaves it stored but not running'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:31'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - cognitive-load
@@ -29,12 +29,16 @@ dedup_key: 'CL-3:crates/web/src/manage.rs:delete'
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 When store.delete_monitor fails after control.remove succeeded, the monitor's task is started again from what is stored (control.restart), or the delete is ordered so no such window exists
-- [ ] #2 A test with a failing store delete shows the monitor still runs (the control saw a restart) and the 500 page is answered
+- [x] #1 When store.delete_monitor fails after control.remove succeeded, the monitor's task is started again from what is stored (control.restart), or the delete is ordered so no such window exists
+- [x] #2 A test with a failing store delete shows the monitor still runs (the control saw a restart) and the 500 page is answered
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.06; parent link cleared at triage so the wave can own it.
+
+delete now restarts the monitor (control.restart) when store.delete_monitor fails after control.remove succeeded, then answers the 500. Test: a_delete_the_store_refuses_starts_the_stopped_monitor_again (the recording control closes the store on remove; calls are [Remove, Restart], status 500).
+
 <!-- SECTION:NOTES:END -->

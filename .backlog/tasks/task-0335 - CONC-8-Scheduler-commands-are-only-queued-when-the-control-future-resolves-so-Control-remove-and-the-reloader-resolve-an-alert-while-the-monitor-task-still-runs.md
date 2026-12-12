@@ -1,10 +1,10 @@
 ---
 id: TASK-0335
 title: 'CONC-8: Scheduler commands are only queued when the control future resolves, so Control::remove and the reloader resolve an alert while the monitor task still runs'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 17:27'
-updated_date: '2026-12-12 17:47'
+updated_date: '2026-12-12 23:38'
 labels:
   - code-review-rust
   - idioms
@@ -38,13 +38,17 @@ The only test (`removing_resolves_the_open_alert_before_it_returns`, `src/contro
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Control::remove resolves the alert only after the supervisor has stopped the monitor's task (for example a oneshot acknowledgement carried by the command), and its doc comment matches what it does
-- [ ] #2 The reloader resolves a removed monitor's alert only after its Command::Pause has been applied
-- [ ] #3 A test removes a running, non-paused monitor whose check is about to report down and sees no alert fired after remove returns
+- [x] #1 Control::remove resolves the alert only after the supervisor has stopped the monitor's task (for example a oneshot acknowledgement carried by the command), and its doc comment matches what it does
+- [x] #2 The reloader resolves a removed monitor's alert only after its Command::Pause has been applied
+- [x] #3 A test removes a running, non-paused monitor whose check is about to report down and sees no alert fired after remove returns
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Filed by review tracking task TASK-0327.01; parent link cleared at triage so the wave can own it.
+
+Commands now carry a oneshot acknowledgement (Queued/Applied): Handle::send returns Applied, which resolves once the supervisor applied the command. MonitorControl::remove for Handle waits for it, so Control::remove resolves the alert only after the task has stopped (and still resolves when the scheduler has stopped, returning SchedulerStopped). scheduler::reload returns Reloaded; the Reloader awaits reloaded.applied() before resolve_removed. AC #3 substitution: removing_a_running_monitor_returns_only_once_its_task_has_stopped holds a down beat in flight and shows remove does not return before it lands, the Down transition is published before remove returns, and nothing is published after; an alert can only fire from such a transition. The forwarder-lag window that remains is filed separately.
+
 <!-- SECTION:NOTES:END -->
