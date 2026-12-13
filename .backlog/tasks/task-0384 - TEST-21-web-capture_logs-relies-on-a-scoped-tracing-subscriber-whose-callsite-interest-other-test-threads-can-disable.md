@@ -1,13 +1,15 @@
 ---
 id: TASK-0384
 title: 'TEST-21: web capture_logs relies on a scoped tracing subscriber whose callsite interest other test threads can disable'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-13 00:17'
+updated_date: '2026-12-13 00:21'
 labels:
   - code-review-rust
   - TEST
 dependencies: []
+parent_task_id: 'TASK-0385'
 modified_files:
   - crates/web/src/lib.rs
 priority: medium
