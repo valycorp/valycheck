@@ -41,6 +41,16 @@ impl Encoded {
     }
 }
 
+/// A stored monitor that does not decode, as [`Store::unloadable_monitors`]
+/// lists it.
+#[derive(Debug)]
+pub struct UnloadableMonitor {
+    /// Its id; `None` only when the id itself cannot be read.
+    pub id: Option<MonitorId>,
+    /// Why it does not decode: an [`Error::Corrupt`] naming its row.
+    pub error: Error,
+}
+
 fn decode(row: &impl Columns) -> Result<Monitor> {
     decode_row(
         row,
@@ -292,6 +302,26 @@ impl Store {
         .await
     }
 
+    /// Whether the stored monitor with `id` comes from the config file,
+    /// read from its `source` column alone, so it answers for a monitor
+    /// that no longer decodes too; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub async fn monitor_from_file(&self, id: &MonitorId) -> Result<Option<bool>> {
+        self.bounded(async {
+            let source: Option<String> = with_pool!(self, pool => {
+                sqlx::query_scalar("SELECT source FROM monitors WHERE id = $1")
+                    .bind(id.as_str())
+                    .fetch_optional(pool)
+                    .await?
+            });
+            Ok(source.map(|source| source == source_to_db(Source::File)))
+        })
+        .await
+    }
+
     /// Every monitor that decodes, by name. A stored row that does not
     /// (written by hand, restored, or saved by an older version under looser
     /// rules) is logged with its row key and left out, so one bad row does
@@ -305,39 +335,52 @@ impl Store {
     /// When the query fails.
     pub async fn monitors(&self) -> Result<Vec<Monitor>> {
         let (monitors, skipped) = self.decoded_monitors().await?;
-        for e in skipped {
-            tracing::error!(error = %e, "skipping a stored monitor that does not decode");
+        for skipped in skipped {
+            tracing::error!(error = %skipped.error, "skipping a stored monitor that does not decode");
         }
         Ok(monitors)
     }
 
-    /// The [`Error::Corrupt`] of each stored monitor that does not decode,
-    /// and so is left out of [`Self::monitors`] and does not run: such as a
-    /// UI monitor an older version stored with a header name holding a space,
-    /// which the rules refuse now. Each names its row and the rule it breaks,
-    /// never a header's value.
+    /// Each stored monitor that does not decode, and so is left out of
+    /// [`Self::monitors`] and does not run: such as a UI monitor an older
+    /// version stored with a header name holding a space, which the rules
+    /// refuse now. Each error names its row and the rule it breaks, never a
+    /// header's value.
     ///
     /// # Errors
     ///
     /// When the query fails.
-    pub async fn unloadable_monitors(&self) -> Result<Vec<Error>> {
+    pub async fn unloadable_monitors(&self) -> Result<Vec<UnloadableMonitor>> {
         Ok(self.decoded_monitors().await?.1)
     }
 
-    /// Every monitor that decodes, by name, and the [`Error::Corrupt`] of
-    /// each row that does not.
-    async fn decoded_monitors(&self) -> Result<(Vec<Monitor>, Vec<Error>)> {
+    /// Every monitor that decodes, by name, and each row that does not.
+    async fn decoded_monitors(&self) -> Result<(Vec<Monitor>, Vec<UnloadableMonitor>)> {
         self.bounded(async {
             let sql = select_monitors!();
-            let decoded: Vec<Result<Monitor>> = with_pool!(self, pool => {
-                sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+            // A row that does not decode keeps its id, when that much reads,
+            // so it can still be deleted by id.
+            let decoded: Vec<Result<Monitor, UnloadableMonitor>> = with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .fetch_all(pool)
+                    .await?
+                    .iter()
+                    .map(|row| {
+                        decode(row).map_err(|error| UnloadableMonitor {
+                            id: row.col::<String>("id").ok().map(MonitorId::new),
+                            error,
+                        })
+                    })
+                    .collect()
             });
             let (mut monitors, mut skipped) = (Vec::new(), Vec::new());
             for monitor in decoded {
                 match monitor {
                     Ok(monitor) => monitors.push(monitor),
-                    Err(e @ Error::Corrupt { .. }) => skipped.push(e),
-                    Err(e) => return Err(e),
+                    Err(unloadable @ UnloadableMonitor { error: Error::Corrupt { .. }, .. }) => {
+                        skipped.push(unloadable);
+                    }
+                    Err(UnloadableMonitor { error, .. }) => return Err(error),
                 }
             }
             // Sorted here rather than by the database, whose text order depends
@@ -537,7 +580,10 @@ pub(crate) mod tests {
             assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
             let (monitors, skipped) = store.decoded_monitors().await.unwrap();
             assert_eq!(monitors, [fine]);
-            let [err] = skipped.as_slice() else { panic!("not one skipped row: {skipped:?}") };
+            let [UnloadableMonitor { id, error: err }] = skipped.as_slice() else {
+                panic!("not one skipped row: {skipped:?}")
+            };
+            assert_eq!(id.as_ref(), Some(&broken.id));
             let Error::Corrupt { row: Some(row), column, .. } = err else {
                 panic!("not a corrupt row: {err}");
             };
@@ -564,8 +610,11 @@ pub(crate) mod tests {
 
             assert_eq!(store.monitors().await.unwrap(), [tcp("fine")]);
             let unloadable = store.unloadable_monitors().await.unwrap();
-            let [err] = unloadable.as_slice() else { panic!("not one unloadable: {unloadable:?}") };
-            let shown = err.to_string();
+            let [UnloadableMonitor { id, error }] = unloadable.as_slice() else {
+                panic!("not one unloadable: {unloadable:?}")
+            };
+            assert_eq!(id.as_ref(), Some(&legacy.id));
+            let shown = error.to_string();
             assert!(shown.contains("of the row where id = 'ui-1'"), "{shown}");
             assert!(shown.contains(r#"header name "Accept Language" is not valid"#), "{shown}");
             assert!(!shown.contains("text/html"), "the header's value is shown: {shown}");
@@ -588,6 +637,11 @@ pub(crate) mod tests {
 
             assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
             assert_matches!(store.monitor(&fast.id).await, Err(Error::Corrupt { .. }));
+            // Its source still reads, so it can still be deleted.
+            assert_eq!(store.monitor_from_file(&fast.id).await.unwrap(), Some(true));
+            assert_eq!(store.monitor_from_file(&MonitorId::new("nope")).await.unwrap(), None);
+            assert!(store.delete_monitor(&fast.id).await.unwrap());
+            assert!(store.unloadable_monitors().await.unwrap().is_empty());
         }
 
         async fn names_are_unique(db) {

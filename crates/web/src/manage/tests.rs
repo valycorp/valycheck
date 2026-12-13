@@ -91,7 +91,7 @@ struct App {
     store: Store,
     control: Arc<Recorder>,
     cookie: String,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl App {
@@ -108,8 +108,7 @@ impl App {
         let password_hash = argon2.hash_password(PASSWORD.as_bytes()).unwrap().to_string();
         let admin = Admin { username: "admin".to_owned(), password_hash };
         assert!(store.create_admin(&admin).await.unwrap());
-        let mut app =
-            Self { router: router(state), store, control, cookie: String::new(), _dir: dir };
+        let mut app = Self { router: router(state), store, control, cookie: String::new(), dir };
         let response = app.post("/login", &format!("username=admin&password={PASSWORD}")).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let set = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
@@ -141,6 +140,16 @@ impl App {
 
     async fn post_fields(&self, uri: &str, fields: &[(&str, &str)]) -> Response {
         self.post(uri, &encode(fields)).await
+    }
+
+    /// Runs `sql` on the database as it is, past the store's own checks,
+    /// as a hand edit or an older version would write a row.
+    async fn execute(&self, sql: &'static str) {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.dir.path().join("valycheck.db"));
+        let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        sqlx::query(sql).execute(&pool).await.unwrap();
+        pool.close().await;
     }
 
     async fn only_monitor(&self) -> Monitor {
@@ -512,6 +521,28 @@ async fn a_file_monitor_that_left_the_config_can_be_deleted() {
     assert_eq!(location(&response), "/");
     assert_eq!(app.store.monitors().await.unwrap(), []);
     assert_eq!(app.control.take(), [Call::Remove(monitor.id)]);
+}
+
+#[tokio::test]
+async fn a_monitor_that_no_longer_loads_can_be_deleted_from_the_list() {
+    let app = App::new().await;
+    app.post_fields("/monitors/new", &http_fields("api", &[])).await;
+    let id = app.only_monitor().await.id;
+    app.control.take();
+    // Below the 1s minimum, as an older version or a hand edit could store.
+    app.execute("UPDATE monitors SET interval = '500ms'").await;
+    assert_eq!(app.store.monitors().await.unwrap(), []);
+    assert_eq!(app.store.unloadable_monitors().await.unwrap().len(), 1);
+
+    let html = body(app.get("/").await).await;
+    let delete = format!("/monitors/{id}/delete");
+    assert!(html.contains(&format!(r#"action="{delete}""#)), "{html}");
+
+    let response = app.post(&delete, "").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+    assert!(app.store.unloadable_monitors().await.unwrap().is_empty());
+    assert_eq!(app.control.take(), [Call::Remove(id)]);
 }
 
 #[tokio::test]

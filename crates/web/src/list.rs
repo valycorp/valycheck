@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use maud::Markup;
 use valycheck_core::{Health, Monitor, MonitorId, Rollup};
 use valycheck_notify::MatcherError;
-use valycheck_store::{ChartRange, Store};
+use valycheck_store::{ChartRange, Store, UnloadableMonitor};
 
 use crate::views::charts::Bucket;
 use crate::views::monitors::{self, EVENTS_URL, Grouping, ListView, Row};
@@ -76,23 +76,24 @@ async fn list(
     let names: BTreeSet<&str> =
         rows.iter().flat_map(|row| row.labels.keys().map(String::as_str)).collect();
     let names: Vec<&str> = names.into_iter().collect();
-    Ok(monitors::list(&rows, &view, &names, unloadable_flash(&unloadable).as_ref()))
+    let deletable: Vec<MonitorId> = unloadable.iter().filter_map(|u| u.id.clone()).collect();
+    Ok(monitors::list(&rows, &view, &names, unloadable_flash(&unloadable).as_ref(), &deletable))
 }
 
 /// The error flash naming each stored monitor that no longer loads, and so
 /// is not on the list and does not run, such as one an older version stored
 /// under rules that have since been tightened: without it the monitor would
 /// vanish with only a log line. `None` when every monitor loads.
-fn unloadable_flash(unloadable: &[valycheck_store::Error]) -> Option<Flash> {
+fn unloadable_flash(unloadable: &[UnloadableMonitor]) -> Option<Flash> {
     if unloadable.is_empty() {
         return None;
     }
-    let reasons: Vec<String> = unloadable.iter().map(ToString::to_string).collect();
+    let reasons: Vec<String> = unloadable.iter().map(|u| u.error.to_string()).collect();
     Some(Flash::new(
         FlashKind::Error,
         format!(
-            "Stored monitors that no longer load are not running; fix or delete each row in \
-             the database: {}",
+            "Stored monitors that no longer load are not running; delete each below and add \
+             it again, or fix its row in the database: {}",
             reasons.join("; ")
         ),
     ))
@@ -217,10 +218,16 @@ mod tests {
     #[test]
     fn unloadable_monitors_are_named_in_an_error_flash() {
         assert_eq!(unloadable_flash(&[]), None);
-        let corrupt = valycheck_store::Error::Corrupt {
-            row: Some(valycheck_store::CorruptRow { table: "monitors", key: "id = 'ui-1'".into() }),
-            column: "check_json",
-            reason: "header name \"A B\" is not valid".into(),
+        let corrupt = UnloadableMonitor {
+            id: Some(MonitorId::new("ui-1")),
+            error: valycheck_store::Error::Corrupt {
+                row: Some(valycheck_store::CorruptRow {
+                    table: "monitors",
+                    key: "id = 'ui-1'".into(),
+                }),
+                column: "check_json",
+                reason: "header name \"A B\" is not valid".into(),
+            },
         };
         let flash = unloadable_flash(&[corrupt]).unwrap();
         assert_eq!(flash.kind, FlashKind::Error);
@@ -230,8 +237,10 @@ mod tests {
             "{}",
             flash.message
         );
-        let page = monitors::list(&[], &ListView::default(), &[], Some(&flash)).into_string();
+        let ids = [MonitorId::new("ui-1")];
+        let page = monitors::list(&[], &ListView::default(), &[], Some(&flash), &ids).into_string();
         assert!(page.contains("alert-error"), "{page}");
+        assert!(page.contains(r#"action="/monitors/ui-1/delete""#), "{page}");
     }
 
     #[test]

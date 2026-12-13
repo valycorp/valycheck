@@ -346,15 +346,17 @@ async fn resume(
 
 /// `POST /monitors/{id}/delete`: stops the monitor and deletes it with its
 /// beats, state and rollups. A file monitor goes only once it has left the
-/// config.
+/// config. Only the monitor's source is read, not the whole monitor, so one
+/// that no longer loads can be deleted too.
 async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
     let id = MonitorId::new(id);
-    let monitor = load(&state, &id).await?;
-    if monitor.source == Source::File && !is_paused(&state, &id).await? {
+    let from_file =
+        state.store.monitor_from_file(&id).await.map_err(internal)?.ok_or(Failure::NotFound)?;
+    if from_file && !is_paused(&state, &id).await? {
         return Err(Failure::FromFile(DELETE_FILE));
     }
     // Stopped first, so no beat of a running task lands after the delete. A

@@ -91,6 +91,7 @@ pub use alerts::{SendRecord, StoredAlert};
 pub use database::{Database, PostgresUrl, PostgresUrlError};
 pub use error::{CorruptRow, Error};
 pub use maintenance::StoredWindow;
+pub use monitors::UnloadableMonitor;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use sessions::Sessions;
 pub use tokens::{ApiToken, NewToken, Scope, UnknownScope};

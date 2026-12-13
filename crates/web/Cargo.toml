@@ -39,6 +39,7 @@ zeroize.workspace = true
 [dev-dependencies]
 insta.workspace = true
 roxmltree.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite-bundled"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
 toml.workspace = true
