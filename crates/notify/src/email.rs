@@ -1,16 +1,4 @@
 //! The email receiver: SMTP through lettre.
-//!
-//! Every email receiver sends through one SMTP server, the `[smtp]` table
-//! ([`Smtp`]): host, port, TLS mode, sender and optional login. The
-//! password may sit in the table (`password`) or, so that the TOML holds no
-//! secret, in an environment variable named by `password_env`, read once
-//! when the [`Mailer`] is built. [`EmailNotifier`] is the dispatcher's
-//! [`Notifier`] for the email receivers: it renders a notification with the
-//! receiver's templates and sends it as `multipart/alternative` (plain text
-//! and HTML). A send that fails, from a refused connection to a rejected
-//! recipient, is an error the dispatcher records in the send history. A
-//! send has one deadline for the whole SMTP transaction, `timeout` in the
-//! table ([`DEFAULT_SMTP_TIMEOUT`] when unset).
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -30,16 +18,14 @@ use crate::{
     SendError,
 };
 
-/// How long one SMTP send may take, from connecting to the server's answer
-/// to the message, when `[smtp]` sets no `timeout`.
+/// The deadline for a whole SMTP send when `[smtp]` sets no `timeout`.
 pub const DEFAULT_SMTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The `[smtp]` table: the server every email receiver sends through.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "SmtpDef")]
 pub struct Smtp {
-    /// The server's host name, also the name its TLS certificate is checked
-    /// against.
+    /// The server's host, also the name its TLS certificate is checked against.
     pub host: String,
     /// The port; by default 587 with STARTTLS, 465 with TLS and 25 without.
     pub port: u16,
@@ -49,8 +35,7 @@ pub struct Smtp {
     pub from: Mailbox,
     /// The login, if the server wants one.
     pub auth: Option<SmtpAuth>,
-    /// How long one send may take, the whole SMTP transaction;
-    /// [`DEFAULT_SMTP_TIMEOUT`] when unset.
+    /// The deadline for one whole SMTP transaction.
     pub timeout: Duration,
 }
 
@@ -63,9 +48,7 @@ pub enum SmtpTls {
     Starttls,
     /// TLS from the start (SMTPS).
     Tls,
-    /// Plain text throughout, for a trusted local relay. A login over it is
-    /// accepted only for a loopback host (`localhost`, `127.0.0.0/8`,
-    /// `::1`), so a password never crosses the network in clear text.
+    /// Plain text, for a local relay; a login is then accepted only for a loopback host.
     None,
 }
 
@@ -93,12 +76,10 @@ pub struct SmtpAuth {
 pub enum Password {
     /// Written in the config (`password`).
     Inline(Secret),
-    /// Read from the environment variable of this name (`password_env`)
-    /// when the [`Mailer`] is built.
+    /// Read from this environment variable (`password_env`) when the [`Mailer`] is built.
     Env(String),
 }
 
-/// The `[smtp]` table as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SmtpDef {
@@ -156,8 +137,7 @@ impl TryFrom<SmtpDef> for Smtp {
     }
 }
 
-/// Whether `host` names this machine: `localhost` or a loopback address,
-/// IPv6 with or without brackets.
+/// Whether `host` is `localhost` or a loopback address, bracketed IPv6 included.
 pub(crate) fn is_loopback(host: &str) -> bool {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     host.eq_ignore_ascii_case("localhost")
@@ -170,8 +150,7 @@ pub(crate) fn is_loopback(host: &str) -> bool {
 pub enum MailerError {
     /// The environment variable `password_env` names is not set.
     PasswordEnvUnset(String),
-    /// The TLS configuration for the server could not be built. The message
-    /// carries lettre's error, which is not returned again as the source.
+    /// The TLS configuration could not be built; lettre's error is in the message.
     Tls(lettre::transport::smtp::Error),
 }
 
@@ -186,10 +165,7 @@ impl fmt::Display for MailerError {
     }
 }
 
-/// No variant has a source: the binary prints these with `Display` only, so
-/// [`MailerError::Tls`] keeps lettre's error in its message rather than
-/// returning it again from `source`, where a chain-walking printer would
-/// show it twice.
+/// No source: [`MailerError::Tls`] already carries lettre's error in its message.
 impl Error for MailerError {}
 
 /// An SMTP client for one server and sender.
@@ -212,20 +188,15 @@ impl fmt::Debug for Mailer {
 }
 
 impl Mailer {
-    /// A client for `smtp`, reading a `password_env` password from the
-    /// environment now. No connection is made until the first send; each
-    /// send opens its own.
+    /// A client for `smtp`, reading any `password_env` password now; sends connect anew.
     ///
     /// # Errors
     ///
-    /// [`MailerError::PasswordEnvUnset`] when the password's environment
-    /// variable is not set, [`MailerError::Tls`] when the TLS configuration
-    /// cannot be built.
+    /// [`MailerError::PasswordEnvUnset`] or [`MailerError::Tls`].
     pub fn new(smtp: &Smtp) -> Result<Self, MailerError> {
         Self::with_env(smtp, |name| std::env::var(name).ok())
     }
 
-    /// [`Mailer::new`] with `env` in place of the process environment.
     fn with_env(smtp: &Smtp, env: impl Fn(&str) -> Option<String>) -> Result<Self, MailerError> {
         let tls = || TlsParameters::new(smtp.host.clone()).map_err(MailerError::Tls);
         let tls = match smtp.tls {
@@ -243,9 +214,7 @@ impl Mailer {
                     env(name).ok_or_else(|| MailerError::PasswordEnvUnset(name.clone()))?
                 }
             };
-            // lettre keeps this copy, and makes more per AUTH exchange,
-            // without zeroizing them: accepted until lettre wipes its
-            // credentials (plans/PLAN.md, 2026-12-02).
+            // lettre copies this without zeroizing; accepted until lettre wipes credentials.
             transport = transport.credentials(Credentials::new(auth.username.clone(), password));
         }
         Ok(Self {
@@ -260,11 +229,7 @@ impl Mailer {
     ///
     /// # Errors
     ///
-    /// [`SendError::Setup`] when the message cannot be built, otherwise the
-    /// SMTP failure: [`SendError::Rejected`] for a login or recipient the
-    /// server refuses, [`SendError::Timeout`] for a send that takes longer
-    /// than the `[smtp]` `timeout`, [`SendError::Transport`] for a
-    /// connection that fails.
+    /// [`SendError::Rejected`] for a refused login or recipient, else Setup, Timeout or Transport.
     pub async fn send(&self, to: &[Address], message: &EmailMessage) -> Result<(), SendError> {
         let mut builder = Message::builder().from(self.from.clone()).subject(&message.subject);
         for address in to {
@@ -286,9 +251,7 @@ impl Mailer {
     }
 }
 
-/// `e`, from the SMTP server at `server`, as a [`SendError`]: a reply
-/// refusing the message is a rejection (transient for a 4xx reply), anything
-/// else a failure to get one.
+/// `e` as a [`SendError`]: a refusing reply is a rejection (transient for 4xx).
 fn smtp_failure(server: &str, e: &lettre::transport::smtp::Error) -> SendError {
     let message = format!("SMTP {server}: {e}");
     if e.is_permanent() || e.is_transient() {
@@ -309,8 +272,7 @@ pub struct EmailNotifier {
 }
 
 impl EmailNotifier {
-    /// Sends for the email receivers of `alerting` through `mailer`, with
-    /// `external_url` (`VALYCHECK_BASE_URL`) for links.
+    /// Sends for the email receivers of `alerting`, linking to `external_url`.
     #[must_use]
     pub fn new(mailer: Mailer, alerting: &Alerting, external_url: impl Into<String>) -> Self {
         let receivers = alerting

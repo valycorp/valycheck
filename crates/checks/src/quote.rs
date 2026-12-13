@@ -1,9 +1,6 @@
-//! Pieces of down reasons that several checks share: how an address is
-//! named, and how text the server chose is bounded before it is quoted.
+//! Pieces of down reasons that several checks share.
 
-/// `host` and `port` as a down reason names them: `host:port`, with an
-/// IPv6 literal in brackets (`[::1]:6379`) so the port cannot be read as
-/// the address's last group.
+/// `host:port`, with an IPv6 literal in brackets so the port is not read as its last group.
 pub(crate) fn address(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -12,9 +9,7 @@ pub(crate) fn address(host: &str, port: u16) -> String {
     }
 }
 
-/// `text` cut to at most `limit` bytes at a character boundary, and marked
-/// with `…` when cut, so a reason never passes a shortened quote off as
-/// whole.
+/// `text` cut to at most `limit` bytes at a char boundary, marked `…` when cut.
 pub(crate) fn cut(text: &str, limit: usize) -> String {
     match text.get(..text.floor_char_boundary(limit)) {
         Some(kept) if kept.len() < text.len() => format!("{kept}…"),

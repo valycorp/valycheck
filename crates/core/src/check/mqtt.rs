@@ -5,33 +5,17 @@ use serde::{Deserialize, Serialize};
 use super::{TlsPolicy, default_timeout, redact_url, url_host, url_scheme};
 use crate::{Interval, RuleError};
 
-/// A connection to an MQTT broker that accepts it and, when it has a
-/// [`MqttSubscription`], delivers a message on that topic (a retained one
-/// counts) within the timeout.
-///
-/// `url` is `mqtt://[username[:password]@]host[:port]`, or `mqtts://` for
-/// TLS, so it may hold a password: [`fmt::Debug`] shows it as [`redact_url`]
-/// does. It is set only through [`MqttCheck::new`], deserializing included,
-/// so it always has one of those schemes.
-///
-/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`]).
-///
-/// In TOML the subscription's fields sit beside the others, as `topic` and
-/// `contains`.
+/// A broker connection and, with a [`MqttSubscription`], a message on its topic in time.
+/// `url` may hold a password: `Debug` redacts it ([`redact_url`]); [`Serialize`] keeps it (store).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "MqttDef", into = "MqttDef")]
 pub struct MqttCheck {
     url: String,
-    /// The topic to wait for a message on; when left out the check only
-    /// connects.
+    /// The topic to wait for a message on; without one the check only connects.
     pub subscription: Option<MqttSubscription>,
-    /// How long connecting and waiting for the message may take together; 10
-    /// seconds when left out.
+    /// The deadline for connecting and the message together; 10 seconds by default.
     pub timeout: Interval,
-    /// Whether to verify an `mqtts://` broker's certificate; verified when
-    /// left out.
+    /// Whether to verify an `mqtts://` broker's certificate; verified by default.
     pub tls: TlsPolicy,
 }
 
@@ -39,13 +23,11 @@ impl MqttCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
 
-    /// A check that connects to the broker at `url` and subscribes to
-    /// nothing, with the default timeout and a verified certificate.
+    /// A check on `url` with no subscription, the default timeout and a verified certificate.
     ///
     /// # Errors
     ///
-    /// `url` is not `mqtt://` or `mqtts://`, or names no host; the error
-    /// shows it as [`redact_url`] does.
+    /// `url` is not `mqtt://` or `mqtts://`, or names no host.
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, &["mqtt", "mqtts"])?;
         url_host(&url)?;
@@ -71,13 +53,7 @@ impl fmt::Debug for MqttCheck {
     }
 }
 
-/// What an MQTT check waits for: a message on `topic`, a valid MQTT topic
-/// filter (`+` and `#` wildcards allowed), whose payload holds `contains`
-/// when that is set.
-///
-/// It is built only through [`MqttSubscription::new`], so its topic always
-/// follows the topic-filter rules, and text to look for always comes with a
-/// topic to read it from.
+/// What an MQTT check waits for: a message on `topic` whose payload holds `contains`, if set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MqttSubscription {
     topic: String,
@@ -85,25 +61,20 @@ pub struct MqttSubscription {
 }
 
 impl MqttSubscription {
-    /// The longest topic filter MQTT allows, in bytes (MQTT section 4.7.3):
-    /// its length travels as a two-byte prefix, so a broker cannot receive a
-    /// longer one.
+    /// The longest topic filter MQTT allows, in bytes: its length is a two-byte prefix.
     pub const MAX_TOPIC_BYTES: u16 = u16::MAX;
 
-    /// A subscription to `topic` whose message payload must hold `contains`
-    /// (any message will do when it is `None`).
+    /// A subscription to `topic` whose payload must hold `contains`, if set.
     ///
     /// # Errors
     ///
-    /// The rule `topic` breaks: it is empty, longer than
-    /// [`Self::MAX_TOPIC_BYTES`], holds a NUL, or uses `#` or `+` other than as a whole level (`#` only last).
+    /// The topic-filter rule `topic` breaks.
     pub fn new(topic: String, contains: Option<String>) -> Result<Self, RuleError> {
         topic_rules(&topic)?;
         Ok(Self { topic, contains })
     }
 
-    /// The subscription a check's optional `topic` and `contains` describe:
-    /// none without either.
+    /// The subscription a check's optional `topic` and `contains` describe.
     ///
     /// # Errors
     ///
@@ -134,7 +105,6 @@ impl MqttSubscription {
     }
 }
 
-/// Whether `topic` is a valid MQTT topic filter.
 fn topic_rules(topic: &str) -> Result<(), RuleError> {
     let err = |reason: &str| Err(RuleError::new(format!("topic `{topic}` {reason}")));
     if topic.is_empty() {

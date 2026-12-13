@@ -42,12 +42,7 @@ pub enum Receiver {
     Alertmanager(AlertmanagerReceiver),
 }
 
-/// Mail to fixed recipients, through the SMTP server of the `[smtp]` table
-/// (see [`Smtp`](crate::Smtp)).
-///
-/// Built only from its table (`to`, and optionally `subject`, `body` and
-/// `html`), which is checked then: at least one recipient, each a bare
-/// address such as `ops@example.com`.
+/// Mail to fixed recipients, each a bare address, through the `[smtp]` server.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "EmailDef")]
 pub struct EmailReceiver {
@@ -64,33 +59,25 @@ impl EmailReceiver {
         &self.to
     }
 
-    /// The subject template; [`DEFAULT_EMAIL_SUBJECT`] when unset.
-    ///
-    /// [`DEFAULT_EMAIL_SUBJECT`]: crate::DEFAULT_EMAIL_SUBJECT
+    /// The subject template; [`DEFAULT_EMAIL_SUBJECT`](crate::DEFAULT_EMAIL_SUBJECT) when unset.
     #[must_use]
     pub const fn subject(&self) -> Option<&Template> {
         self.subject.as_ref()
     }
 
-    /// The body template; [`DEFAULT_EMAIL_BODY`] when unset.
-    ///
-    /// [`DEFAULT_EMAIL_BODY`]: crate::DEFAULT_EMAIL_BODY
+    /// The body template; [`DEFAULT_EMAIL_BODY`](crate::DEFAULT_EMAIL_BODY) when unset.
     #[must_use]
     pub const fn body(&self) -> Option<&Template> {
         self.body.as_ref()
     }
 
-    /// The HTML body template, rendered with HTML escaping;
-    /// [`DEFAULT_EMAIL_HTML`] when unset.
-    ///
-    /// [`DEFAULT_EMAIL_HTML`]: crate::DEFAULT_EMAIL_HTML
+    /// The HTML body template; [`DEFAULT_EMAIL_HTML`](crate::DEFAULT_EMAIL_HTML) when unset.
     #[must_use]
     pub const fn html(&self) -> Option<&Template> {
         self.html.as_ref()
     }
 }
 
-/// An `email` table as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmailDef {
@@ -120,11 +107,7 @@ impl TryFrom<EmailDef> for EmailReceiver {
     }
 }
 
-/// An Alertmanager-compatible webhook.
-///
-/// `basic_auth` over an `http://` URL is accepted only for a loopback host
-/// (`localhost`, `127.0.0.0/8`, `::1`), as `[smtp]` accepts a login over
-/// `tls = "none"`: the password would cross the network in clear text.
+/// An Alertmanager-compatible webhook; `basic_auth` over `http://` only to a loopback host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "WebhookDef")]
 pub struct WebhookReceiver {
@@ -144,7 +127,6 @@ pub struct WebhookReceiver {
     pub retries: Retries,
 }
 
-/// A `webhook` table as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WebhookDef {
@@ -188,15 +170,10 @@ impl TryFrom<WebhookDef> for WebhookReceiver {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AlertmanagerReceiver {
-    /// Its base URL; alerts go to `{url}/api/v2/alerts`. It has no query
-    /// or fragment, which the appended path would land behind.
+    /// Base URL; alerts go to `{url}/api/v2/alerts`, so it has no query or fragment.
     #[serde(deserialize_with = "base_url")]
     pub url: HttpUrl,
-    /// How long after a send a firing alert ends unless sent again
-    /// (`endsAt`); 5h when unset. Every route that reaches this receiver
-    /// must repeat more often than that, which
-    /// [`Alerting::new`](crate::Alerting::new) checks: Alertmanager would
-    /// resolve the alert between repeats otherwise.
+    /// How long after a send a firing alert ends unless sent again (`endsAt`); 5h when unset.
     pub ends_after: Option<Interval>,
     /// How long one attempt may take; 10s when unset.
     pub timeout: Option<Interval>,
@@ -205,13 +182,7 @@ pub struct AlertmanagerReceiver {
     pub retries: Retries,
 }
 
-/// An `http://` or `https://` URL with a host.
-///
-/// Checked when it loads, as the HTTP client would check it when it sends:
-/// a URL the client cannot parse is rejected here, with the configuration,
-/// instead of failing every send to the receiver. A receiver URL often
-/// carries a token, in its path, its query or as `user:pass@`, so `Debug`
-/// prints only the scheme and the host.
+/// An `http(s)://` URL with a host the HTTP client parses; `Debug` shows only scheme and host.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct HttpUrl(String);
@@ -224,8 +195,6 @@ impl HttpUrl {
     }
 }
 
-/// The scheme of `url` and its host (with the port, without any
-/// `user:pass@`), if it has the shape `scheme://...`.
 fn scheme_and_host(url: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -234,8 +203,7 @@ fn scheme_and_host(url: &str) -> Option<(&str, &str)> {
 }
 
 impl HttpUrl {
-    /// The URL's scheme and host (with the port), without credentials, path
-    /// or query, which may hold tokens: what is safe to show.
+    /// The scheme and host (with port), without anything that may hold a token.
     #[must_use = "the origin is returned; the URL is not changed"]
     pub fn origin(&self) -> String {
         let (scheme, host) = scheme_and_host(&self.0).unwrap_or_default();
@@ -269,26 +237,20 @@ impl TryFrom<String> for HttpUrl {
         if url.chars().any(char::is_whitespace) {
             return Err(HttpUrlError::Whitespace);
         }
-        // The client's own parse: what it refuses here it would refuse on
-        // every send. Its reasons are fixed texts, none quoting the URL.
+        // The client's own parse; its error texts never quote the URL.
         reqwest::Url::parse(&url).map_err(|e| HttpUrlError::Unparsable(e.to_string()))?;
         Ok(Self(url))
     }
 }
 
-/// Whether `scheme` has the syntax of a URL scheme (RFC 3986): a letter, then
-/// letters, digits, `+`, `-` or `.`. Anything else may be part of a secret
-/// written before a stray `://`, so it is not shown.
+/// Whether `scheme` has RFC 3986 syntax; anything else may be part of a secret.
 fn is_scheme(scheme: &str) -> bool {
     let mut chars = scheme.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// Why a string is not an [`HttpUrl`].
-///
-/// A receiver URL often carries a token, so the message never shows the
-/// input's userinfo, path, query or fragment: at most a well-formed scheme.
+/// Why a string is not an [`HttpUrl`]; shows at most a well-formed scheme of the input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HttpUrlError {
@@ -320,8 +282,7 @@ impl fmt::Display for HttpUrlError {
 
 impl std::error::Error for HttpUrlError {}
 
-/// An [`HttpUrl`] that a path can be appended to: no query, no fragment.
-/// The error does not show the URL, whose query may carry a token.
+/// An [`HttpUrl`] with no query or fragment; the error hides the URL, which may hold a token.
 fn base_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<HttpUrl, D::Error> {
     let url = HttpUrl::deserialize(deserializer)?;
     if url.as_str().contains(['?', '#']) {
@@ -332,7 +293,6 @@ fn base_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<HttpUrl
     Ok(url)
 }
 
-/// A `[[receiver]]` table as written: a name and exactly one provider key.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReceiverDef {
@@ -460,7 +420,6 @@ alertmanager = { url = "http://alertmanager:9093" }
         ] {
             assert!(matches!(hook(local), Ok(Receiver::Webhook(_))), "{local}");
         }
-        // Over TLS a remote host is fine, and so is plain http without a login.
         hook("https://hooks.example.com/hook").unwrap();
         parse("[[receiver]]\nname = \"h\"\nwebhook = { url = \"http://hooks.example.com\" }")
             .unwrap();
@@ -499,7 +458,6 @@ alertmanager = { url = "http://alertmanager:9093" }
                 assert!(!message.contains(secret), "{secret} in {message}");
             }
         }
-        // So through a receiver's table, where the error is first seen.
         let err = parse("[[receiver]]\nname = \"h\"\nwebhook = { url = \"http://[::1/hook\" }")
             .unwrap_err();
         assert!(err.contains("invalid URL: invalid IPv6 address"), "{err}");

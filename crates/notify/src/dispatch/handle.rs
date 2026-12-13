@@ -34,9 +34,7 @@ pub struct DispatchHandle {
 }
 
 impl DispatchHandle {
-    /// Hands `monitor`'s `transition` to the dispatcher, which fires an
-    /// alert on a transition to down and resolves the open one on a
-    /// transition from down.
+    /// Hands `monitor`'s `transition` to the dispatcher.
     ///
     /// # Errors
     ///
@@ -50,37 +48,22 @@ impl DispatchHandle {
         self.inputs.send(input).await.map_err(|_| Stopped)
     }
 
-    /// Resolves `monitor`'s open alert, if any, at `at`, and returns once
-    /// the dispatcher has handled it: the resolved alert is stored, or the
-    /// store write failed and was logged, the alert then resolved in memory
-    /// only (see [`AlertStore::save_alert`](super::AlertStore::save_alert)). For a monitor that enters maintenance,
-    /// is paused or is removed: none of those emits a transition, and leaving
-    /// them starts again from up, so without this its alert would fire
-    /// forever. A monitor about to be deleted is resolved first, so the
-    /// write lands before its alerts are deleted with it.
+    /// Resolves `monitor`'s open alert, if any, at `at`, returning once handled. For a
+    /// monitor entering maintenance, paused or removed, which emit no transition: without
+    /// this its alert would fire forever. Call before deleting a monitor, so the write lands first.
     ///
     /// # Errors
     ///
-    /// [`Stopped`] when the dispatcher has stopped. A failed store write is
-    /// not an error here: the dispatcher logs it and this returns `Ok`.
+    /// [`Stopped`] when the dispatcher has stopped; a failed store write is logged, not returned.
     pub async fn resolve(&self, monitor: &MonitorId, at: Timestamp) -> Result<(), Stopped> {
         let (done, stored) = oneshot::channel();
         self.inputs.send(Input::Resolve(monitor.clone(), at, done)).await.map_err(|_| Stopped)?;
         stored.await.map_err(|_| Stopped)
     }
 
-    /// Routes every alert by `routes` from now on: the open alerts, and
-    /// the resolved ones not yet notified, are regrouped at once. A group
-    /// whose route keeps what it matches and where it sends keeps its
-    /// notification log, so it is not notified again, whatever position the
-    /// route moves to; a receiver that gains a group hears about it after
-    /// the group's `group_wait`, counted from each alert's start. A receiver
-    /// that loses a group is not told about it again, as Alertmanager does
-    /// on a reload.
-    ///
-    /// Returns once the dispatcher has regrouped the alerts, so no group
-    /// is flushed by the old routes from then on: a caller may retire what
-    /// only the old routes sent to.
+    /// Routes every alert by `routes` from now on, regrouping at once. A group whose route
+    /// keeps its matchers and receiver keeps its send log, so is not notified again. Returns
+    /// once regrouped, so the old routes flush nothing after.
     ///
     /// # Errors
     ///

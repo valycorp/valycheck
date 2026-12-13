@@ -17,18 +17,13 @@ use valycheck_core::{DnsCheck, Outcome, RecordType};
 
 use crate::{down, quote, up, within};
 
-/// The most of the answer set a down reason quotes, in bytes: the server
-/// chooses how large its answer is.
+/// Bounds the quoted answer: the server chooses how large it is.
 const MAX_SHOWN: usize = 256;
 
-/// The system's resolver configuration and options.
 type SystemConf = (ResolverConfig, ResolverOpts);
 
-/// Reads the system's resolver configuration, afresh for every check that
-/// uses it: nothing is kept, so a `resolv.conf` that was missing at one
-/// check, or changed since (DHCP, a VPN), is what the next check uses.
-/// Reading it blocks (`/etc/resolv.conf`, or the system configuration API on
-/// macOS), so [`resolver`] runs it on the blocking pool.
+/// Read afresh each check so a changed `resolv.conf` (DHCP, VPN) is picked up;
+/// it blocks, so [`resolver`] runs it on the blocking pool.
 #[cfg_attr(
     all(unix, not(target_vendor = "apple"), not(target_os = "android")),
     expect(
@@ -40,7 +35,6 @@ fn system_conf() -> Result<SystemConf, NetError> {
     read_system_conf().map_err(Into::into)
 }
 
-/// Looks up the check's name and judges the answer.
 pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
     let record = wire_type(check.record);
     let resolver = match resolver(check.resolver, timeout, system_conf).await {
@@ -55,8 +49,7 @@ pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
             Err(outcome) => return outcome,
         };
     let latency = start.elapsed();
-    // A lookup that followed a CNAME also answers with the CNAME: keep only the
-    // records of the type asked for.
+    // A lookup that followed a CNAME also returns it: keep only the type asked for.
     let answers: Vec<String> = lookup
         .answers()
         .iter()
@@ -69,9 +62,7 @@ pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
     }
 }
 
-/// A resolver for one lookup: `server`, over UDP then TCP, or the system's
-/// resolver, configured as `system` reads it, when `None`. No cache and no
-/// hosts file, so every run asks the server.
+/// No cache and no hosts file, so every run asks the server.
 async fn resolver(
     server: Option<SocketAddr>,
     timeout: Duration,
@@ -102,8 +93,6 @@ async fn resolver(
     builder.build()
 }
 
-/// A builder for the system's resolver, from the configuration `system`
-/// reads on the blocking pool.
 async fn system_builder(
     system: fn() -> Result<SystemConf, NetError>,
 ) -> Result<ResolverBuilder<TokioRuntimeProvider>, NetError> {
@@ -115,12 +104,8 @@ async fn system_builder(
     Ok(builder)
 }
 
-/// Why `answers` fail the check, or `None` when they pass: there must be at
-/// least one, and every expected value must be among them.
-///
-/// Values compare ignoring ASCII case and a trailing dot, so `mail.example.com`
-/// matches the answer `mail.example.com.`. Addresses compare as addresses, so
-/// `2001:0db8::0001` matches the answer `2001:db8::1`.
+/// Values compare ignoring ASCII case and a trailing dot; addresses compare
+/// as addresses (`2001:0db8::0001` matches `2001:db8::1`).
 fn failure(check: &DnsCheck, record: WireType, answers: &[String]) -> Option<String> {
     let name = &check.name;
     if answers.is_empty() {
@@ -181,7 +166,6 @@ mod tests {
 
     const SHORT: Duration = Duration::from_secs(2);
 
-    /// The fixture zone: what the test server answers for a name and type.
     fn zone(name: &str, record: WireType) -> Vec<RData> {
         let name_of = |text: &str| Name::from_ascii(text).unwrap();
         match (name, record) {
@@ -202,7 +186,6 @@ mod tests {
         }
     }
 
-    /// Answers queries from [`zone`] on a local UDP port until the test ends.
     async fn serve() -> SocketAddr {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
@@ -281,17 +264,10 @@ mod tests {
         assert!(reason(&outcome).contains("nope.example.test"), "{outcome:?}");
     }
 
-    /// A server that never answers ends the check at its deadline, and the
-    /// reason is the lookup's: a resolver that cannot be built, or a lookup
-    /// that fails at once, says something else.
-    ///
-    /// `run` gives the resolver the same 300ms as its own timeout
-    /// ([`resolver`]), so either deadline can report the lookup first. The
-    /// assertion accepts both spellings, and the test takes no longer than
-    /// the one deadline either way.
+    /// `run` gives the resolver the same 300ms as its own timeout, so either
+    /// deadline can report first; the assertion accepts both spellings.
     #[tokio::test]
     async fn silent_server_times_out() {
-        // Bound but never read: queries go unanswered.
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server = silent.local_addr().unwrap();
         let dns = check(server, "www.example.test.", RecordType::A, &[]);
@@ -304,8 +280,7 @@ mod tests {
         assert!(expected.contains(&reason), "{outcome:?}");
     }
 
-    /// A name the system hosts file maps to an IPv4 address, other than the
-    /// `localhost` names, which the resolver answers itself (RFC 6761).
+    /// Not a `localhost` name, which the resolver answers itself (RFC 6761).
     fn hosts_file_name() -> Option<String> {
         let hosts = std::fs::read_to_string("/etc/hosts").ok()?;
         hosts.lines().find_map(|line| {
@@ -315,17 +290,13 @@ mod tests {
         })
     }
 
-    /// Where the hosts file has no such name, the test is skipped at run time,
-    /// saying so: that is the environment, not the check. CI's runners map
-    /// only `localhost`, so there it skips; what it proves is also asserted
-    /// in every environment by [`the_resolver_never_reads_the_hosts_file`].
+    /// Skipped where the hosts file has no such name (as on CI).
     #[tokio::test]
     async fn hosts_file_does_not_answer_for_the_server() {
         let Some(name) = hosts_file_name() else {
             eprintln!("skipped: /etc/hosts maps no non-localhost name to an IPv4 address");
             return;
         };
-        // The silent server must still be asked, and its silence fail the check.
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server = silent.local_addr().unwrap();
         let dns = check(server, &name, RecordType::A, &[]);
@@ -333,8 +304,6 @@ mod tests {
         assert_matches!(outcome.verdict, Verdict::Down { .. }, "{name}");
     }
 
-    /// Both kinds of resolver the check builds skip the hosts file, so a
-    /// name it maps is still asked of the server.
     #[tokio::test]
     async fn the_resolver_never_reads_the_hosts_file() {
         let chosen = resolver(Some("127.0.0.1:53".parse().unwrap()), SHORT, system_conf);
@@ -387,7 +356,6 @@ mod tests {
         assert_eq!(reason, format!("TXT answer for x.test. ({exact}) lacks wanted"));
     }
 
-    /// A system configuration that names one local name server.
     #[expect(
         clippy::unnecessary_wraps,
         reason = "it stands in for system_conf, so it has the reader's signature"
@@ -401,8 +369,6 @@ mod tests {
         Err(NetError::from("no /etc/resolv.conf"))
     }
 
-    /// Nothing of a failed read is kept: the next check reads the
-    /// configuration again, and a readable one then works.
     #[tokio::test]
     async fn a_failed_system_read_is_retried_by_the_next_check() {
         let failed = resolver(None, SHORT, unreadable_conf).await.err().map(|e| e.to_string());

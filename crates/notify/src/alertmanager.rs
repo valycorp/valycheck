@@ -1,11 +1,8 @@
 //! The Alertmanager receiver: alerts posted to an external Alertmanager's
 //! `/api/v2/alerts`, which then routes, groups and notifies on its own.
 //!
-//! Each alert goes as Alertmanager's `postableAlert`: `labels`,
-//! `annotations`, `startsAt`, `endsAt` and `generatorURL`. A resolved
-//! alert ends when it resolved. A firing one ends `ends_after` past the
-//! send, as Prometheus does with its own alerts: every repeat pushes the end
-//! further, and an alert valycheck stops sending (because it stopped, say)
+//! A firing alert ends `ends_after` past the send, as Prometheus does: every
+//! repeat pushes the end further, and an alert valycheck stops sending
 //! resolves in Alertmanager by itself instead of firing forever.
 
 use std::time::Duration;
@@ -19,9 +16,8 @@ use crate::group::later;
 use crate::http::{self, BACKOFF, DEFAULT_TIMEOUT};
 use crate::{Alert, AlertmanagerReceiver, Annotations, Clock, Notification, Notifier, SendError};
 
-/// How long a firing alert lasts past a send when the receiver sets no
-/// `ends_after`: the default `repeat` (4h) plus a margin of more than
-/// one default `group_interval` (5m), so a repeat lands before it.
+/// The default `repeat` (4h) plus more than one default `group_interval`
+/// (5m), so a repeat lands before the alert ends.
 const DEFAULT_ENDS_AFTER: Duration = Duration::from_hours(5);
 
 /// One alert as Alertmanager's API takes it.
@@ -56,9 +52,6 @@ impl AlertmanagerReceiver {
     }
 }
 
-/// The request body for `alerts` sent at `now`: a JSON array of
-/// postable alerts. A firing alert ends `ends_after` past `now`, the time
-/// its sender was given.
 fn body(alerts: &[Alert], external_url: &str, now: Timestamp, ends_after: Duration) -> String {
     let alerts: Vec<PostableAlert<'_>> = alerts
         .iter()
@@ -80,15 +73,13 @@ pub struct AlertmanagerNotifier {
     receiver: AlertmanagerReceiver,
     external_url: String,
     backoff: Duration,
-    /// Read for the `endsAt` of a firing alert.
     clock: Clock,
 }
 
 impl AlertmanagerNotifier {
-    /// A notifier posting to `receiver`, its alerts linking to
-    /// `external_url` (`VALYCHECK_BASE_URL`; no `generatorURL` when empty)
-    /// and reading `clock` for when a send is: hand it the dispatcher's
-    /// clock, so the time a test injects there is the time on the wire.
+    /// A notifier posting to `receiver`, linking alerts to `external_url`
+    /// (no `generatorURL` when empty); pass the dispatcher's `clock` so an
+    /// injected test time is the time on the wire.
     #[must_use]
     pub fn new(
         receiver: AlertmanagerReceiver,
@@ -100,8 +91,6 @@ impl AlertmanagerNotifier {
 }
 
 impl Notifier for AlertmanagerNotifier {
-    /// Posts the notification's alerts; its grouping is Alertmanager's to
-    /// redo.
     async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let am = &self.receiver;
         let body =
@@ -155,7 +144,6 @@ mod tests {
         }
     }
 
-    /// A notifier sending to `am` from 08:10 by the injected clock.
     fn notifier(am: AlertmanagerReceiver, external_url: &str) -> (AlertmanagerNotifier, Clock) {
         let clock = Clock::starting_at(at(600));
         let notifier = AlertmanagerNotifier {
@@ -165,10 +153,8 @@ mod tests {
         (notifier, clock)
     }
 
-    /// Sends [`notification`] with `am` and returns the request and what it
-    /// posted, the `endsAt` of its first alert taken out, after checking that the time
-    /// is `ends_after` past a reading of `clock` from around the send: the
-    /// clock the notifier was given, 2027-01-15, not the wall clock's.
+    /// Returns the request and body posted, with the first alert's `endsAt`
+    /// removed after checking it is `ends_after` past the injected `clock`.
     async fn posted(
         server: &fixture::Fixture,
         am: &AlertmanagerNotifier,
@@ -195,7 +181,6 @@ mod tests {
         let server = fixture::serve(&[]).await;
         let (am, clock) =
             notifier(receiver(&server.url("/am/"), "").unwrap(), "https://up.example.com");
-        // Sent at 08:10, a firing alert ending 5h later unless sent again.
         let (request, json) = posted(&server, &am, clock, DEFAULT_ENDS_AFTER).await;
         assert_eq!(request.path, "/am/api/v2/alerts");
         assert_eq!(request.header("content-type"), "application/json");
@@ -225,7 +210,6 @@ mod tests {
         let server = fixture::serve(&[]).await;
         let (am, clock) =
             notifier(receiver(&server.url(""), ", ends_after = \"10m\"").unwrap(), "");
-        // Sent at 08:10 by the clock it was given, ending ten minutes later.
         let (request, json) = posted(&server, &am, clock, Duration::from_mins(10)).await;
         assert_eq!(request.path, "/api/v2/alerts");
         assert_eq!(json[0].get("generatorURL"), None);

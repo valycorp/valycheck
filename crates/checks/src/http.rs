@@ -1,11 +1,8 @@
 //! The HTTP check: one request whose response must meet every assertion.
 //!
-//! The check follows up to [`MAX_REDIRECTS`] redirects itself, by default
-//! only those that stay on the check's host (see [`next_hop`]). The client
-//! keeps no idle connections (each run opens a fresh one, so the TLS handshake
-//! and its certificate are seen every time) and reads at most [`MAX_BODY`]
-//! bytes of the body. The check's timeout covers the whole exchange, every
-//! redirect and the body included.
+//! The client keeps no idle connections, so every run sees the TLS handshake
+//! and its certificate. The timeout covers the whole exchange, redirects and
+//! body included.
 
 use std::{
     collections::BTreeMap,
@@ -29,23 +26,18 @@ use valycheck_core::{
 
 use crate::{down, tls::not_after};
 
-/// The most body bytes read; the rest is left unread, and assertions see
-/// only this much.
+/// The most body bytes read; assertions see only this much.
 pub(crate) const MAX_BODY: usize = 1024 * 1024;
 
-/// The most redirects followed before the request fails.
 const MAX_REDIRECTS: usize = 10;
 
-/// What a check with no assertions asserts: a 2xx status.
 static DEFAULT_ASSERTIONS: LazyLock<Vec<Assertion>> =
     LazyLock::new(|| "2xx".parse().map(Assertion::Status).into_iter().collect());
 
-/// One client per TLS policy, built on first use and shared by every check.
 static VERIFYING: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| client(TlsPolicy::Verify));
 static INSECURE: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| client(TlsPolicy::Insecure));
 
-/// A header the check cannot send; its `Display` names the header but never
-/// quotes its value.
+/// A header the check cannot send; its `Display` never quotes the value.
 #[derive(Debug)]
 pub(crate) enum HeaderError {
     Name { name: String, source: InvalidHeaderName },
@@ -65,8 +57,7 @@ impl fmt::Display for HeaderError {
 
 impl std::error::Error for HeaderError {}
 
-/// Why the request got no response; its `Display` is the reason the check is
-/// down.
+/// Why the request got no response; its `Display` is the down reason.
 #[derive(Debug)]
 enum Error {
     Header(HeaderError),
@@ -79,7 +70,6 @@ enum Error {
         method: reqwest::Method,
         source: reqwest::Error,
     },
-    /// The redirect chain was longer than [`MAX_REDIRECTS`].
     TooManyRedirects {
         method: reqwest::Method,
     },
@@ -104,7 +94,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Sends the check's request and judges the response.
 pub(crate) async fn run(check: &HttpCheck) -> Outcome {
     let client = match shared(check.tls) {
         Ok(client) => client,
@@ -125,8 +114,8 @@ fn shared(tls: TlsPolicy) -> Result<&'static Client, &'static reqwest::Error> {
 }
 
 fn client(tls: TlsPolicy) -> reqwest::Result<Client> {
-    // reqwest is built without a bundled crypto provider and uses the process
-    // default. The error only says one is installed already, which is kept.
+    // reqwest uses the process-default crypto provider; an error only means one
+    // is installed already.
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .tls_info(true)
@@ -139,16 +128,9 @@ fn client(tls: TlsPolicy) -> reqwest::Result<Client> {
 
 /// Whether to follow a redirect to `to`, and with the check's own headers.
 ///
-/// The monitored server, not the admin, chooses where a redirect points. A
-/// hop to another host would let it steer the check, and the check's own
-/// headers, to any address the deployment can reach, such as a cloud
-/// metadata endpoint. So by default ([`FollowRedirects::SameHost`]) only a
-/// redirect to the host of the check's URL (on any port) is followed; any
-/// other is not, and its 3xx response is what the assertions judge, so the
-/// check is down unless it asserts a 3xx status. With
-/// [`FollowRedirects::AnyHost`] the admin accepts that steering: a redirect
-/// elsewhere is followed too, but without the check's headers, which go only
-/// to the URL's host. Neither ever follows a redirect from `https` to `http`.
+/// The monitored server could steer the check and its headers to, say, a cloud
+/// metadata endpoint, so `SameHost` follows only the check URL's host; `AnyHost`
+/// follows any but sends headers only there. Neither follows `https` to `http`.
 fn next_hop(follow: FollowRedirects, check_url: &Url, from: &Url, to: &Url) -> Option<HopHeaders> {
     if from.scheme() == "https" && to.scheme() != "https" {
         return None;
@@ -160,15 +142,12 @@ fn next_hop(follow: FollowRedirects, check_url: &Url, from: &Url, to: &Url) -> O
     }
 }
 
-/// Whether a request carries the check's own headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HopHeaders {
     Kept,
     Dropped,
 }
 
-/// Where `response` redirects to, resolved against its URL; `None` for a
-/// response that is not a redirect or has no usable `Location`.
 fn redirect_target(response: &Response) -> Option<Url> {
     let status = response.status();
     if !matches!(
@@ -185,16 +164,13 @@ fn redirect_target(response: &Response) -> Option<Url> {
     response.url().join(location).ok()
 }
 
-/// The method of the request that follows a `status` redirect of a
-/// `method` request: a 301, 302 or 303 turns anything but `HEAD` into
-/// `GET`, as browsers and reqwest do; a 307 or 308 keeps it.
+/// A 301, 302 or 303 turns anything but `HEAD` into `GET`, as browsers and
+/// reqwest do; a 307 or 308 keeps the method.
 fn redirected_method(status: StatusCode, method: &reqwest::Method) -> reqwest::Method {
     let keeps = matches!(status, StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT);
     if keeps || method == reqwest::Method::HEAD { method.clone() } else { reqwest::Method::GET }
 }
 
-/// The outcome of `response`: up when it meets every assertion (a 2xx status
-/// when there are none), measuring certificate expiry from `now`.
 fn judge(assertions: &[Assertion], response: &HttpResponse, now: Timestamp) -> Outcome {
     let assertions = if assertions.is_empty() { &DEFAULT_ASSERTIONS } else { assertions };
     let verdict = match first_failure(assertions, response, now) {
@@ -204,7 +180,6 @@ fn judge(assertions: &[Assertion], response: &HttpResponse, now: Timestamp) -> O
     Outcome { verdict, latency: Some(response.elapsed), cert_expires_at: response.cert_expires_at }
 }
 
-/// Sends the request and reads the response.
 async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, Error> {
     let method = method(check.method);
     let timeout = check.timeout.as_duration();
@@ -229,9 +204,6 @@ async fn fetch(client: &Client, check: &HttpCheck) -> Result<HttpResponse, Error
     Ok(HttpResponse { status, body, elapsed: start.elapsed(), cert_expires_at })
 }
 
-/// Sends the check's `method` request with its headers and follows the
-/// redirects [`next_hop`] allows, each request given the time `left`.
-/// Returns the first response not followed.
 async fn follow(
     client: &Client,
     check: &HttpCheck,
@@ -242,7 +214,6 @@ async fn follow(
     let headers = header_map(check.headers()).map_err(Error::Header)?;
     let request = client.request(method.clone(), check.url()).headers(headers.clone());
     let mut response = request.timeout(left()).send().await.map_err(failed)?;
-    // The URL the check names, as reqwest parsed it for the first request.
     let check_url = response.url().clone();
     let mut sent = HopHeaders::Kept;
     let mut hop_method = method.clone();
@@ -280,9 +251,7 @@ fn method(method: Method) -> reqwest::Method {
     }
 }
 
-/// `headers` as a header map; the first invalid name or value is the
-/// error, which names the header but never quotes its value. The WebSocket
-/// check sends its headers through this too.
+/// The error names the header but never quotes its value.
 pub(crate) fn header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap, HeaderError> {
     headers
         .iter()
@@ -296,7 +265,6 @@ pub(crate) fn header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap
         .collect()
 }
 
-/// The body, up to [`MAX_BODY`] bytes.
 async fn read_capped(response: &mut Response) -> reqwest::Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
@@ -310,8 +278,7 @@ async fn read_capped(response: &mut Response) -> reqwest::Result<Vec<u8>> {
 }
 
 /// `err` and its sources, outermost first: reqwest's own message rarely
-/// says what went wrong. A request's error is stripped of its URL before it
-/// gets here.
+/// says what went wrong.
 fn describe(err: &reqwest::Error) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
@@ -372,12 +339,10 @@ pub(crate) mod tests {
             )
     }
 
-    /// Serves [`app`] over plain HTTP on a free local port.
     async fn serve() -> SocketAddr {
         serve_app(app()).await
     }
 
-    /// Serves `app` over plain HTTP on a free local port.
     pub(crate) async fn serve_app(app: Router) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -511,7 +476,6 @@ pub(crate) mod tests {
         assert!(reason.contains("more than 10 redirects"), "{reason}");
     }
 
-    /// Serves, on 127.0.0.1, an app that records the headers of every request.
     async fn serve_recorder() -> (SocketAddr, Arc<Mutex<Vec<Headers>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
@@ -526,9 +490,7 @@ pub(crate) mod tests {
         (addr, seen)
     }
 
-    /// A monitored server whose redirect points at another host (`localhost`
-    /// rather than `127.0.0.1`) gets its 3xx response judged; the other host
-    /// sees no request, so none of the check's headers reach it.
+    /// `localhost` stands in for a host other than `127.0.0.1`.
     #[tokio::test]
     async fn a_redirect_to_another_host_is_not_followed() {
         let (elsewhere, seen) = serve_recorder().await;
@@ -550,8 +512,6 @@ pub(crate) mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
-    /// With `follow_redirects = "any_host"` a redirect to another host is
-    /// followed, and that host gets none of the check's headers.
     #[tokio::test]
     async fn any_host_follows_a_redirect_elsewhere_without_the_headers() {
         let (elsewhere, seen) = serve_recorder().await;
@@ -618,8 +578,6 @@ pub(crate) mod tests {
         assert_eq!(response.body.len(), MAX_BODY);
     }
 
-    /// A TLS listener for `axum::serve`: accepts TCP connections and completes
-    /// the handshake, skipping connections whose handshake fails.
     pub(crate) struct TlsListener {
         tcp: TcpListener,
         acceptor: TlsAcceptor,
@@ -643,14 +601,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// Serves [`app`] over HTTPS with a self-signed certificate for 127.0.0.1
-    /// that expires on [`NOT_AFTER`](crate::tls::tests::NOT_AFTER).
     async fn serve_tls() -> SocketAddr {
         serve_tls_app(app()).await
     }
 
-    /// Serves `app` over HTTPS with a self-signed certificate for 127.0.0.1
-    /// that expires on [`NOT_AFTER`](crate::tls::tests::NOT_AFTER).
+    /// Serves `app` over HTTPS with a self-signed certificate for 127.0.0.1.
     pub(crate) async fn serve_tls_app(app: Router) -> SocketAddr {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();

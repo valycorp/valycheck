@@ -1,10 +1,8 @@
 //! The SMTP check: a server that greets with `220` and accepts `EHLO`, over
 //! TLS when the check asks for it, all within the check's timeout.
 //!
-//! It speaks just enough SMTP for that (`EHLO`, `STARTTLS`, `QUIT`), so it
-//! needs no client library. Over TLS the certificate is verified as reqwest
-//! verifies it (the platform verifier, on ring) unless the check says
-//! `certificate = "insecure"`, and its expiry is recorded either way.
+//! Over TLS the certificate is verified unless `certificate = "insecure"`,
+//! and its expiry is recorded either way.
 
 use std::{
     fmt, io,
@@ -27,9 +25,8 @@ use crate::{
     within,
 };
 
-/// The `EHLO` command for a connection from `local`. The client has no
-/// domain name of its own, so it gives its address as a literal, as RFC 5321
-/// asks; servers may reject a bare `localhost`.
+/// The client has no domain name, so it gives its address as a literal
+/// (RFC 5321); servers may reject a bare `localhost`.
 fn ehlo_command(local: io::Result<SocketAddr>) -> String {
     match local.map(|addr| addr.ip().to_canonical()) {
         Ok(IpAddr::V4(ip)) => format!("EHLO [{ip}]"),
@@ -41,11 +38,9 @@ fn ehlo_command(local: io::Result<SocketAddr>) -> String {
 /// The longest reply line read; a longer one is cut there. SMTP allows 512.
 const MAX_LINE: u64 = 1024;
 
-/// The most lines one reply may have.
 const MAX_LINES: usize = 100;
 
-/// Why the check is down; its `Display` is the reason. `what` names the
-/// reply concerned, such as `greeting` or `EHLO reply`.
+/// Why the check is down; its `Display` is the reason.
 #[derive(Debug)]
 enum Error {
     Connect {
@@ -108,7 +103,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Talks to the check's server and judges what it found.
 pub(crate) async fn run(check: &SmtpCheck) -> Outcome {
     let start = Instant::now();
     let mut certificate = Certificate::default();
@@ -119,8 +113,6 @@ pub(crate) async fn run(check: &SmtpCheck) -> Outcome {
     }
 }
 
-/// The outcome of a conversation that went through: up unless the check's
-/// `min_cert_days` is not met, measured from `now`.
 fn judge(
     check: &SmtpCheck,
     start: Instant,
@@ -138,8 +130,6 @@ fn judge(
     Outcome { verdict, latency: Some(start.elapsed()), cert_expires_at }
 }
 
-/// The whole conversation, recording the certificate's expiry in
-/// `certificate` over TLS. The error is the reason the check is down.
 async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(), Error> {
     let (host, port) = (check.host.as_str(), check.port());
     let tcp = TcpStream::connect((host, port))
@@ -188,8 +178,6 @@ async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(),
     }
 }
 
-/// Reads the greeting, which must be `220`, and says `EHLO`; yields the
-/// `EHLO` reply.
 async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     ehlo: &str,
@@ -200,20 +188,17 @@ async fn hello<S: AsyncRead + AsyncWrite + Unpin>(
     command(conn, ehlo, 250).await
 }
 
-/// Fails when the server sent more than the reply read last, `after`: a
-/// server may not speak before it is spoken to.
+/// A server may not speak before it is spoken to.
 fn nothing_buffered<S: AsyncRead>(conn: &BufReader<S>, after: &'static str) -> Result<(), Error> {
     if conn.buffer().is_empty() { Ok(()) } else { Err(Error::Buffered { after }) }
 }
 
-/// Says `QUIT` without waiting for the reply: the server has already
-/// answered all the check asks of it, so a server slow to answer `QUIT` must
-/// not turn a passed check into a timeout.
+/// Does not wait for the reply: a server slow to answer `QUIT` must not
+/// turn a passed check into a timeout.
 async fn quit<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut BufReader<S>) {
     let _ = send(conn, "QUIT").await;
 }
 
-/// Sends `line` and reads the reply, whose code must be `want`.
 async fn command<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     line: &str,
@@ -238,7 +223,6 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     sent.await.map_err(|source| Error::Send { name: name.to_owned(), source })
 }
 
-/// `reply` when its code is `want`.
 fn expect(reply: Reply, want: u16, what: &str) -> Result<Reply, Error> {
     if reply.code == want {
         Ok(reply)
@@ -247,7 +231,6 @@ fn expect(reply: Reply, want: u16, what: &str) -> Result<Reply, Error> {
     }
 }
 
-/// A server reply: its code and the text of each of its lines.
 #[derive(Debug, PartialEq, Eq)]
 struct Reply {
     code: u16,
@@ -255,8 +238,7 @@ struct Reply {
 }
 
 impl Reply {
-    /// Whether an `EHLO` reply lists `extension`. Its first line is the
-    /// server's name, not an extension.
+    /// An `EHLO` reply's first line is the server's name, not an extension.
     fn offers(&self, extension: &str) -> bool {
         self.lines.iter().skip(1).any(|line| {
             line.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case(extension))
@@ -273,8 +255,6 @@ impl fmt::Display for Reply {
     }
 }
 
-/// Reads one reply, all its lines (`250-...` continues, `250 ...` ends);
-/// `what` names it in errors.
 async fn read_reply<S: AsyncRead + Unpin>(
     conn: &mut BufReader<S>,
     what: &str,
@@ -311,7 +291,6 @@ async fn read_reply<S: AsyncRead + Unpin>(
     }
 }
 
-/// A reply line's code, whether more lines follow, and its text.
 fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
     let digits = line.get(..3).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
     let code = digits.parse().ok()?;
@@ -335,20 +314,14 @@ mod tests {
         tls::tests::{acceptor, fixture_expiry},
     };
 
-    /// How the fixture server answers.
     #[derive(Clone, Copy)]
     struct Fixture {
-        /// Sent on connecting (after the handshake, with implicit TLS).
         greeting: &'static str,
-        /// The reply to `EHLO`; with STARTTLS offered, the fixture adds it.
         ehlo: &'static str,
-        /// Whether `EHLO` offers STARTTLS before TLS.
         offer_starttls: bool,
-        /// The reply to `STARTTLS`; a `220` starts the handshake.
         starttls: &'static str,
-        /// Whether the connection is TLS from the start.
         implicit_tls: bool,
-        /// Whether `QUIT` is answered; when not, the connection hangs.
+        /// When not set, `QUIT` hangs.
         answer_quit: bool,
     }
 
@@ -367,8 +340,6 @@ mod tests {
         Fixture { offer_starttls: true, starttls: "220 go ahead\r\n", ..PLAIN };
     const IMPLICIT: Fixture = Fixture { implicit_tls: true, ..PLAIN };
 
-    /// Serves one connection as `fixture` says; the handle yields the
-    /// command lines it received.
     async fn serve(fixture: Fixture) -> (u16, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -396,8 +367,6 @@ mod tests {
         Implicit,
     }
 
-    /// Talks SMTP on `stream` until `QUIT` or the client leaves, logging
-    /// each command in `seen`; yields the stream when the client starts TLS.
     async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
         stream: S,
         fixture: Fixture,
@@ -487,7 +456,6 @@ mod tests {
         assert_eq!(run(&check(port, SmtpTls::None)).await.verdict, Verdict::Up);
     }
 
-    /// A greeting of `lines` lines, leaked to fit [`Fixture::greeting`].
     fn greeting_of(lines: usize) -> &'static str {
         let mut greeting = "220-fixture.test\r\n".repeat(lines.saturating_sub(1));
         greeting.push_str("220 welcome\r\n");
@@ -543,8 +511,8 @@ mod tests {
         assert_eq!(seen.await.unwrap(), ["EHLO [127.0.0.1]", "QUIT"]);
     }
 
-    /// The expiry is the connection's, so a conversation that fails after
-    /// the handshake still reports it.
+    /// The expiry is the connection's, so a conversation failing after the
+    /// handshake still reports it.
     #[tokio::test]
     async fn implicit_tls_keeps_the_certificate_expiry_when_ehlo_is_refused() {
         let (port, _) = serve(Fixture { ehlo: "550 go away\r\n", ..IMPLICIT }).await;
@@ -617,10 +585,8 @@ mod tests {
         assert_eq!(reason(&outcome), "unexpected STARTTLS reply `454 4.7.0 TLS not available`");
     }
 
-    /// Lines sent along with the STARTTLS reply would otherwise be read as
-    /// if they came over TLS (CVE-2011-0411). TCP keeps no write boundaries,
-    /// so the extra line may also arrive later and break the handshake: down
-    /// either way.
+    /// Lines sent with the STARTTLS reply would be read as if over TLS
+    /// (CVE-2011-0411); arriving later they break the handshake: down either way.
     #[tokio::test]
     async fn data_after_the_starttls_reply_is_refused() {
         let fixture = Fixture { starttls: "220 go ahead\r\n250 injected\r\n", ..STARTTLS };
@@ -697,8 +663,6 @@ mod tests {
         assert_eq!(Reply { code: 221, lines: vec![String::new()] }.to_string(), "221");
     }
 
-    /// Lines that start like a reply (three digits, then a separator or
-    /// anything) as well as arbitrary text, which rarely does.
     fn any_line() -> impl Strategy<Value = String> {
         let separator = prop::sample::select(vec!["", "-", " ", "_", "é", "0"]);
         prop_oneof![
@@ -709,8 +673,6 @@ mod tests {
     }
 
     proptest! {
-        /// Any line parses or is refused without panicking, and a parsed one
-        /// is its code, its separator and its text, in that order.
         #[test]
         fn any_line_parses_without_panicking(line in any_line()) {
             if let Some((code, more, text)) = parse_line(&line) {

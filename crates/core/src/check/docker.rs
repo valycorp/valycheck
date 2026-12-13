@@ -8,33 +8,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::ParseError;
 
-/// A Docker container that must be running, and healthy when it has a
-/// health check.
+/// A Docker container that must be running, and healthy when it has a health check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DockerCheck {
     /// The container's name or id.
     pub container: ContainerName,
-    /// Where the Docker Engine API listens; `unix:///var/run/docker.sock`
-    /// when left out.
+    /// The Docker Engine API endpoint; `unix:///var/run/docker.sock` by default.
     #[serde(default)]
     pub host: DockerHost,
 }
 
-/// A container name or id as Docker accepts it: an ASCII letter or digit,
-/// then letters, digits, `_`, `.` or `-`, at most
-/// [`ContainerName::MAX_LEN`] in all.
-///
-/// The name goes into the Docker API's request path as it is, so the
-/// characters that could leave that path segment (`/`, `?`, `%`, `..` at
-/// the start) are refused here.
+/// A container name or id; it goes into the API path unescaped, so `/`, `?`, `%`, `..` are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ContainerName(String);
 
 impl ContainerName {
-    /// The longest container name or id accepted, in characters: Docker's
-    /// own limit on a name, so no container can have a longer one.
+    /// The longest name or id accepted, in characters: Docker's own limit.
     pub const MAX_LEN: usize = 255;
 
     /// The name as written.
@@ -73,13 +64,7 @@ impl fmt::Display for ContainerName {
     }
 }
 
-/// Where the Docker Engine API listens, written as Docker's own
-/// `DOCKER_HOST`: `unix:///path/to/docker.sock` or `tcp://host:port`.
-///
-/// TCP is plain HTTP: a daemon behind TLS (`tcp://...:2376`) is not
-/// supported. The variants' payloads are built only by parsing (or
-/// [`DockerHost::unix`]), so every `DockerHost` writes back as text that
-/// parses to it again.
+/// Where the Docker Engine API listens, as `DOCKER_HOST` writes it; TCP is plain HTTP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum DockerHost {
@@ -101,8 +86,7 @@ impl UnixSocket {
     }
 }
 
-/// A Docker daemon's TCP address, `host:port`: a DNS name, an IPv4 address
-/// or a bracketed IPv6 address, and a port.
+/// A Docker daemon's TCP address, `host:port`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpAddress(String);
 
@@ -169,10 +153,7 @@ impl FromStr for DockerHost {
     }
 }
 
-/// A DNS name, an IPv4 address or a bracketed IPv6 address. A name is
-/// labels joined by `.` (one trailing `.` allowed), each of letters,
-/// digits, `-` and `_` with a letter or digit in it, so neither `...`
-/// nor `-` nor `a..b` is a name.
+/// A DNS name (labels of letters, digits, `-`, `_`), IPv4 or bracketed IPv6 address.
 fn valid_tcp_host(host: &str) -> bool {
     if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         return inner.parse::<std::net::Ipv6Addr>().is_ok();

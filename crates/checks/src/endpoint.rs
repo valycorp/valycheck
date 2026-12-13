@@ -1,6 +1,5 @@
-//! Where a URL-configured check connects (Redis, MQTT, WebSocket): the URL
-//! parsed into host, port, TLS flag and credentials, and the TCP connection
-//! to it, upgraded to TLS when the scheme is the secure one.
+//! Where a URL-configured check connects (Redis, MQTT, WebSocket), over TLS
+//! when the scheme is the secure one.
 
 use std::{
     fmt, io,
@@ -23,8 +22,6 @@ use crate::{
     tls::{self, Alpn},
 };
 
-/// A check's two URL schemes, plain and over TLS, with the port each
-/// defaults to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Schemes {
     pub(crate) plain: &'static str,
@@ -33,17 +30,13 @@ pub(crate) struct Schemes {
     pub(crate) secure_port: u16,
 }
 
-/// Where a check's URL points.
-///
-/// It has no `Debug` on purpose: `url::Url`'s own prints the URL's password
-/// in the clear, and nothing needs to print an endpoint.
+/// Where a check's URL points. No `Debug`: `url::Url`'s prints the password.
 pub(crate) struct Endpoint {
     /// The URL as parsed, so a Unicode host name is in its Punycode form.
     pub(crate) url: Url,
     /// The host, without the brackets of an IPv6 address.
     pub(crate) host: String,
     pub(crate) port: u16,
-    /// Whether the scheme is the secure one.
     pub(crate) tls: bool,
 }
 
@@ -75,8 +68,7 @@ impl fmt::Display for UrlError {
 
 impl std::error::Error for UrlError {}
 
-/// Why the connection to an endpoint could not be made; its `Display` is
-/// the reason the check is down.
+/// Why the connection could not be made; its `Display` is the down reason.
 #[derive(Debug)]
 pub(crate) enum ConnectError {
     Tcp { addr: String, source: io::Error },
@@ -94,9 +86,8 @@ impl fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
-/// A connection to an endpoint: plain TCP, or TCP over TLS. The TLS stream
-/// is boxed: it is far larger than a TCP one, and every check's future would
-/// carry the difference.
+/// The TLS stream is boxed: it is far larger than a TCP one, and every
+/// check's future would carry the difference.
 pub(crate) enum Stream {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
@@ -143,7 +134,6 @@ impl AsyncWrite for Stream {
 }
 
 impl Endpoint {
-    /// Parses `url`, whose scheme must be one of `schemes`.
     pub(crate) fn parse(url: &str, schemes: Schemes) -> Result<Self, UrlError> {
         let url = Url::parse(url).map_err(UrlError::Parse)?;
         let (tls, default_port) = match url.scheme() {
@@ -157,19 +147,14 @@ impl Endpoint {
         Ok(Self { url, host, port, tls })
     }
 
-    /// The URL's user name, percent-decoded; empty when it has none.
     pub(crate) fn username(&self) -> Result<String, UrlError> {
         decode(self.url.username())
     }
 
-    /// The URL's password, percent-decoded, when it has one.
     pub(crate) fn password(&self) -> Result<Option<String>, UrlError> {
         self.url.password().map(decode).transpose()
     }
 
-    /// Connects over TCP and, for the secure scheme, does the TLS handshake,
-    /// offering `alpn` and checking the certificate as `policy` says, and
-    /// recording its expiry in `certificate`.
     pub(crate) async fn connect(
         &self,
         policy: TlsPolicy,

@@ -8,34 +8,25 @@ use crate::ParseError;
 const EXPECTED: &str =
     "expected a positive duration such as \"30s\", \"500ms\", \"4h\" or \"1h30m\"";
 
-/// A positive length of time, written as text such as `"30s"` or `"1h30m"`.
-///
-/// Every duration in a monitor (its interval, a request timeout, a push grace
-/// period, a response-time limit) is an `Interval`, so they all parse one way:
-/// jiff's friendly duration format (`"30s"`, `"500ms"`, `"1h 30m"`,
-/// `"2 hours"`) or ISO 8601 (`"PT30S"`). Zero and negative durations are
-/// rejected.
+/// A positive length of time, written as text such as `"30s"` or `"1h30m"`
+/// (jiff's friendly format or ISO 8601).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Interval(Duration);
 
 impl Interval {
-    /// Wraps `duration`, or `None` when it is zero or too long to print
-    /// (more than `i64::MAX` seconds).
+    /// Wraps `duration`, or `None` when zero or over `i64::MAX` seconds.
     #[must_use = "the interval is lost if dropped; `None` means the duration was zero or too long"]
     pub fn new(duration: Duration) -> Option<Self> {
         let printable = SignedDuration::try_from(duration).is_ok();
         (printable && !duration.is_zero()).then_some(Self(duration))
     }
 
-    /// A whole number of seconds, from 1 to `i64::MAX` (the longest
-    /// interval that prints).
+    /// A whole number of seconds.
     ///
     /// # Panics
     ///
-    /// `secs` is zero or over `i64::MAX`. It is a `const fn` for literals,
-    /// so in a `const` such as [`crate::DEFAULT_TIMEOUT`] a wrong value is a
-    /// compile error, not a panic at run time.
+    /// `secs` is zero or over `i64::MAX` (a compile error in a `const`).
     pub(crate) const fn from_secs(secs: u64) -> Self {
         assert!(secs != 0, "an Interval must not be zero");
         assert!(secs <= i64::MAX.unsigned_abs(), "an Interval must be at most i64::MAX seconds");
@@ -66,7 +57,6 @@ impl FromStr for Interval {
 crate::parse::serde_via_string!(Interval);
 
 impl fmt::Display for Interval {
-    /// The friendly form, such as `30s` or `1h 30m`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match SignedDuration::try_from(self.0) {
             Ok(signed) => write!(f, "{signed:#}"),

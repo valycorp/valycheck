@@ -1,25 +1,7 @@
 //! Maintenance windows: Alertmanager's silences, on a schedule.
 //!
-//! A [`Window`] has a name, label [`Matcher`]s and a [`Schedule`]: once,
-//! between two instants, or recurring at a local time of day in an IANA time
-//! zone, every day or on chosen weekdays, for a fixed length of time. A
-//! window covers an alert's labels (a monitor's [`alert_labels`]) while all
-//! its matchers match and its schedule is active; no matchers covers every
-//! monitor.
-//!
-//! A recurring window starts at its local time as the time zone has it on
-//! each day, so it follows daylight saving time: `02:00` in
-//! `Europe/Lisbon` is 01:00 UTC in summer and 02:00 UTC in winter. A start
-//! that falls in a gap (the clocks jump forward over it) moves forward by
-//! the gap's length; one that occurs twice (the clocks go back) is the
-//! first. The length is elapsed time, so a two-hour window lasts two hours
-//! even across a change of offset.
-//!
-//! The scheduler moves a covered monitor into [`Health::Maintenance`], and
-//! the dispatcher mutes the firing alerts a window covers.
-//!
-//! [`alert_labels`]: crate::alert_labels
-//! [`Health::Maintenance`]: valycheck_core::Health::Maintenance
+//! Recurring windows follow DST: a start in a gap moves forward by the gap, a
+//! time that occurs twice is the first, and the length is elapsed time.
 
 use std::error::Error;
 use std::fmt;
@@ -35,12 +17,9 @@ use valycheck_store::StoredWindow;
 use crate::group::later;
 use crate::matcher::{Matcher, MatcherError};
 
-/// The longest a recurring window may last: a week, so a weekly window
-/// never overlaps its next run.
+/// A week, so a weekly window never overlaps its next run.
 const MAX_LENGTH: Duration = Duration::from_hours(7 * 24);
 
-/// The weekday names a recurring window takes, short and long, Monday
-/// first.
 const WEEKDAYS: [(&str, &str, Weekday); 7] = [
     ("mon", "monday", Weekday::Monday),
     ("tue", "tuesday", Weekday::Tuesday),
@@ -95,13 +74,9 @@ pub struct Window {
 }
 
 impl Window {
-    /// A window called `name` over the labels `matchers` match, from
-    /// `start` until `end`.
-    ///
+    /// A one-off window called `name` over the labels `matchers` match.
     /// # Errors
-    ///
-    /// [`WindowError::BlankName`] when the name is blank, or
-    /// [`WindowError::EndsBeforeStart`] when `end` is not after `start`.
+    /// [`WindowError::BlankName`] or [`WindowError::EndsBeforeStart`].
     pub fn once(
         name: &str,
         matchers: Vec<Matcher>,
@@ -120,11 +95,8 @@ impl Window {
     }
 
     /// A one-off window read back from storage.
-    ///
     /// # Errors
-    ///
-    /// [`WindowError::Matcher`] when a stored matcher no longer parses, or
-    /// the error of [`Window::once`].
+    /// [`WindowError::Matcher`], or any error of [`Window::once`].
     pub fn from_stored(stored: &StoredWindow) -> Result<Self, WindowError> {
         let matchers = stored
             .matchers
@@ -176,9 +148,7 @@ pub enum Schedule {
 
 impl Schedule {
     /// A one-off schedule.
-    ///
     /// # Errors
-    ///
     /// [`WindowError::EndsBeforeStart`] when `end` is not after `start`.
     pub fn once(start: Timestamp, end: Timestamp) -> Result<Self, WindowError> {
         if end <= start {
@@ -198,8 +168,6 @@ impl Schedule {
 }
 
 impl fmt::Display for Schedule {
-    /// Such as `2026-12-01T02:00:00Z to 2026-12-01T04:00:00Z` or
-    /// `sat, sun at 02:00 for 2h (Europe/Lisbon)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Once { start, end } => write!(f, "{start} to {end}"),
@@ -208,26 +176,19 @@ impl fmt::Display for Schedule {
     }
 }
 
-/// A window that recurs at the local time `at` in `tz`, every day or on
-/// `weekdays`, lasting `length` each time.
+/// A window recurring at local time `at` in `tz`, lasting `length` each time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recurrence {
     at: Time,
     length: Interval,
     tz: TimeZone,
-    /// The days it starts on, sorted Monday first with no repeats; empty
-    /// is every day.
     weekdays: Vec<Weekday>,
 }
 
 impl Recurrence {
-    /// A recurrence starting at `at` local time in `tz` on `weekdays`
-    /// (empty: every day), lasting `length`. The weekdays are kept sorted
-    /// Monday first with repeats removed, so the same days in any order
-    /// compare and display the same.
-    ///
+    /// A recurrence at `at` local time in `tz` on `weekdays` (empty: every day),
+    /// lasting `length`; weekdays are sorted and deduplicated.
     /// # Errors
-    ///
     /// [`WindowError::TooLong`] when `length` is longer than a week.
     pub fn new(
         at: Time,
@@ -248,8 +209,6 @@ impl Recurrence {
         self.weekdays.is_empty() || self.weekdays.contains(&day.weekday())
     }
 
-    /// When the run starting on the local `day` starts; `None` past the
-    /// edge of representable time.
     fn start_on(&self, day: Date) -> Option<Timestamp> {
         let local = DateTime::from_parts(day, self.at);
         local.to_zoned_datetime(self.tz.clone()).ok().map(|zoned| zoned.timestamp())
@@ -333,8 +292,6 @@ impl<'a> IntoIterator for &'a Windows {
     }
 }
 
-/// A `[[maintenance]]` table as written: a name, optional `matchers`, and
-/// exactly one of `once` and `recurring`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WindowDef {
@@ -345,7 +302,6 @@ struct WindowDef {
     recurring: Option<RecurringDef>,
 }
 
-/// `once = { start = "...", end = "..." }`, RFC 3339 with an offset.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OnceDef {
@@ -353,7 +309,6 @@ struct OnceDef {
     end: String,
 }
 
-/// `recurring = { at = "02:00", duration = "2h", timezone = "UTC", weekdays = [...] }`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecurringDef {
@@ -389,7 +344,6 @@ impl TryFrom<RecurringDef> for Recurrence {
             .map_err(|e| format!("at `{}` is not a time of day such as 02:00 ({e})", def.at))?;
         let tz = TimeZone::get(&def.timezone)
             .map_err(|e| format!("timezone `{}` is unknown ({e})", def.timezone))?;
-        // `Recurrence::new` sorts the days and drops repeats.
         let weekdays = def.weekdays.iter().map(|name| weekday(name)).collect::<Result<_, _>>()?;
         Self::new(at, def.duration, tz, weekdays).map_err(|e| e.to_string())
     }
@@ -436,7 +390,6 @@ mod tests {
         assert_eq!(given, sorted);
         assert_eq!(given.to_string(), sorted.to_string());
         assert!(given.to_string().starts_with("mon, sun at 02:00"), "{given}");
-        // The same days read from the config build the same value.
         let configured = window(
             r#"name = "weekly"
 recurring = { at = "02:00", duration = "2h", timezone = "UTC", weekdays = ["sun", "monday", "mon"] }"#,
@@ -449,7 +402,6 @@ recurring = { at = "02:00", duration = "2h", timezone = "UTC", weekdays = ["sun"
         text.parse().unwrap()
     }
 
-    /// Whether `window` is active at each of `times`.
     fn active(window: &Window, times: &[&str]) -> Vec<bool> {
         times.iter().map(|t| window.schedule().is_active(at(t))).collect()
     }
@@ -499,9 +451,7 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
         assert!(!windows.is_empty());
     }
 
-    /// A window every day at `time` for `length` in New York, where in
-    /// 2026 the clocks go forward at 02:00 on March 8 and back at 02:00 on
-    /// November 1.
+    /// Daily at `time` in New York, where 2026 DST runs from 02:00 March 8 to 02:00 Nov 1.
     fn new_york(time: &str, length: &str) -> Window {
         window(&format!(
             "name = \"nightly\"\nrecurring = {{ at = \"{time}\", duration = \"{length}\", \
@@ -522,7 +472,6 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
             active(&w, &["2026-03-09T13:00Z", "2026-03-09T13:59Z", "2026-03-09T14:00Z"]),
             [true, true, false]
         );
-        // And back on November 1.
         assert_eq!(
             active(&w, &["2026-10-31T13:00Z", "2026-11-02T13:00Z", "2026-11-02T14:00Z"]),
             [true, false, true]
@@ -531,8 +480,7 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
 
     #[test]
     fn a_start_skipped_by_spring_forward_moves_forward_by_the_gap() {
-        // 02:30 does not exist on March 8: the run starts at 03:30 EDT
-        // (07:30 UTC) and still lasts an hour.
+        // 02:30 does not exist on March 8: the run starts at 03:30 EDT (07:30 UTC).
         let w = new_york("02:30", "1h");
         assert_eq!(
             active(
@@ -546,8 +494,6 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
             ),
             [false, true, true, false]
         );
-        // The day before, 02:30 EST is 07:30 UTC; the day after, 02:30 EDT
-        // is 06:30 UTC.
         assert_eq!(
             active(&w, &["2026-03-07T07:30Z", "2026-03-09T06:30Z", "2026-03-09T07:30Z"]),
             [true, true, false]
@@ -556,8 +502,7 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
 
     #[test]
     fn a_start_repeated_by_fall_back_runs_once_from_the_first() {
-        // 01:30 happens twice on November 1: first as EDT (05:30 UTC), then
-        // as EST (06:30 UTC). The window runs once, from the first.
+        // 01:30 happens twice on November 1; the window runs once, from the first.
         let w = new_york("01:30", "30m");
         assert_eq!(
             active(
@@ -575,8 +520,7 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
 
     #[test]
     fn a_window_lasts_elapsed_time_across_a_change_of_offset() {
-        // From 00:00 EDT (04:00 UTC) on November 1 for 3 hours: until 07:00
-        // UTC, which reads 02:00 EST, not 03:00.
+        // From 04:00 UTC for 3 hours: until 07:00 UTC, which reads 02:00 EST.
         let w = new_york("00:00", "3h");
         assert_eq!(active(&w, &["2026-11-01T06:59Z", "2026-11-01T07:00Z"]), [true, false]);
     }
@@ -588,7 +532,6 @@ once = { start = "2026-12-01T02:00:00Z", end = "2026-12-01T04:00:00+00:00" }"#,
 recurring = { at = "22:00", duration = "4h", timezone = "UTC", weekdays = ["Sun", "saturday", "sat"] }"#,
         )
         .unwrap();
-        // 2026-12-05 is a Saturday.
         assert_eq!(
             active(
                 &w,
@@ -660,11 +603,9 @@ recurring = { at = "22:00", duration = "4h", timezone = "UTC", weekdays = ["Sun"
         };
         let w = Window::from_stored(&stored).unwrap();
         assert_eq!(w.matchers(), [matcher]);
-        // A quote, a backslash and an operator in a quoted value survive.
         let matcher = Matcher::new("team", MatchOp::Equal, r#"say "hi" \ a!=b"#).unwrap();
         let quoted = StoredWindow { matchers: vec![matcher.to_string()], ..stored.clone() };
         assert_eq!(Window::from_stored(&quoted).unwrap().matchers(), [matcher]);
-        // A value an older build stored with `{:?}` reads back as it was.
         let legacy = StoredWindow { matchers: vec![r#"team="a\"b""#.into()], ..stored.clone() };
         assert_eq!(Window::from_stored(&legacy).unwrap().matchers()[0].value(), r#"a"b"#);
         assert_eq!(

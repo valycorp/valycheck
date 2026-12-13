@@ -1,10 +1,4 @@
-//! Label matchers (`name = value`, `name != value`) and the quoting of
-//! label values.
-//!
-//! The text form is stored (maintenance window matchers, group keys), so
-//! parsing what [`Matcher`]'s `Display` and [`write_quoted`] write must
-//! give the same value back across releases. Routes, maintenance windows and
-//! group keys all use this module.
+//! Label matchers (`name = value`, `name != value`) and label value quoting.
 
 use std::error::Error;
 use std::fmt::{self, Write};
@@ -13,8 +7,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 use valycheck_core::{Labels, is_label_name};
 
-/// How a [`Matcher`] compares a label with its value; ordered, so that
-/// [`Matcher`]s can be sorted.
+/// How a [`Matcher`] compares a label with its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchOp {
     /// `=`: the label equals the value.
@@ -23,18 +16,10 @@ pub enum MatchOp {
     NotEqual,
 }
 
-/// One condition on an alert's labels, written `name = value` or
-/// `name != value`, the value optionally in double quotes.
+/// One condition on an alert's labels, `name = value` or `name != value`.
 ///
-/// As in Alertmanager, a missing label counts as the empty string, so
-/// `env != "prod"` matches an alert with no `env` label and `env = ""`
-/// matches only such alerts. Regular expressions (`=~`, `!~`) are not
-/// supported.
-///
-/// Inside double quotes, `\"` is a quote and `\\` a backslash, so a
-/// quoted value may hold any text, operators included. `Display` always
-/// quotes the value and escapes it so, and parsing what it writes gives the
-/// same matcher back: stored matchers keep their meaning.
+/// As in Alertmanager, a missing label counts as the empty string. `Display`
+/// always quotes the value, and parsing it gives the same matcher back.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Matcher {
@@ -43,8 +28,7 @@ pub struct Matcher {
     value: String,
 }
 
-/// A label name that is not ASCII letters, digits and `_`, or starts with
-/// a digit.
+/// A label name that is not ASCII letters, digits and `_`, or starts with a digit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelNameError(pub(crate) String);
 
@@ -62,8 +46,7 @@ impl Error for LabelNameError {}
 pub enum MatcherError {
     /// No `=` or `!=` operator: the text, as given.
     MissingOperator(String),
-    /// A regular expression operator (`=~`, `!~`), which is not
-    /// supported: the text, as given.
+    /// A regular expression operator (`=~`, `!~`), unsupported: the text, as given.
     Regex(String),
     /// The name before the operator is not a label name.
     LabelName {
@@ -84,8 +67,7 @@ impl fmt::Display for MatcherError {
                 f,
                 "invalid matcher `{input}`: regular expressions (=~, !~) are not supported"
             ),
-            // The label error is part of the message rather than a
-            // `source`, so a chain printer does not show it twice.
+            // Part of the message, not a `source`, so a chain printer shows it once.
             Self::LabelName { input, error } => write!(f, "invalid matcher `{input}`: {error}"),
         }
     }
@@ -95,9 +77,7 @@ impl Error for MatcherError {}
 
 impl Matcher {
     /// The condition that label `name` compares with `value` by `op`.
-    ///
     /// # Errors
-    ///
     /// When `name` is not a valid label name.
     pub fn new(
         name: impl Into<String>,
@@ -154,9 +134,7 @@ impl fmt::Display for Matcher {
 impl FromStr for Matcher {
     type Err = MatcherError;
 
-    /// Parses `name = value`, `name != value` or either with the value in
-    /// double quotes. The operator is the first `=`, `!` or `~`, none of
-    /// which a label name holds, so the value may contain any of them.
+    /// The operator is the first `=`, `!` or `~`, which no label name holds.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let expected = || MatcherError::MissingOperator(s.to_owned());
         let at = s.find(['=', '!', '~']).ok_or_else(expected)?;
@@ -180,11 +158,8 @@ impl FromStr for Matcher {
     }
 }
 
-/// Writes `value` in double quotes, escaping `"` and `\` with a
-/// backslash, `\n`, `\r` and `\t` as such and any other control character
-/// as `\u{..}`. For printable ASCII this is what `{:?}` writes, but unlike
-/// `Debug` it does not change with the toolchain's Unicode tables, so it
-/// may be stored. [`unescape`] reads it back.
+/// Writes `value` quoted and escaped. Unlike `{:?}`, it does not change with the
+/// toolchain's Unicode tables, so it may be stored; [`unescape`] reads it back.
 pub(crate) fn write_quoted(out: &mut impl Write, value: &str) -> fmt::Result {
     out.write_char('"')?;
     for c in value.chars() {
@@ -201,10 +176,8 @@ pub(crate) fn write_quoted(out: &mut impl Write, value: &str) -> fmt::Result {
     out.write_char('"')
 }
 
-/// The text between the quotes of a quoted value, its escapes undone: those
-/// [`write_quoted`] writes, plus `\0` and `\'`, so a value an older
-/// build wrote with `{:?}` reads back as it was. A backslash before
-/// anything else is kept as written.
+/// The text between the quotes, unescaped; `\0` and `\'` too, so a value an older
+/// build wrote with `{:?}` reads back. Other backslashes are kept as written.
 fn unescape(quoted: &str) -> String {
     let mut out = String::with_capacity(quoted.len());
     let mut chars = quoted.chars();
@@ -236,8 +209,6 @@ fn unescape(quoted: &str) -> String {
     out
 }
 
-/// The character of a `{hex}` that starts `rest` (what follows `\u`),
-/// and the text after it.
 fn unicode_escape(rest: &str) -> Option<(char, &str)> {
     let (hex, after) = rest.strip_prefix('{')?.split_once('}')?;
     let c = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)?;
@@ -307,9 +278,7 @@ mod tests {
             (r#"q != "a=~b!~c""#, MatchOp::NotEqual, "a=~b!~c"),
             (r#"q = "say \"hi\"""#, MatchOp::Equal, r#"say "hi""#),
             (r#"p = "C:\\x""#, MatchOp::Equal, r"C:\x"),
-            // A backslash before anything else is kept, as typed.
             (r#"p = "C:\x""#, MatchOp::Equal, r"C:\x"),
-            // What an older build stored with `{:?}`.
             (r#"m = "line\nnext\u{301}""#, MatchOp::Equal, "line\nnext\u{301}"),
             ("q = a!=b", MatchOp::Equal, "a!=b"),
         ] {

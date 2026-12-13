@@ -1,9 +1,6 @@
 //! The ping check: ICMP echo requests to a host, up when any is answered.
 //!
-//! The socket is an unprivileged ICMP datagram socket where the kernel allows
-//! one (Linux: the process's group is in `net.ipv4.ping_group_range`), and a
-//! raw socket otherwise, which needs `CAP_NET_RAW`. When neither opens the
-//! outcome is down and says how to allow one.
+//! Datagram ICMP socket where the kernel allows one, else raw (needs `CAP_NET_RAW`).
 
 use std::{
     fmt, io,
@@ -26,18 +23,15 @@ use crate::{down, up};
 const ECHO_REPLY_V4: u8 = 0;
 const ECHO_REPLY_V6: u8 = 129;
 
-/// The echo payload; its content does not matter.
 const PAYLOAD: [u8; 16] = [0; 16];
 
-/// The least time one echo request waits for its reply, however many are
-/// left to send, unless less than that is left of the run.
+/// The least wait per echo request, unless less than that is left of the run.
 const MIN_ECHO_WAIT: Duration = Duration::from_secs(1);
 
 /// Tells concurrent pings apart on raw sockets, which see every echo reply.
 static NEXT_IDENT: AtomicU16 = AtomicU16::new(1);
 
-/// Why the host has no address to ping; its `Display` is the reason the
-/// check is down.
+/// Why the host has no address to ping; its `Display` is the down reason.
 #[derive(Debug)]
 enum ResolveError {
     TimedOut { host: String, timeout: Duration },
@@ -59,25 +53,15 @@ impl fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
-/// What the echo requests of one run came to.
 struct Echoes {
-    /// The round-trip times of the answered requests.
     rtts: Vec<Duration>,
-    /// Why the last unanswered request failed.
     last_error: Option<String>,
     /// How many requests were sent before the run's deadline.
     sent: u8,
 }
 
-/// Resolves the host, then sends `check.count` echo requests one after the
-/// other. Up when at least one is answered, with the mean round-trip time as
-/// latency.
-///
-/// The whole run, lookup included, has one deadline, `timeout` from its
-/// start: each request waits for its reply at most an equal share of the
-/// time left (at least [`MIN_ECHO_WAIT`] while that much is left), and none
-/// is sent once the deadline has passed. A run therefore takes at most
-/// `timeout` plus the time to open the socket, whatever its count.
+/// Sends `check.count` echo requests in turn, up when any is answered. The run
+/// shares one deadline: at most `timeout` plus the time to open the socket.
 pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
     let deadline = Instant::now().checked_add(timeout);
     let ip = match resolve(check.host.as_str(), timeout).await {
@@ -100,8 +84,6 @@ pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
     }
 }
 
-/// Sends up to `count` echo requests with `pinger`, one after the other,
-/// while `left` says time is left of the run.
 async fn echoes(pinger: &mut Pinger, count: NonZero<u8>, left: impl Fn() -> Duration) -> Echoes {
     let mut echoes = Echoes { rtts: Vec::new(), last_error: None, sent: 0 };
     for seq in 0..count.get() {
@@ -122,15 +104,11 @@ async fn echoes(pinger: &mut Pinger, count: NonZero<u8>, left: impl Fn() -> Dura
     echoes
 }
 
-/// How long the next echo request waits for its reply: an equal share of
-/// the time `left` among the `pending` requests still to send, at least
-/// [`MIN_ECHO_WAIT`] but never more than is left.
+/// An equal share of `left` per `pending` request, at least [`MIN_ECHO_WAIT`].
 fn echo_wait(left: Duration, pending: u8) -> Duration {
     left.checked_div(u32::from(pending)).unwrap_or(left).max(MIN_ECHO_WAIT).min(left)
 }
 
-/// The reason for a run in which no echo request to `ip` was answered,
-/// saying when the deadline cut it short.
 fn no_reply(ip: IpAddr, count: NonZero<u8>, timeout: Duration, echoes: &Echoes) -> String {
     let err = echoes.last_error.as_deref().unwrap_or("no error reported");
     if echoes.sent < count.get() {
@@ -144,9 +122,8 @@ fn no_reply(ip: IpAddr, count: NonZero<u8>, timeout: Duration, echoes: &Echoes) 
     }
 }
 
-/// Why `reply` does not answer an echo request, or `None` when it is an echo
-/// reply. surge-ping also hands back the ICMP errors a router sends about the
-/// request (destination unreachable, time exceeded); those are failed probes.
+/// Why `reply` is not an echo reply, or `None`. surge-ping also hands back the
+/// ICMP errors routers send about the request; those are failed probes.
 fn not_echo_reply(reply: &IcmpPacket) -> Option<String> {
     let (kind, code, echo_reply, from) = match reply {
         IcmpPacket::V4(packet) => (
@@ -165,15 +142,11 @@ fn not_echo_reply(reply: &IcmpPacket) -> Option<String> {
     (kind != echo_reply).then(|| format!("ICMP type {kind} code {code} from {from}"))
 }
 
-/// The address to ping: `host` itself when it is an IP address, else the
-/// first address it resolves to within `timeout`.
 async fn resolve(host: &str, timeout: Duration) -> Result<IpAddr, ResolveError> {
     resolve_with(host, timeout, lookup_host((host, 0))).await
 }
 
-/// [`resolve`] with the name lookup passed in, so a test can stand in a
-/// lookup whose answer and timing it controls. `lookup` is not polled when `host` is an
-/// IP address.
+/// [`resolve`] with the lookup passed in, for tests; it is not polled for an IP.
 async fn resolve_with<A>(
     host: &str,
     timeout: Duration,
@@ -192,8 +165,7 @@ where
     addrs.next().map(|addr| addr.ip()).ok_or_else(|| ResolveError::NoAddress(host.to_owned()))
 }
 
-/// An ICMP socket for `ip`'s family, datagram first; surge-ping falls back
-/// to a raw socket when the datagram socket cannot be opened.
+/// A datagram ICMP socket; surge-ping falls back to raw when that cannot open.
 fn config(ip: IpAddr) -> Config {
     let kind = match ip {
         IpAddr::V4(_) => ICMP::V4,
@@ -202,8 +174,6 @@ fn config(ip: IpAddr) -> Config {
     Config::builder().kind(kind).build()
 }
 
-/// The reason for a socket that would not open, with the fix when the cause
-/// is permissions.
 fn socket_error(err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::PermissionDenied {
         return format!(
@@ -216,7 +186,6 @@ fn socket_error(err: &io::Error) -> String {
     format!("cannot open an ICMP socket: {err}")
 }
 
-/// The mean of `rtts`, or `None` when there are none.
 fn mean(rtts: &[Duration]) -> Option<Duration> {
     let count = u32::try_from(rtts.len()).ok()?;
     let total = rtts.iter().try_fold(Duration::ZERO, |sum, rtt| sum.checked_add(*rtt))?;
@@ -234,12 +203,7 @@ mod tests {
     use super::*;
     use crate::tests::reason;
 
-    /// Pings the loopback address. Where the runner may open neither kind of
-    /// ICMP socket, the test is skipped at run time, saying so, rather than
-    /// failed: that is the environment, not the check. CI included: its
-    /// GitHub-hosted runners refuse unprivileged ICMP sockets, and the shared
-    /// workflow allows no setup step to change that. The down paths that need
-    /// no socket are covered by tests that always run.
+    /// Skipped, not failed, where no ICMP socket may be opened (as on GitHub runners).
     #[tokio::test]
     async fn loopback_answers() {
         let check =
@@ -271,8 +235,6 @@ mod tests {
         assert_eq!(socket_error(&err), "cannot open an ICMP socket: boom");
     }
 
-    /// An IPv6 ICMP message of `kind` and `code` quoting an echo request to
-    /// `target`, as a router sends it; for an echo reply the quote is ignored.
     fn icmpv6(kind: u8, code: u8, target: Ipv6Addr) -> Vec<u8> {
         let mut icmp = vec![kind, code, 0, 0, 0, 0, 0, 0];
         icmp.extend_from_slice(&[0x60, 0, 0, 0, 0, 8, 58, 64]);
@@ -290,15 +252,12 @@ mod tests {
         let reply = Icmpv6Packet::decode(&icmpv6(ECHO_REPLY_V6, 0, target), target).unwrap();
         assert_eq!(not_echo_reply(&IcmpPacket::V6(reply)), None);
 
-        // Destination unreachable, no route.
         let error = Icmpv6Packet::decode(&icmpv6(1, 0, target), router).unwrap();
         let reason = not_echo_reply(&IcmpPacket::V6(error)).unwrap();
         assert_eq!(reason, "ICMP type 1 code 0 from 2001:db8::1");
     }
 
-    /// A name that never resolves (RFC 6761). The tests hand
-    /// [`resolve_with`] the lookup's answer, so none asks the system's
-    /// resolver.
+    /// Never resolves (RFC 6761); tests pass the lookup's answer to [`resolve_with`].
     const UNRESOLVABLE: &str = "valycheck-test.invalid";
 
     #[tokio::test]
@@ -318,8 +277,7 @@ mod tests {
         assert_eq!(reason(&outcome), format!("{UNRESOLVABLE} resolves to no address"));
     }
 
-    /// The lookup never completes, so only the deadline can end it: a real
-    /// lookup could answer before a zero timeout fires and race the test.
+    /// The lookup never completes, so a real answer cannot race the zero timeout.
     #[tokio::test]
     async fn a_lookup_past_the_deadline_is_down() {
         let lookup = std::future::pending::<io::Result<std::vec::IntoIter<SocketAddr>>>();
@@ -329,7 +287,6 @@ mod tests {
         assert_eq!(outcome.latency, None);
     }
 
-    /// An IP address needs no lookup, so even a zero timeout cannot fail it.
     #[tokio::test]
     async fn an_ip_address_is_not_looked_up() {
         let ip = resolve("127.0.0.1", Duration::ZERO).await.unwrap();

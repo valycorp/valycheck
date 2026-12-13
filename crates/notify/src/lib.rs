@@ -1,19 +1,4 @@
 //! Alertmanager-style alerting: routes, receivers, grouping and templates.
-//!
-//! A [`Transition`](valycheck_core::Transition) from the health state machine
-//! becomes an [`Alert`] (see [`on_transition`]): firing on a transition to
-//! down, resolved on one from down. A [`RouteTree`] matches an alert's labels
-//! to pick the [`Receiver`]s it goes to, with the grouping and timing each
-//! route asks for. [`Alerting`] is the validated `[[receiver]]` and
-//! `[[route]]` configuration as a whole. The [`Dispatcher`] groups alerts
-//! per route, times their notifications and hands them to a [`Notifier`],
-//! storing alerts and every send so a restart does not notify again.
-//! Receivers render notifications with minijinja [`Template`]s over a
-//! [`Context`] shaped like Alertmanager's. [`WebhookNotifier`] and
-//! [`AlertmanagerNotifier`] send to one webhook or Alertmanager receiver
-//! each. [`EmailNotifier`] sends the email receivers' notifications through
-//! one [`Mailer`], built from the `[smtp]` table ([`Smtp`]). Maintenance
-//! [`Windows`] mute the firing alerts they cover.
 #![forbid(unsafe_code)]
 
 mod alert;
@@ -65,9 +50,6 @@ pub use webhook::{BasicAuth, HeaderError, Headers, WebhookNotifier};
 
 /// The alerting configuration: receivers by name and the routes to them.
 ///
-/// Built by [`Alerting::new`], which checks the rules that span tables: unique
-/// receiver names, every route reaching a receiver that exists, and no route
-/// repeating an Alertmanager receiver's alerts more slowly than they end.
 /// Empty by default: alerts then show in the web UI only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Alerting {
@@ -80,10 +62,7 @@ impl Alerting {
     ///
     /// # Errors
     ///
-    /// [`AlertingError::DuplicateReceiver`] when two receivers share a
-    /// name, the error of [`RouteTree::new`], or
-    /// [`AlertingError::RepeatNotBelowEndsAfter`] for a route whose `repeat`
-    /// reaches the `ends_after` of the Alertmanager receiver it reaches.
+    /// The first rule broken: a duplicate receiver, a [`RouteTree::new`] error, or a slow repeat.
     pub fn new(
         receivers: Vec<NamedReceiver>,
         routes: Vec<RouteDef>,
@@ -120,9 +99,8 @@ impl Alerting {
     }
 }
 
-/// Rejects a route whose `repeat`, its own or inherited, is not shorter
-/// than the `ends_after` of the Alertmanager receiver it reaches: Alertmanager
-/// would resolve the alert between two repeats, then take it as firing again.
+/// Rejects a route whose `repeat` is not shorter than its Alertmanager receiver's
+/// `ends_after`: Alertmanager would resolve the alert between repeats, then refire it.
 fn check_ends_after(
     routes: &[Route],
     receivers: &BTreeMap<String, Receiver>,
@@ -160,7 +138,6 @@ mod tests {
         Alerting::new(file.receiver, file.route).map_err(|e| e.to_string())
     }
 
-    /// An Alertmanager receiver `am`, its table completed by `extra`.
     fn am(extra: &str) -> String {
         format!(
             "[[receiver]]\nname = \"am\"\nalertmanager = {{ url = \"http://am:9093\"{extra} }}\n"
@@ -169,9 +146,7 @@ mod tests {
 
     #[test]
     fn a_route_repeats_an_alertmanager_receiver_faster_than_its_alerts_end() {
-        // The defaults leave room: 4h of repeat before 5h.
         alerting(&format!("{}[[route]]\nreceiver = \"am\"", am(""))).unwrap();
-        // So does any pair with repeat the shorter.
         alerting(&format!(
             "{}[[route]]\nreceiver = \"am\"\nrepeat = \"10m\"",
             am(", ends_after = \"30m\"")
@@ -200,7 +175,6 @@ mod tests {
                 am("")
             )
         };
-        // The child inherits the receiver and the default repeat: fine.
         alerting(&child("")).unwrap();
         let err = alerting(&child("  repeat = \"6h\"")).unwrap_err();
         assert!(
@@ -210,8 +184,6 @@ mod tests {
             ),
             "{err}"
         );
-        // A child that inherits a repeat too slow for the receiver is
-        // rejected like one that sets it.
         let slow_parent = format!(
             "{}[[route]]\nreceiver = \"am\"\nrepeat = \"6h\"\n  [[route.routes]]\n  match = {{ team = \"core\" }}",
             am("")

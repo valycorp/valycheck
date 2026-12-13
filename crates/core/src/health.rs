@@ -11,8 +11,7 @@ pub enum Health {
     Up,
     /// Checks fail and the retries are used up.
     Down,
-    /// A check failed and the monitor is retrying; `attempt` counts the
-    /// failures so far.
+    /// A check failed and the monitor is retrying.
     Pending {
         /// Consecutive failures so far, starting at one.
         attempt: u8,

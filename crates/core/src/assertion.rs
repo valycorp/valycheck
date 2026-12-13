@@ -5,28 +5,18 @@ use serde::{Deserialize, Serialize};
 use crate::{Interval, ParseError};
 
 /// One condition an HTTP response must meet for the check to be up.
-///
-/// In TOML each assertion is a table with one key naming its kind:
-/// `{ status = "2xx" }`, `{ body_contains = "ok" }`,
-/// `{ json_pointer = { pointer = "/status", value = "ok" } }`,
-/// `{ response_time = { max = "500ms" } }`,
-/// `{ cert_expires_after = { days = 14 } }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Assertion {
     /// The status code is in this range.
     Status(StatusRange),
-    /// The body contains this text, which is never empty when deserialized:
-    /// an empty text would hold for every body, so it is refused at load.
+    /// The body contains this text; empty text is refused at load.
     #[serde(deserialize_with = "body_contains_text")]
     BodyContains(String),
-    /// The body does not contain this text, which is never empty when
-    /// deserialized: an empty text is in every body, so the check could
-    /// never pass, and it is refused at load.
+    /// The body does not contain this text; empty text is refused at load.
     #[serde(deserialize_with = "body_not_contains_text")]
     BodyNotContains(String),
-    /// The JSON body has a value at `pointer` that compares to `value` with
-    /// `op`.
+    /// The JSON body has a value at `pointer` that compares to `value` with `op`.
     JsonPointer {
         /// Where to look, such as `/data/status`.
         pointer: JsonPointer,
@@ -48,14 +38,12 @@ pub enum Assertion {
     },
 }
 
-/// The text of a `body_contains` assertion, refused when empty.
 fn body_contains_text<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     non_empty_text(deserializer, "body_contains")
 }
 
-/// The text of a `body_not_contains` assertion, refused when empty.
 fn body_not_contains_text<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -92,11 +80,7 @@ pub enum Cmp {
     Ge,
 }
 
-/// An inclusive range of HTTP status codes within
-/// [`StatusRange::MIN_CODE`]-[`StatusRange::MAX_CODE`].
-///
-/// Written as a class (`"2xx"`), a single code (`"200"`) or a range
-/// (`"200-299"`).
+/// An inclusive range of HTTP status codes: `"2xx"`, `"200"` or `"200-299"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct StatusRange {
@@ -107,8 +91,6 @@ pub struct StatusRange {
 const EXPECTED: &str =
     "expected a class like \"2xx\", a code like \"200\" or a range like \"200-299\"";
 
-/// The status classes and the codes each covers, from
-/// [`StatusRange::MIN_CODE`] to [`StatusRange::MAX_CODE`].
 const CLASSES: [(&str, u16, u16); 5] = [
     ("1xx", StatusRange::MIN_CODE, 199),
     ("2xx", 200, 299),
@@ -118,11 +100,9 @@ const CLASSES: [(&str, u16, u16); 5] = [
 ];
 
 impl StatusRange {
-    /// The lowest status code HTTP defines, the first of class 1xx (RFC 9110,
-    /// section 15).
+    /// The lowest status code HTTP defines (RFC 9110, section 15).
     pub const MIN_CODE: u16 = 100;
-    /// The highest status code HTTP defines, the last of class 5xx (RFC 9110,
-    /// section 15).
+    /// The highest status code HTTP defines (RFC 9110, section 15).
     pub const MAX_CODE: u16 = 599;
 
     /// Whether `code` is in the range.
@@ -186,9 +166,7 @@ impl fmt::Display for StatusRange {
     }
 }
 
-/// An RFC 6901 JSON pointer, such as `/data/status`: empty (the whole
-/// document), or `/` and a key or index per level, where `~` appears only as
-/// `~0` (a `~` in a key) or `~1` (a `/` in a key).
+/// An RFC 6901 JSON pointer, such as `/data/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct JsonPointer(String);
@@ -202,11 +180,8 @@ impl JsonPointer {
         &self.0
     }
 
-    /// `s` repaired into a pointer, for text stored before pointers were
-    /// validated, when the web form accepted any text: a missing leading `/`
-    /// is added (`status` becomes `/status`, the key it evidently meant), and
-    /// a `~` that is not `~0` or `~1` becomes `~0`, the literal `~` it was
-    /// looked up as then. A valid pointer comes back unchanged.
+    /// `s` repaired into a pointer, for text stored before pointers were validated: a
+    /// missing leading `/` is added and a bare `~` becomes `~0`. Valid pointers are unchanged.
     #[must_use = "the converted pointer is returned; `s` itself is not changed"]
     pub fn from_legacy(s: &str) -> Self {
         let mut out = String::with_capacity(s.len().saturating_add(1));

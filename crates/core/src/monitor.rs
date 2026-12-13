@@ -7,13 +7,11 @@ use crate::{Check, Interval, RuleError};
 /// A monitor's labels, which routes match to pick receivers.
 pub type Labels = BTreeMap<String, String>;
 
-/// The label names valycheck sets itself on alerts and metrics, which a
-/// monitor's own labels may not use: `alertname`, `monitor` and `kind` on
-/// alerts, `monitor`, `kind` and `state` on `/metrics/monitors`.
+/// Label names valycheck sets itself on alerts and metrics, which a monitor's
+/// own labels may not use.
 pub const RESERVED_LABELS: [&str; 4] = ["alertname", "kind", "monitor", "state"];
 
-/// Whether `name` is already a Prometheus label name: ASCII letters, digits
-/// and `_`, not empty and not starting with a digit.
+/// Whether `name` is already a Prometheus label name.
 #[must_use = "checking a name has no effect on its own"]
 pub fn is_label_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -21,11 +19,8 @@ pub fn is_label_name(name: &str) -> bool {
     valid_start && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `name` as a Prometheus label name: every character but ASCII letters,
-/// digits and `_` becomes `_`, and a leading digit (or an empty name) gets a
-/// `_` in front.
-///
-/// A name that [`is_label_name`] accepts comes back as it is.
+/// `name` as a Prometheus label name: other characters become `_`, and a
+/// leading digit (or an empty name) gets a `_` in front.
 #[must_use = "the sanitized name is returned; `name` itself is not changed"]
 pub fn label_name(name: &str) -> Cow<'_, str> {
     if is_label_name(name) {
@@ -41,12 +36,8 @@ pub fn label_name(name: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Checks a monitor's labels against the names valycheck owns.
-///
-/// Each name, as [`label_name`] turns it into a Prometheus label, must not
-/// be empty, be one of [`RESERVED_LABELS`], start with `__` (Prometheus'
-/// own) or equal another label's.
-///
+/// Checks a monitor's labels against the names valycheck owns, after
+/// [`label_name`] (no reserved name, no `__` prefix, no duplicates).
 /// # Errors
 ///
 /// The first label that breaks a rule, described for people.
@@ -77,8 +68,6 @@ pub fn check_labels(labels: &Labels) -> Result<(), RuleError> {
 }
 
 /// A stable identifier for a monitor.
-///
-/// A monitor declared in `valycheck.toml` is identified by its name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MonitorId(String);
 
@@ -113,16 +102,8 @@ pub enum Source {
 
 /// One thing to watch: what to check, how often, and how to label it.
 ///
-/// Its name, interval and labels are set only through [`Monitor::new`], so
-/// every monitor meets its rules: the name is not blank, the interval is at
-/// least [`MIN_INTERVAL`] and the labels pass [`check_labels`]. Its check
-/// carries its own rules (see [`Check`]).
-///
-/// Deserializing builds a [`Source::File`] monitor whose id is its name, so
-/// neither `id` nor `source` may appear in the file. Unknown fields are
-/// rejected. A broken rule of the monitor's own (name, interval, labels) is
-/// reported with its name; a broken check rule is reported by the check, at
-/// its place in the file.
+/// Built only through [`Monitor::new`], so every monitor meets its rules.
+/// Deserializing builds a [`Source::File`] monitor whose id is its name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "MonitorDef")]
 pub struct Monitor {
@@ -135,15 +116,14 @@ pub struct Monitor {
     labels: Labels,
     /// Where the monitor was defined.
     pub source: Source,
-    /// Whether its badges (`/badge/<id>/...`) are served to anyone. Off by
-    /// default, so a monitor's name is never public unless chosen.
+    /// Whether its badges are served to anyone; off so a name is never public
+    /// unless chosen.
     pub badges: bool,
     /// What to check.
     pub check: Check,
 }
 
-/// A [`Monitor`]'s fields, not yet checked against its rules: what
-/// [`Monitor::new`] takes and [`Monitor::into_parts`] gives back.
+/// A [`Monitor`]'s fields, not yet checked against its rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorParts {
     /// The stable identifier.
@@ -168,16 +148,12 @@ pub struct MonitorParts {
 pub const MIN_INTERVAL: Interval = Interval::from_secs(1);
 
 impl Monitor {
-    /// The monitor `parts` describe, once they meet its rules: the name is
-    /// not blank, the interval is at least [`MIN_INTERVAL`] and the labels
-    /// pass [`check_labels`] (no reserved name, no `__` prefix, no two
-    /// labels with the same Prometheus name). Every way of building a
-    /// monitor goes through here: the config file, the web form and the
-    /// store's rows.
+    /// The monitor `parts` describe, once they meet its rules; every way of
+    /// building a monitor goes through here.
     ///
     /// # Errors
     ///
-    /// The rule broken, such as `interval 500ms is below the minimum of 1s`.
+    /// The rule broken.
     pub fn new(parts: MonitorParts) -> Result<Self, RuleError> {
         let MonitorParts { id, name, interval, retries, labels, source, badges, check } = parts;
         if name.trim().is_empty() {
@@ -217,7 +193,6 @@ impl Monitor {
     }
 }
 
-/// A `[[monitor]]` table as written in `valycheck.toml`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MonitorDef {
@@ -277,7 +252,6 @@ mod tests {
         monitors.remove(0)
     }
 
-    /// The `[[monitor]]` example from `plans/PLAN.md`, verbatim.
     const PLAN_EXAMPLE: &str = r#"
 [[monitor]]
 name = "api"
@@ -326,10 +300,8 @@ check = { http = { url = "https://api.example.com/health", assert = [{ status = 
         assert!(parse_one(toml).badges);
     }
 
-    /// One monitor of every check kind, and every assertion kind.
-    ///
-    /// [`kind_index`] and [`assertion_index`] match without a wildcard, so
-    /// a new kind fails to compile there until it is added here too.
+    /// [`kind_index`] and [`assertion_index`] match without a wildcard, so a
+    /// new kind fails to compile there until it is added here too.
     const EVERY_KIND: &str = r#"
 [[monitor]]
 name = "web"
@@ -411,10 +383,8 @@ interval = "1m"
 check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "pong" } }
 "#;
 
-    /// How many kinds [`Check`] has.
     const KINDS: usize = 13;
 
-    /// `check`'s kind as a number below [`KINDS`].
     const fn kind_index(check: &Check) -> usize {
         match check {
             Check::Http(_) => 0,
@@ -433,10 +403,8 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
         }
     }
 
-    /// How many kinds [`Assertion`] has.
     const ASSERTIONS: usize = 6;
 
-    /// `assertion`'s kind as a number below [`ASSERTIONS`].
     const fn assertion_index(assertion: &Assertion) -> usize {
         match assertion {
             Assertion::Status(_) => 0,
@@ -606,7 +574,6 @@ check = { websocket = { url = "wss://example.com/ws", send = "ping", expect = "p
         assert_eq!(back, monitor.check);
     }
 
-    /// Asserts that `toml` fails to parse with an error mentioning each of `needles`.
     fn assert_rejected(toml: &str, needles: &[&str]) {
         let err = parse(toml).expect_err("should be rejected");
         for needle in needles {

@@ -4,27 +4,16 @@ use super::{Host, TlsPolicy, default_timeout};
 use crate::{Interval, RuleError};
 
 /// An SMTP server that greets with `220` and accepts `EHLO`, then `QUIT`.
-///
-/// With `tls = "starttls"` (the default) the server must offer `STARTTLS`,
-/// and the check upgrades the connection and says `EHLO` again; with
-/// `tls = "tls"` the connection is TLS from the start (SMTPS). Over TLS the
-/// certificate is verified unless `certificate = "insecure"`, its expiry is
-/// recorded, and `min_cert_days` fails the check when fewer days are left.
-///
-/// In TOML the [`SmtpSecurity`] fields (`tls`, `certificate`,
-/// `min_cert_days`) sit beside the others.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SmtpDef", into = "SmtpDef")]
 pub struct SmtpCheck {
-    /// The server's host name or IP address, also the name its certificate
-    /// is checked against.
+    /// Host name or IP address, also the name the certificate is checked against.
     pub host: Host,
     /// The port; by default 587 with STARTTLS, 465 with TLS and 25 without.
     pub port: Option<u16>,
-    /// How the connection is secured and its certificate judged; STARTTLS
-    /// with a verified certificate when left out.
+    /// How the connection is secured and its certificate judged.
     pub security: SmtpSecurity,
-    /// How long the whole conversation may take; 10 seconds when left out.
+    /// How long the whole conversation may take.
     pub timeout: Interval,
 }
 
@@ -39,12 +28,10 @@ impl SmtpCheck {
     }
 }
 
-/// How an SMTP check secures its connection and judges the server's
-/// certificate.
+/// How an SMTP check secures its connection and judges the server's certificate.
 ///
-/// It is built only through [`SmtpSecurity::new`] (or [`Default`]), so a
-/// certificate expiry check always comes with TLS. With [`SmtpTls::None`]
-/// there is no certificate, and `certificate` is not used.
+/// Built only through [`SmtpSecurity::new`] or [`Default`], so a certificate
+/// expiry check always comes with TLS.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SmtpSecurity {
     tls: SmtpTls,
@@ -53,12 +40,8 @@ pub struct SmtpSecurity {
 }
 
 impl SmtpSecurity {
-    /// The connection secured as `tls` says, the certificate treated as
-    /// `certificate` says and, when `min_cert_days` is set, required to stay
-    /// valid for that many more days.
-    ///
+    /// The connection secured as `tls` says, with an optional expiry threshold.
     /// # Errors
-    ///
     /// `min_cert_days` is set but `tls` is [`SmtpTls::None`].
     pub fn new(
         tls: SmtpTls,
@@ -83,8 +66,7 @@ impl SmtpSecurity {
         self.certificate
     }
 
-    /// The fewest days the certificate must still be valid for; `None` when
-    /// that is not checked.
+    /// The fewest days the certificate must still be valid for, if checked.
     #[must_use = "reading the expiry threshold has no effect on its own"]
     pub const fn min_cert_days(self) -> Option<u16> {
         self.min_cert_days
@@ -116,7 +98,6 @@ impl SmtpTls {
     }
 }
 
-/// An SMTP check as written: the security fields flat beside the rest.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SmtpDef {

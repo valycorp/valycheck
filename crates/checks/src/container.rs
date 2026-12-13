@@ -1,8 +1,6 @@
 //! Throwaway Docker containers for the database and MQTT checks' tests.
 //!
-//! The tests that use them are `#[ignore]`d, so `ops test` needs no Docker;
-//! `ops qa` (and so CI) runs them through `test-ignored`. Without a Docker
-//! daemon such a test is skipped, saying so, except under CI (`CI` set),
+//! Without a Docker daemon a test is skipped, except under CI (`CI` set),
 //! where that is a failure.
 
 use std::{future::Future, process::Command, time::Duration};
@@ -10,7 +8,6 @@ use std::{future::Future, process::Command, time::Duration};
 use tokio::time::{Instant, sleep};
 use valycheck_core::{Outcome, Verdict};
 
-/// How long a container may take to accept connections once started.
 const READY_WITHIN: Duration = Duration::from_secs(120);
 
 /// A running container, removed on drop.
@@ -21,9 +18,7 @@ pub(crate) struct Container {
 }
 
 impl Container {
-    /// Starts `image` with `env` and the command `args`, publishing
-    /// `port` on a free loopback port. `None` when there is no Docker
-    /// daemon and the test should be skipped.
+    /// `None` when there is no Docker daemon and the test should be skipped.
     pub(crate) fn start(image: &str, port: u16, env: &[&str], args: &[&str]) -> Option<Self> {
         if docker(&["version"]).is_err() {
             assert!(
@@ -51,7 +46,6 @@ impl Container {
 }
 
 impl Container {
-    /// Runs the command `args` inside the container; panics when it fails.
     pub(crate) fn exec(&self, args: &[&str]) {
         let mut exec = vec!["exec", self.id.as_str()];
         exec.extend(args);
@@ -65,7 +59,6 @@ impl Drop for Container {
     }
 }
 
-/// Runs `docker args`, returning its trimmed stdout or why it failed.
 fn docker(args: &[&str]) -> Result<String, String> {
     let output = Command::new("docker").args(args).output().map_err(|e| e.to_string())?;
     if output.status.success() {
@@ -75,8 +68,7 @@ fn docker(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Runs `check` until it is up, as a freshly started server takes a while
-/// to accept connections; panics with the last outcome after [`READY_WITHIN`].
+/// Runs `check` until it is up; panics with the last outcome after [`READY_WITHIN`].
 pub(crate) async fn until_up<F: Future<Output = Outcome>>(check: impl Fn() -> F) -> Outcome {
     let start = Instant::now();
     loop {

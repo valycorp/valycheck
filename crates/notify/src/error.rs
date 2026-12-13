@@ -5,40 +5,32 @@ use std::fmt;
 
 use crate::TemplateError;
 
-/// Why a [`Notifier`](crate::Notifier) did not send a notification.
-///
-/// The variant says what failed; [`SendError::is_transient`] says whether
-/// trying again may help. The `Display` text is what the notification log
-/// keeps.
+/// Why a [`Notifier`](crate::Notifier) did not send a notification; the
+/// `Display` text is what the notification log keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SendError {
-    /// A template of the receiver failed to render. The message is the
-    /// template error's own, and it is not returned again as the source.
+    /// A template of the receiver failed to render.
     Render(TemplateError),
     /// The notification names a receiver this notifier does not send for.
     UnknownReceiver(String),
     /// Nothing was sent: the message or the client could not be set up.
     Setup(String),
-    /// The receiver was not reached: the connection, TLS or the request
-    /// failed before an answer.
+    /// The receiver was not reached: connection, TLS or request failed.
     Transport(String),
     /// The receiver did not answer in time.
     Timeout(String),
     /// The receiver answered and refused the notification.
     Rejected {
-        /// What it answered, such as `HTTP 404 Not Found` and the start
-        /// of the body, or the SMTP server's reply.
+        /// What it answered, such as `HTTP 404 Not Found` and the body start.
         message: String,
-        /// Whether it may accept it later: an HTTP 5xx or 429, or an SMTP
-        /// 4xx reply.
+        /// An HTTP 5xx or 429, or an SMTP 4xx reply.
         transient: bool,
     },
 }
 
 impl SendError {
-    /// Whether the same send may pass if tried again: no answer at all, or
-    /// a refusal the receiver marks as temporary.
+    /// Whether the same send may pass if tried again.
     #[must_use]
     pub const fn is_transient(&self) -> bool {
         matches!(
@@ -61,9 +53,8 @@ impl fmt::Display for SendError {
     }
 }
 
-/// No variant has a source: [`SendError::Render`] writes the template error
-/// as its own message, which is the text the notification log keeps, so
-/// returning it as the source too would print it twice in a walked chain.
+/// No source: [`SendError::Render`] already prints the template error, so a
+/// source would print it twice in a walked chain.
 impl Error for SendError {}
 
 impl From<TemplateError> for SendError {

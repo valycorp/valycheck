@@ -9,22 +9,10 @@ use super::{
 use crate::{Interval, RuleError};
 
 /// A WebSocket connection to `url`: the upgrade handshake must succeed and,
-/// when set, `send` is sent and the first data message that comes back
-/// must contain `expect`.
+/// when set, `send` is sent and the first data message back must contain `expect`.
 ///
-/// `url` may carry a token, in its userinfo or a query parameter:
-/// [`fmt::Debug`] shows it as [`redact_url`] does, which hides both. Header
-/// values often carry one too, so [`fmt::Debug`] shows only their names;
-/// and the message sent is often the API's login, so it shows as `***`.
-///
-/// The URL and headers are set only through [`WebSocketCheck::new`],
-/// deserializing included, so the URL is always `ws://` or `wss://` with a
-/// host, every header can be sent and none replaces one of
-/// [`WebSocketCheck::HANDSHAKE_HEADERS`].
-///
-/// [`Serialize`] writes the URL, the headers and `send` in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`]).
+/// [`fmt::Debug`] hides URL tokens, header values and `send`; [`Serialize`]
+/// writes them in clear, as the store needs them.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "WebSocketDef", into = "WebSocketDef")]
 pub struct WebSocketCheck {
@@ -32,14 +20,11 @@ pub struct WebSocketCheck {
     headers: BTreeMap<String, String>,
     /// A text message to send once connected; nothing when left out.
     pub send: Option<String>,
-    /// Text the first data message from the server must contain; no message
-    /// is awaited when left out, and `""` accepts any message.
+    /// Text the first data message must contain; `""` accepts any message.
     pub expect: Option<String>,
-    /// How long connecting, the handshake and the exchange may take
-    /// together; 10 seconds when left out.
+    /// How long connecting, the handshake and the exchange may take together.
     pub timeout: Interval,
-    /// Whether to verify a `wss://` server's certificate; verified when left
-    /// out.
+    /// Whether to verify a `wss://` server's certificate.
     pub tls: TlsPolicy,
 }
 
@@ -47,23 +32,14 @@ impl WebSocketCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
 
-    /// The headers the upgrade handshake sets itself, which `headers` may
-    /// not replace (compared without case). `Host` and
-    /// `Sec-WebSocket-Protocol` may be set.
+    /// Headers the handshake sets itself, which `headers` may not replace (any case).
     pub const HANDSHAKE_HEADERS: [&str; 4] =
         ["Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version"];
 
-    /// A check that connects to `url` sending `headers` with the upgrade
-    /// request, as the HTTP check sends its own; it sends nothing, awaits no
-    /// message and has the default timeout and a verified certificate.
-    ///
+    /// A check connecting to `url` with `headers` on the upgrade request.
     /// # Errors
-    ///
-    /// `url` is not `ws://` or `wss://` or names no host (shown as
-    /// [`redact_url`] does), a header name is not an RFC 9110 token, a
-    /// header value holds a control character other than tab (the error
-    /// names the header, never its value), or a header replaces one of
-    /// [`Self::HANDSHAKE_HEADERS`].
+    /// The URL is not `ws://` or `wss://` with a host, a header is invalid, or a
+    /// header replaces one of [`Self::HANDSHAKE_HEADERS`].
     pub fn new(url: String, headers: BTreeMap<String, String>) -> Result<Self, RuleError> {
         url_scheme(&url, &["ws", "wss"])?;
         url_host(&url)?;
@@ -86,15 +62,13 @@ impl WebSocketCheck {
         &self.url
     }
 
-    /// Extra headers sent with the upgrade request; none of
-    /// [`Self::HANDSHAKE_HEADERS`].
+    /// Extra headers sent with the upgrade request.
     #[must_use = "reading the headers has no effect on its own"]
     pub const fn headers(&self) -> &BTreeMap<String, String> {
         &self.headers
     }
 }
 
-/// A WebSocket check as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WebSocketDef {

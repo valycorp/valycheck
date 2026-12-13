@@ -1,11 +1,4 @@
 //! Domain types, the health state machine and rollup maths. Pure: no I/O.
-//!
-//! The configuration types ([`Monitor`], [`Check`], [`Assertion`]) deserialize
-//! straight from `valycheck.toml` and reject unknown fields. The runtime types
-//! ([`Health`], [`Outcome`], [`Beat`]) describe what a check found; [`step()`]
-//! moves a monitor's health on each outcome, [`first_failure`] evaluates HTTP
-//! assertions and [`Rollup`] aggregates beats for charts. The scheduler
-//! broadcasts an [`Event`] for each state, beat and transition.
 #![forbid(unsafe_code)]
 
 mod assert;
