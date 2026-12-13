@@ -3508,7 +3508,6 @@ dependencies = [
  "tower-http 0.7.1",
  "tower-sessions",
  "tracing",
- "tracing-subscriber",
  "valycheck-core",
  "valycheck-notify",
  "valycheck-store",

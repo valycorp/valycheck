@@ -29,6 +29,8 @@ mod receiver;
 mod route;
 mod secret;
 mod template;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_log;
 #[cfg(test)]
 mod test_support;
 mod webhook;

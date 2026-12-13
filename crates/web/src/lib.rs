@@ -388,15 +388,13 @@ async fn healthz() -> (StatusCode, &'static str) {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::cell::RefCell;
-    use std::io;
-    use std::sync::{Arc, Mutex, Once};
-
     use tempfile::TempDir;
     use valycheck_core::{Check, Labels, Monitor, MonitorId, Source, TcpCheck};
     use valycheck_store::Store;
 
     use super::{AppState, AuthConfig};
+
+    pub use valycheck_notify::test_log::capture_logs;
 
     /// A UI monitor named `name` that checks a local TCP port.
     pub fn monitor(name: &str) -> Monitor {
@@ -419,86 +417,6 @@ pub(crate) mod test_support {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
         (AppState::new(store, AuthConfig::default()), dir)
-    }
-
-    /// What was logged on this thread, as formatted lines.
-    #[derive(Clone, Debug, Default)]
-    pub struct Logs(Arc<Mutex<Vec<u8>>>);
-
-    impl Logs {
-        pub fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
-    }
-
-    impl io::Write for Logs {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    thread_local! {
-        /// Where the log lines emitted on this thread go, while a test captures them.
-        static CAPTURE: RefCell<Option<Logs>> = const { RefCell::new(None) };
-    }
-
-    /// The writer of the global test subscriber: the calling thread's capture,
-    /// or nowhere when its test is not capturing.
-    struct ThreadLogs;
-
-    impl io::Write for ThreadLogs {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            CAPTURE.with_borrow_mut(|capture| match capture {
-                Some(logs) => logs.write(bytes),
-                None => Ok(bytes.len()),
-            })
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Stops capturing this thread's log lines when dropped.
-    pub struct CaptureGuard;
-
-    impl Drop for CaptureGuard {
-        fn drop(&mut self) {
-            CAPTURE.set(None);
-        }
-    }
-
-    /// Captures every event at `DEBUG` and above logged on this thread
-    /// (a `#[tokio::test]` runs its requests on it) while the guard lives.
-    ///
-    /// A scoped `tracing::subscriber::set_default` is not enough: while it is the
-    /// only dispatcher, tracing caches each callsite's interest as computed on
-    /// whichever thread registers the callsite first, so another test thread
-    /// reaching the same log line leaves it disabled for this one. One global
-    /// subscriber gives every thread the same interest; its writer hands each line
-    /// to the emitting thread's capture.
-    pub fn capture_logs() -> (CaptureGuard, Logs) {
-        static GLOBAL: Once = Once::new();
-        GLOBAL.call_once(|| {
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::DEBUG)
-                .with_ansi(false)
-                .with_writer(|| ThreadLogs)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("no other test in this crate sets a global subscriber");
-        });
-        // A callsite registered while the global subscriber was being set may have
-        // cached a stale `never`; recompute every interest against it.
-        tracing::callsite::rebuild_interest_cache();
-        let logs = Logs::default();
-        CAPTURE.set(Some(logs.clone()));
-        (CaptureGuard, logs)
     }
 }
 

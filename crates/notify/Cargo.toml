@@ -42,6 +42,13 @@ valycheck-store.workspace = true
 # generates that drop from the same `Zeroize` impl the tests exercise.
 zeroize = { workspace = true, features = ["derive"] }
 
+# Log capture for tests over one global subscriber (`test_log`), shared with
+# dependants' tests; only ever enabled as a dev-dependency feature.
+tracing-subscriber = { workspace = true, features = ["fmt"], optional = true }
+
+[features]
+test-util = ["dep:tracing-subscriber"]
+
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
 insta.workspace = true
