@@ -10,7 +10,7 @@
 //! them after the server has started: a page left out answers the `404`, and
 //! one that changed shows its new title and selects by its new matchers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
@@ -166,6 +166,75 @@ impl fmt::Display for InvalidStatusPage {
 }
 
 impl std::error::Error for InvalidStatusPage {}
+
+/// Status pages with unique slugs, in the order given: what
+/// [`AppState::with_status_pages`] and [`AppState::set_status_pages`]
+/// take, so two pages can never share `/status/<slug>` or its cached
+/// entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusPageSet(Vec<StatusPage>);
+
+impl StatusPageSet {
+    /// `pages`, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`DuplicateSlug`] with the first slug that two of `pages` share.
+    pub fn new(pages: Vec<StatusPage>) -> Result<Self, DuplicateSlug> {
+        let mut seen = BTreeSet::new();
+        if let Some(page) = pages.iter().find(|page| !seen.insert(page.slug())) {
+            return Err(DuplicateSlug(page.slug().clone()));
+        }
+        Ok(Self(pages))
+    }
+
+    /// The pages, in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[StatusPage] {
+        &self.0
+    }
+
+    /// The pages, in order.
+    pub fn iter(&self) -> std::slice::Iter<'_, StatusPage> {
+        self.0.iter()
+    }
+
+    /// The pages, in order.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<StatusPage> {
+        self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a StatusPageSet {
+    type Item = &'a StatusPage;
+    type IntoIter = std::slice::Iter<'a, StatusPage>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Two status pages with one slug, from [`StatusPageSet::new`]; holds the
+/// slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateSlug(Slug);
+
+impl DuplicateSlug {
+    /// The slug used more than once.
+    #[must_use]
+    pub fn slug(&self) -> &Slug {
+        &self.0
+    }
+}
+
+impl fmt::Display for DuplicateSlug {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "status page slug `{}` is used more than once", self.0)
+    }
+}
+
+impl std::error::Error for DuplicateSlug {}
 
 /// Why a string is not a [`Slug`]; holds the string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +413,10 @@ mod tests {
         toml::from_str(toml).unwrap()
     }
 
+    fn pages(pages: Vec<StatusPage>) -> StatusPageSet {
+        StatusPageSet::new(pages).unwrap()
+    }
+
     async fn get(app: axum::Router, uri: &str) -> (StatusCode, String) {
         let response = app.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
         let status = response.status();
@@ -403,6 +476,19 @@ mod tests {
         assert!(toml::from_str::<StatusPage>("slug = \"a\"\ntitle = \"A\"\nurl = \"x\"").is_err());
     }
 
+    #[test]
+    fn a_set_of_pages_refuses_a_repeated_slug() {
+        let a = page("slug = \"a\"\ntitle = \"A\"");
+        let b = page("slug = \"b\"\ntitle = \"B\"");
+        let other_a = page("slug = \"a\"\ntitle = \"Another A\"");
+        let set = pages(vec![a.clone(), b.clone()]);
+        assert_eq!(set.as_slice(), [a.clone(), b.clone()]);
+
+        let error = StatusPageSet::new(vec![a, b, other_a]).unwrap_err();
+        assert_eq!(error.slug().as_str(), "a");
+        assert_eq!(error.to_string(), "status page slug `a` is used more than once");
+    }
+
     #[tokio::test]
     async fn only_selected_monitors_are_shown_without_a_login() {
         let (state, _dir) = state().await;
@@ -426,7 +512,7 @@ mod tests {
 title = "Production"
 matchers = ["env = prod"]"#,
         );
-        let app = router(state.with_status_pages(vec![prod]));
+        let app = router(state.with_status_pages(pages(vec![prod])));
 
         let (status, html) = get(app.clone(), "/status/prod").await;
         assert_eq!(status, StatusCode::OK, "{html}");
@@ -447,7 +533,8 @@ matchers = ["env = prod"]"#,
         let (state, _dir) = state().await;
         let store = state.store.clone();
         store.insert_monitor(&monitor("first")).await.unwrap();
-        let app = router(state.with_status_pages(vec![page("slug = \"all\"\ntitle = \"All\"")]));
+        let app =
+            router(state.with_status_pages(pages(vec![page("slug = \"all\"\ntitle = \"All\"")])));
         let (_, html) = get(app.clone(), "/status/all").await;
         assert!(html.contains("first"), "{html}");
 
@@ -468,9 +555,9 @@ matchers = ["env = prod"]"#,
         let mut new_pick = monitor("new-pick").into_parts();
         new_pick.labels = Labels::from([("env".to_owned(), "staging".to_owned())]);
         store.insert_monitor(&Monitor::new(new_pick).unwrap()).await.unwrap();
-        let state = state.with_status_pages(vec![page(
+        let state = state.with_status_pages(pages(vec![page(
             "slug = \"all\"\ntitle = \"Old\"\nmatchers = [\"env = prod\"]",
-        )]);
+        )]));
         let app = router(state.clone());
         let (status, html) = get(app.clone(), "/status/all").await;
         assert_eq!(status, StatusCode::OK);
@@ -483,7 +570,7 @@ matchers = ["env = prod"]"#,
 title = "Production"
 matchers = ["env = staging"]"#,
         );
-        state.set_status_pages(vec![changed]);
+        state.set_status_pages(pages(vec![changed]));
         let (status, html) = get(app, "/status/all").await;
         assert_eq!(status, StatusCode::OK, "{html}");
         assert!(html.contains("<h1>Production</h1>"), "{html}");

@@ -53,7 +53,9 @@ pub use crate::control::{ControlError, ControlFuture, MonitorControl, SchedulerS
 pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
-pub use crate::status::{InvalidSlug, InvalidStatusPage, Slug, StatusPage};
+pub use crate::status::{
+    DuplicateSlug, InvalidSlug, InvalidStatusPage, Slug, StatusPage, StatusPageSet,
+};
 
 /// A whole value every request reads and only a reload replaces, such as a
 /// config snapshot: the status pages and the receivers.
@@ -219,13 +221,13 @@ impl AppState {
     }
 
     /// Serves `pages` under `/status/<slug>`, open to anyone; without
-    /// this there are none. Slugs are expected to be unique (the config
-    /// checks); a repeated slug serves its first page.
+    /// this there are none. Their slugs are unique: [`StatusPageSet`]
+    /// holds no two pages on one.
     ///
     /// The pages are not fixed at start: [`AppState::set_status_pages`]
     /// replaces them later, as a reload does.
     #[must_use]
-    pub fn with_status_pages(self, pages: Vec<StatusPage>) -> Self {
+    pub fn with_status_pages(self, pages: StatusPageSet) -> Self {
         self.set_status_pages(pages);
         self
     }
@@ -236,8 +238,9 @@ impl AppState {
     /// Their entries as last read are dropped with the pages they belonged
     /// to, so a page whose matchers changed shows what it selects now, and
     /// not what it selected before, for as long as they are cached.
-    pub fn set_status_pages(&self, pages: Vec<StatusPage>) {
-        self.status_pages.set(status::StatusPages { pages: pages.into(), cache: Arc::default() });
+    pub fn set_status_pages(&self, pages: StatusPageSet) {
+        let pages = pages.into_vec().into();
+        self.status_pages.set(status::StatusPages { pages, cache: Arc::default() });
     }
 
     /// `/metrics` and `/metrics/monitors` answer only requests carrying
@@ -476,7 +479,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::test_support::{capture_logs, monitor, state};
-    use super::{Receiver, StatusPage, TestFuture, TestSender, router, serve};
+    use super::{Receiver, StatusPage, StatusPageSet, TestFuture, TestSender, router, serve};
 
     async fn get(uri: &str) -> (StatusCode, String) {
         let (state, _dir) = state().await;
@@ -587,7 +590,7 @@ mod tests {
         let old = page("slug = \"old\"\ntitle = \"Old\"");
         let asked = Arc::new(Asked::default());
         let state = state
-            .with_status_pages(vec![old])
+            .with_status_pages(StatusPageSet::new(vec![old]).unwrap())
             .with_receivers(&receiver("oncall mail"))
             .with_test_sender(asked.clone());
         let cookie = super::auth::admin_cookie(&store).await;
@@ -607,7 +610,7 @@ mod tests {
 title = "Added"
 matchers = ["env = staging"]"#,
         );
-        state.set_status_pages(vec![added]);
+        state.set_status_pages(StatusPageSet::new(vec![added]).unwrap());
         state.set_receivers(&receiver("hook"));
         let (status, html) = get_with(app.clone(), "/status/old", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{html}");
