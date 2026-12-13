@@ -297,8 +297,14 @@ pub(super) mod postgres {
 
     /// `statement`, or [`crate::Error::NoAnswer`] when the database has not
     /// answered it within [`crate::ANSWER_WITHIN`].
-    async fn bounded<T>(statement: impl Future<Output = sqlx::Result<T>>) -> Result<T> {
-        crate::within(crate::ANSWER_WITHIN, statement).await
+    ///
+    /// `statement` is boxed before the returned future is built, as
+    /// `pool.begin()` alone is about 25 KB and would otherwise sit inline in
+    /// every rollup and retention future.
+    fn bounded<T>(
+        statement: impl Future<Output = sqlx::Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
+        crate::within(crate::ANSWER_WITHIN, Box::pin(statement))
     }
 
     rollup_steps!(PgConnection, PgPool);

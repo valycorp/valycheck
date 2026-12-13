@@ -274,10 +274,17 @@ impl Store {
     /// `call`, failing with [`Error::NoAnswer`] when it runs on Postgres
     /// and has no answer within [`ANSWER_WITHIN`]. Every store method that
     /// queries wraps its body in it.
-    async fn bounded<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
-        match self.pool {
-            Pool::Sqlite(_) => call.await,
-            Pool::Postgres(_) => within(self.answer_within, call).await,
+    ///
+    /// `call` is boxed before the returned future is built: a body holding
+    /// a sqlx pool's `begin()` is about 25 KB, and stored inline it would
+    /// make every store method's future, and each of its callers', as large.
+    fn bounded<T>(&self, call: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        let call = Box::pin(call);
+        async move {
+            match self.pool {
+                Pool::Sqlite(_) => call.await,
+                Pool::Postgres(_) => within(self.answer_within, call).await,
+            }
         }
     }
 
