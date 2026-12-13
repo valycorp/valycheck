@@ -110,9 +110,10 @@ fn redirect(headers: &HeaderMap, to: &str) -> Response {
     }
 }
 
-/// `422` with `page`, which shows the form again.
+/// `422` with `page`, which shows the form again. Never stored: the form
+/// holds what was typed, a check's credentials included.
 fn invalid(page: Markup) -> Response {
-    (StatusCode::UNPROCESSABLE_ENTITY, page).into_response()
+    views::no_store((StatusCode::UNPROCESSABLE_ENTITY, page))
 }
 
 fn error_flash(error: &FormError) -> Flash {
@@ -257,7 +258,7 @@ async fn update(
     let show_again = |form: &MonitorForm, error: &FormError| {
         let push_url = push_url(&state, &stored);
         let edit = Edit { id: &id, form, source: stored.source, paused, push_url };
-        views::no_store(invalid(monitor_form::edit_page(&edit, Some(&error_flash(error)))))
+        invalid(monitor_form::edit_page(&edit, Some(&error_flash(error))))
     };
     let form = match MonitorForm::from_pairs(pairs) {
         Ok(form) => form,

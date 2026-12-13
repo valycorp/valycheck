@@ -371,6 +371,8 @@ async fn invalid_forms_are_shown_again_with_the_error_and_store_nothing() {
         }
         let response = app.post_fields("/monitors/new", &fields).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+        // What was typed, credentials included, is not kept by the browser.
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store", "{message}");
         let html = body(response).await;
         let escaped = message.replace('<', "&lt;");
         assert!(html.contains(&escaped), "{message}: {html}");
@@ -386,6 +388,7 @@ async fn invalid_forms_are_shown_again_with_the_error_and_store_nothing() {
     let unknown = [("kind", "smtp"), ("name", "mail")];
     let response = app.post_fields("/monitors/new", &unknown).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     assert_eq!(app.store.monitors().await.unwrap().len(), 1);
     assert_eq!(app.control.take(), []);
