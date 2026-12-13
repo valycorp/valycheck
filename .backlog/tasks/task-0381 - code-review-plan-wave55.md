@@ -1,10 +1,10 @@
 ---
 id: TASK-0381
 title: 'code-review-plan-wave55'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:13'
-updated_date: '2026-12-13 00:13'
+updated_date: '2026-12-13 00:20'
 labels:
   - code-review-wave
 dependencies:
@@ -39,4 +39,8 @@ Store release-profile clippy large_futures from the bounded() calls added in wav
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0381
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0381
+
 <!-- SECTION:NOTES:END -->

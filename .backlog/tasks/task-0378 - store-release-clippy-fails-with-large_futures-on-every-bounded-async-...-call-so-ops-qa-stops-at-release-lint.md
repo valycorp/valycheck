@@ -1,10 +1,10 @@
 ---
 id: TASK-0378
 title: 'store: release clippy fails with large_futures on every bounded(async { ... }) call, so ops qa stops at release-lint'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:08'
-updated_date: '2026-12-13 00:13'
+updated_date: '2026-12-13 00:20'
 labels:
   - code-review-rust
   - PERF
@@ -33,6 +33,15 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 cargo clippy --release --workspace --all-targets --all-features -- -D warnings passes (Box::pin the large futures or shrink them, not a blanket allow)
-- [ ] #2 ops qa runs through every leg, including the ignored container tests
+- [x] #1 cargo clippy --release --workspace --all-targets --all-features -- -D warnings passes (Box::pin the large futures or shrink them, not a blanket allow)
+- [x] #2 ops qa runs through every leg, including the ignored container tests
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed at the two boxing points instead of at each of the 79 call sites: Store::bounded (crates/store/src/lib.rs) and rollup steps::postgres::bounded (crates/store/src/rollup/steps.rs) are now plain fns that Box::pin the wrapped future before building the returned one, so no store, rollup or caller future carries the ~25 KB sqlx begin() body inline. No allow added.
+
+cargo clippy --release --workspace --all-targets --all-features -- -D warnings: clean. ops qa (worktree, ops 0.102.0 as mise.toml pins): 10/10, including test-ignored (container tests), foundation-release, msrv-install, default-features. Under the ops 0.98.2 on PATH (mise disable_tools ops), foundation-release reports dist.allow-dirty drift against that older template; with the pinned 0.102.0 there is none.
+<!-- SECTION:NOTES:END -->
