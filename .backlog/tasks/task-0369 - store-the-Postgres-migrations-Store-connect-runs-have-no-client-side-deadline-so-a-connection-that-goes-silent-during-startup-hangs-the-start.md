@@ -1,13 +1,15 @@
 ---
 id: TASK-0369
 title: 'store: the Postgres migrations Store::connect runs have no client-side deadline, so a connection that goes silent during startup hangs the start'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:36'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - async
 dependencies: []
+parent_task_id: 'TASK-0375'
 modified_files:
   - crates/store/src/lib.rs
 priority: low

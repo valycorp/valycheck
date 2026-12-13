@@ -1,13 +1,15 @@
 ---
 id: TASK-0367
 title: 'SEC-30: a webhook receiver accepts basic_auth over an http:// URL to a remote host, sending the password in clear text'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:30'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0374'
 modified_files:
   - crates/notify/src/receiver.rs
   - crates/notify/src/webhook.rs

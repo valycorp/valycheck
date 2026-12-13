@@ -1,13 +1,15 @@
 ---
 id: TASK-0371
 title: 'SEC-21: the 422 of POST /monitors/new shows typed check credentials without Cache-Control: no-store'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:36'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0376'
 modified_files:
   - crates/web/src/manage.rs
   - crates/web/src/manage/tests.rs

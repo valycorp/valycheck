@@ -1,13 +1,15 @@
 ---
 id: TASK-0368
 title: 'store: UI monitors stored before wave 45 with a header, host or body text the core now refuses are skipped as corrupt on upgrade'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:33'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - compatibility
 dependencies: []
+parent_task_id: 'TASK-0375'
 modified_files:
   - crates/store/src/monitors.rs
   - crates/core/src/check.rs

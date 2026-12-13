@@ -1,13 +1,15 @@
 ---
 id: TASK-0370
 title: 'store: one stored bucket that does not decode fails the whole chart for its monitor and range until the bucket is pruned, or for good at the daily level'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:36'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - cognitive-load
 dependencies: []
+parent_task_id: 'TASK-0375'
 modified_files:
   - crates/store/src/rollup.rs
 priority: low

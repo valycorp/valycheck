@@ -1,13 +1,15 @@
 ---
 id: TASK-0372
 title: 'API-2: status page slug uniqueness is enforced only by the binary''s config, not by AppState::with_status_pages or set_status_pages'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:36'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - api
 dependencies: []
+parent_task_id: 'TASK-0376'
 modified_files:
   - crates/web/src/lib.rs
   - crates/web/src/status.rs

@@ -1,13 +1,15 @@
 ---
 id: TASK-0373
 title: 'CONC-8: a removed monitor''s last transition can reach the dispatcher after its resolve when the alert forwarder is behind'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:39'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - concurrency
 dependencies: []
+parent_task_id: 'TASK-0377'
 modified_files:
   - src/control.rs
   - src/app.rs

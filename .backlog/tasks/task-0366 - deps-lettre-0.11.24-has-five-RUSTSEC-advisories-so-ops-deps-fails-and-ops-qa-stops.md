@@ -1,13 +1,15 @@
 ---
 id: TASK-0366
 title: 'deps: lettre 0.11.24 has five RUSTSEC advisories, so ops deps fails and ops qa stops'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-12 23:29'
+updated_date: '2026-12-13 00:01'
 labels:
   - code-review-rust
   - security
 dependencies: []
+parent_task_id: 'TASK-0374'
 modified_files:
   - Cargo.toml
   - Cargo.lock
