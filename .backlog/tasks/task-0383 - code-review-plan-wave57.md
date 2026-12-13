@@ -1,10 +1,10 @@
 ---
 id: TASK-0383
 title: 'code-review-plan-wave57'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:13'
-updated_date: '2026-12-13 00:13'
+updated_date: '2026-12-13 00:18'
 labels:
   - code-review-wave
 dependencies:
@@ -38,4 +38,8 @@ Delete a stored monitor that no longer loads
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0383
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0383
+
 <!-- SECTION:NOTES:END -->
