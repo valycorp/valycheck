@@ -388,12 +388,11 @@ async fn healthz() -> (StatusCode, &'static str) {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::cell::RefCell;
     use std::io;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Once};
 
     use tempfile::TempDir;
-    use tracing::subscriber::DefaultGuard;
-    use tracing_subscriber::fmt::MakeWriter;
     use valycheck_core::{Check, Labels, Monitor, MonitorId, Source, TcpCheck};
     use valycheck_store::Store;
 
@@ -443,24 +442,63 @@ pub(crate) mod test_support {
         }
     }
 
-    impl MakeWriter<'_> for Logs {
-        type Writer = Self;
+    thread_local! {
+        /// Where the log lines emitted on this thread go, while a test captures them.
+        static CAPTURE: RefCell<Option<Logs>> = const { RefCell::new(None) };
+    }
 
-        fn make_writer(&self) -> Self::Writer {
-            self.clone()
+    /// The writer of the global test subscriber: the calling thread's capture,
+    /// or nowhere when its test is not capturing.
+    struct ThreadLogs;
+
+    impl io::Write for ThreadLogs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            CAPTURE.with_borrow_mut(|capture| match capture {
+                Some(logs) => logs.write(bytes),
+                None => Ok(bytes.len()),
+            })
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Stops capturing this thread's log lines when dropped.
+    pub struct CaptureGuard;
+
+    impl Drop for CaptureGuard {
+        fn drop(&mut self) {
+            CAPTURE.set(None);
         }
     }
 
     /// Captures every event at `DEBUG` and above logged on this thread
     /// (a `#[tokio::test]` runs its requests on it) while the guard lives.
-    pub fn capture_logs() -> (DefaultGuard, Logs) {
+    ///
+    /// A scoped `tracing::subscriber::set_default` is not enough: while it is the
+    /// only dispatcher, tracing caches each callsite's interest as computed on
+    /// whichever thread registers the callsite first, so another test thread
+    /// reaching the same log line leaves it disabled for this one. One global
+    /// subscriber gives every thread the same interest; its writer hands each line
+    /// to the emitting thread's capture.
+    pub fn capture_logs() -> (CaptureGuard, Logs) {
+        static GLOBAL: Once = Once::new();
+        GLOBAL.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_ansi(false)
+                .with_writer(|| ThreadLogs)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("no other test in this crate sets a global subscriber");
+        });
+        // A callsite registered while the global subscriber was being set may have
+        // cached a stale `never`; recompute every interest against it.
+        tracing::callsite::rebuild_interest_cache();
         let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer(logs.clone())
-            .finish();
-        (tracing::subscriber::set_default(subscriber), logs)
+        CAPTURE.set(Some(logs.clone()));
+        (CaptureGuard, logs)
     }
 }
 
