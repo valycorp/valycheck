@@ -1,10 +1,10 @@
 ---
 id: TASK-0391
 title: 'code-review-plan-wave60'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 16:33'
-updated_date: '2026-12-13 16:33'
+updated_date: '2026-12-13 16:48'
 labels:
   - code-review-wave
 dependencies:
@@ -89,4 +89,8 @@ code-review-plan-wave60
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0391
+Worktree: /home/rsvalerio/projects/.wave-TASK-0391
+
 <!-- SECTION:NOTES:END -->
