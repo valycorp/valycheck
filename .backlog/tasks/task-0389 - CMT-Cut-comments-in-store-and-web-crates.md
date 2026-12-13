@@ -4,7 +4,7 @@ title: 'CMT: Cut comments in store and web crates'
 status: Done
 assignee: []
 created_date: '2026-12-13 16:33'
-updated_date: '2026-12-13 16:46'
+updated_date: '2026-12-13 16:48'
 labels:
   - comments
   - cleanup
@@ -155,3 +155,9 @@ operator prose. Measure with `comment-cleanup`'s `scripts/comments.py measure <p
 - [x] #4 The repo's gate passes
 
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Comment lines 2834 -> 1249 (56% cut) across the 59 files; comments.py check-diff ok; ops verify passed pre-merge and on integration. crates/web/src/tokens/tests.rs left unchanged (5 lines, each explains test setup). Four field docs kept in crates/store/src/error.rs so rustfmt keeps the variant layout.
+<!-- SECTION:NOTES:END -->
