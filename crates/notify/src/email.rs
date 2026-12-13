@@ -158,7 +158,7 @@ impl TryFrom<SmtpDef> for Smtp {
 
 /// Whether `host` names this machine: `localhost` or a loopback address,
 /// IPv6 with or without brackets.
-fn is_loopback(host: &str) -> bool {
+pub(crate) fn is_loopback(host: &str) -> bool {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     host.eq_ignore_ascii_case("localhost")
         || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
