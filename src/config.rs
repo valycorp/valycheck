@@ -1,10 +1,4 @@
 //! Runtime settings (flags and `VALYCHECK_*` variables) and `valycheck.toml`.
-//!
-//! [`Settings`] is parsed once by clap: a flag wins over its environment
-//! variable, which wins over the default. [`FileConfig`] is `valycheck.toml`,
-//! parsed into the core types and validated as a whole by [`FileConfig::load`].
-//! On SIGHUP the caller runs [`reload`], which swaps the config only when the
-//! new file is valid and returns the [`Diff`] for the scheduler to apply.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,7 +22,6 @@ use valycheck_store::{Database, PostgresUrl};
 use valycheck_web::{BaseUrl, StatusPage, StatusPageSet};
 use zeroize::Zeroizing;
 
-/// The SQLite database file, inside the data directory.
 pub const DB_FILE: &str = "valycheck.db";
 
 /// What valycheck runs with: every flag also reads a `VALYCHECK_*` variable.
@@ -116,7 +109,6 @@ pub enum Command {
     },
 }
 
-/// `valycheck admin ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum AdminCommand {
     /// Set the admin's password, read as one line from standard input, and
@@ -132,16 +124,12 @@ pub enum AdminCommand {
     DisableTotp,
 }
 
-/// A value kept out of logs and debug output, such as a token.
-///
-/// The text is zeroed when the last handle to it drops. clap requires every
-/// value it parses to be `Clone`, so a `Secret` is, but a clone shares the one
-/// zeroed buffer rather than copying the text.
+/// A value kept out of logs and debug output, zeroed when the last handle drops; clones
+/// share the one buffer (clap needs `Clone`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(Arc<Zeroizing<String>>);
 
 impl Secret {
-    /// The secret itself.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -167,8 +155,7 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Parses a [`Secret`] without repeating it in the error, as clap's own
-/// message would: a rejected token is, but for a stray space, the real one.
+/// Parses a [`Secret`] without echoing it in the error, as clap's own message would.
 #[derive(Debug, Clone, Copy)]
 struct SecretParser;
 
@@ -192,8 +179,7 @@ impl clap::builder::TypedValueParser for SecretParser {
     }
 }
 
-/// Parses `--database-url` without repeating it in the error, as clap's
-/// own message would: the URL may hold a password.
+/// Parses `--database-url` without echoing it in the error: the URL may hold a password.
 #[derive(Debug, Clone, Copy)]
 struct PostgresUrlParser;
 
@@ -217,7 +203,6 @@ impl clap::builder::TypedValueParser for PostgresUrlParser {
     }
 }
 
-/// `e` followed by each of its sources, `: `-separated.
 fn with_causes(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut source = e.source();
@@ -230,21 +215,18 @@ fn with_causes(e: &dyn std::error::Error) -> String {
 }
 
 impl Settings {
-    /// The database the store lives in: Postgres when a URL is set, else
-    /// the SQLite file in the data directory.
+    /// Postgres when a URL is set, else the SQLite file in the data directory.
     pub fn database(&self) -> Database {
         self.database_url
             .clone()
             .map_or_else(|| Database::Sqlite(self.data_dir.join(DB_FILE)), Database::Postgres)
     }
 
-    /// Loads the file named by [`Settings::config`], or an empty config when
-    /// none is named.
+    /// Loads [`Settings::config`], or an empty config when none is named.
     pub fn load_file(&self) -> Result<FileConfig, ConfigError> {
         self.config.as_deref().map_or_else(|| Ok(FileConfig::default()), FileConfig::load)
     }
 
-    /// The effective settings and file monitors, one `key = value` per line.
     pub fn summary(&self, file: &FileConfig) -> String {
         let none = || "(none)".to_owned();
         let names: Vec<&str> = file.monitors.iter().map(Monitor::name).collect();
@@ -285,13 +267,11 @@ impl Settings {
     }
 }
 
-/// A log filter, such as `info` or `valycheck=debug,warn`, checked when
-/// parsed so an invalid one fails argument parsing and `--check-config`.
+/// A log filter, validated on parse so an invalid one fails `--check-config`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogFilter(String);
 
 impl LogFilter {
-    /// The filter for the log subscriber.
     pub fn env_filter(&self) -> EnvFilter {
         // Checked by `from_str`, so no directive is dropped here.
         EnvFilter::new(&self.0)
@@ -321,7 +301,6 @@ pub struct Retention {
 }
 
 impl Retention {
-    /// The length of time as a [`Duration`].
     pub const fn as_duration(&self) -> Duration {
         self.duration
     }
@@ -362,16 +341,13 @@ pub struct BackupSettings {
     pub backup_keep: NonZero<usize>,
 }
 
-/// How often scheduled backups run: a duration of at least a minute, so
-/// two backups never share a file name.
+/// How often scheduled backups run: at least a minute, so no two share a file name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Every(Retention);
 
 impl Every {
-    /// The shortest interval.
     const MIN: Duration = Duration::from_mins(1);
 
-    /// The length of time as a [`Duration`].
     pub const fn as_duration(&self) -> Duration {
         self.0.as_duration()
     }
@@ -395,24 +371,17 @@ impl fmt::Display for Every {
     }
 }
 
-/// `valycheck.toml`: the monitors, receivers, routes, SMTP server, status
-/// pages and maintenance windows declared as code.
+/// `valycheck.toml`: monitors, alerting, SMTP, status pages and maintenance windows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
-    /// The `[[monitor]]` tables, in file order, all [`Source::File`].
     pub monitors: Vec<Monitor>,
-    /// The `[[receiver]]` and `[[route]]` tables, validated together.
     pub alerting: Alerting,
-    /// The `[smtp]` table, which every email receiver sends through; there
-    /// is one whenever there is an email receiver.
+    /// The `[smtp]` table; present whenever there is an email receiver.
     pub smtp: Option<Smtp>,
-    /// The `[[status_page]]` tables, in file order, with unique slugs.
     pub status_pages: StatusPageSet,
-    /// The `[[maintenance]]` tables, in file order, with unique names.
     pub maintenance: Windows,
 }
 
-/// The file as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileDef {
@@ -430,26 +399,22 @@ struct FileDef {
 }
 
 impl FileConfig {
-    /// Reads, parses and validates the file at `path`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path);
         Self::from_read(path, text)
     }
 
-    /// [`Self::load`] for async callers: reads the file without blocking
-    /// the runtime.
+    /// [`Self::load`] without blocking the runtime.
     pub async fn read(path: &Path) -> Result<Self, ConfigError> {
         let text = tokio::fs::read_to_string(path).await;
         Self::from_read(path, text)
     }
 
-    /// Parses and validates `text`, read from `path`.
     fn from_read(path: &Path, text: std::io::Result<String>) -> Result<Self, ConfigError> {
         let text = text.map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
         Self::parse(&text).map_err(|reason| ConfigError::Invalid { path: path.to_owned(), reason })
     }
 
-    /// Parses and validates the text of a `valycheck.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let def: FileDef = toml::from_str(text).map_err(|e| toml_error(text, &e))?;
         let alerting = Alerting::new(def.receiver, def.route).map_err(|e| e.to_string())?;
@@ -464,7 +429,6 @@ impl FileConfig {
         Ok(config)
     }
 
-    /// Checks the rules no single monitor can check on its own.
     fn validate(&self) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for monitor in &self.monitors {
@@ -494,16 +458,12 @@ impl FileConfig {
 /// Why `valycheck.toml` could not be loaded.
 #[derive(Debug)]
 pub enum ConfigError {
-    /// The file could not be read.
     Read {
         /// The file.
         path: PathBuf,
-        /// The underlying error.
         source: io::Error,
     },
-    /// The file does not parse, or breaks a rule.
     Invalid {
-        /// The file.
         path: PathBuf,
         /// What is wrong and where.
         reason: String,
@@ -520,8 +480,7 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {
-    /// Nothing: each message carries its cause already, so a printer
-    /// walking the chain would only say it twice.
+    /// Each message carries its cause already; a chain printer would say it twice.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Read { .. } | Self::Invalid { .. } => None,
@@ -532,23 +491,18 @@ impl std::error::Error for ConfigError {
 /// How the file monitors changed between two configs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diff {
-    /// Monitors that are new, in the new file's order.
     pub added: Vec<Monitor>,
-    /// Monitors whose definition changed, in the new file's order.
     pub changed: Vec<Monitor>,
-    /// Monitors that are gone, by id.
     pub removed: Vec<MonitorId>,
 }
 
 impl Diff {
-    /// Whether nothing changed.
     pub const fn is_empty(&self) -> bool {
         self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
     }
 }
 
-/// The [`Source::File`] monitors added, changed and removed going from
-/// `old` to `new`, matched by id. Other monitors are ignored.
+/// The [`Source::File`] monitors added, changed and removed from `old` to `new`, by id.
 pub fn diff(old: &[Monitor], new: &[Monitor]) -> Diff {
     let file = |monitors: &[Monitor]| -> Vec<Monitor> {
         monitors.iter().filter(|m| m.source == Source::File).cloned().collect()
@@ -569,10 +523,7 @@ pub fn diff(old: &[Monitor], new: &[Monitor]) -> Diff {
     out
 }
 
-/// Reloads the file at `path` into `current` and returns what changed.
-///
-/// When the file is unreadable or invalid, `current` is left as it was and
-/// the error is returned for the caller to log.
+/// Reloads `path` into `current` and returns what changed; on error `current` is unchanged.
 pub async fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, ConfigError> {
     let next = FileConfig::read(path).await?;
     let changes = diff(&current.monitors, &next.monitors);
@@ -580,9 +531,8 @@ pub async fn reload(current: &mut FileConfig, path: &Path) -> Result<Diff, Confi
     Ok(changes)
 }
 
-/// `e` as its line, column, the key it points at and its message. toml's own
-/// rendering quotes the whole source line, which can hold a URL's password or
-/// token; this keeps the pointer and leaves the values out.
+/// `e` as its line, column, key and message, without toml's quoted source line, which
+/// can hold a password or token.
 fn toml_error(text: &str, e: &toml::de::Error) -> String {
     let Some(start) = e.span().map(|span| span.start) else {
         return e.message().to_owned();

@@ -1,9 +1,4 @@
 //! Opening the store, for the monitor and for the commands that work on it.
-//!
-//! [`open_store`] opens the store the settings name, creating it if need be;
-//! [`open_existing_sqlite`] opens a SQLite database that must already exist.
-//! Only [`crate::config`] is imported here, so every other module may use
-//! these without a cycle.
 
 use std::{error::Error, path::Path};
 
@@ -11,8 +6,7 @@ use valycheck_store::{Database, Store};
 
 use crate::config::Settings;
 
-/// Opens the store `settings` name, creating the data directory for a
-/// SQLite file first.
+/// Opens the store `settings` name, creating the SQLite data directory first.
 ///
 /// # Errors
 ///
@@ -28,14 +22,12 @@ pub async fn open_store(settings: &Settings) -> Result<Store, Box<dyn Error>> {
     Ok(Store::connect(&database).await?)
 }
 
-/// Opens the SQLite database at `path` for a command that works on an
-/// existing one: the open itself fails on a missing file instead of
-/// creating it, so no separate existence check can race it.
+/// Opens the existing SQLite database at `path`; the open fails on a missing file, so no
+/// existence check can race it.
 ///
 /// # Errors
 ///
-/// When there is no database at `path`, `path` cannot be inspected (the
-/// I/O error is named), or the store cannot be opened.
+/// When there is no database at `path`, it cannot be inspected, or the open fails.
 pub async fn open_existing_sqlite(path: &Path) -> Result<Store, Box<dyn Error>> {
     let opened = Store::open_existing(path).await;
     // Only explains a failed open; nothing is opened on what it finds.
@@ -74,8 +66,7 @@ mod tests {
         assert!(err.contains("no database"), "{err}");
         assert!(!missing.exists());
 
-        // Under a regular file the path cannot be inspected: that is said,
-        // not reported as a missing database.
+        // Under a regular file the path cannot be inspected, which is not a missing database.
         let not_a_dir = tmp.path().join("file");
         std::fs::write(&not_a_dir, "").unwrap();
         let err = open_existing_sqlite(&not_a_dir.join(DB_FILE)).await.unwrap_err().to_string();

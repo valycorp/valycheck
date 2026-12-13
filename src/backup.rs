@@ -1,12 +1,4 @@
 //! Backups: `valycheck backup <path>` and the scheduled backup job.
-//!
-//! Both copy the live database with [`Store::backup`], so neither stops the
-//! monitor. Scheduled backups are off unless `VALYCHECK_BACKUP_INTERVAL` is
-//! set; they go to `<data_dir>/backups` as `valycheck-<UTC time>.db`, and
-//! after each one only the newest `VALYCHECK_BACKUP_KEEP` are kept.
-//!
-//! Both are for the SQLite store only: a Postgres store is backed up with
-//! Postgres's own tools (`pg_dump`), so both refuse one up front.
 
 use std::{
     error::Error,
@@ -23,28 +15,23 @@ use valycheck_store::{Database, Store};
 
 use crate::{config::Settings, store::open_existing_sqlite};
 
-/// Why backups are refused with a Postgres store.
 const NOT_POSTGRES: &str = "backups are made of the SQLite store only; \
                             back up a Postgres store with pg_dump";
 
-/// The scheduled backups' directory, inside the data directory.
 pub const DIR: &str = "backups";
 
-/// A scheduled backup's file name is `PREFIX`, its UTC time in `TIME`
-/// format, then `SUFFIX`, so names sort by time.
+/// Scheduled backup names are `PREFIX`, UTC time in `TIME` format, `SUFFIX`: they sort by time.
 const PREFIX: &str = "valycheck-";
 const TIME: &str = "%Y%m%dT%H%M%SZ";
 const SUFFIX: &str = ".db";
 /// What [`Store::backup`] appends to a backup's name while writing it.
 const PARTIAL: &str = ".partial";
 
-/// Runs `valycheck backup <dest>`: copies the SQLite database to `dest`,
-/// which must not exist.
+/// Runs `valycheck backup <dest>`; `dest` must not exist yet.
 ///
 /// # Errors
 ///
-/// When the store is Postgres, there is no SQLite database, it cannot be
-/// opened, or the backup fails.
+/// When the store is Postgres or the backup fails.
 #[tokio::main(flavor = "current_thread")]
 pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>> {
     let Database::Sqlite(db) = database else {
@@ -56,8 +43,7 @@ pub async fn once(database: &Database, dest: &Path) -> Result<(), Box<dyn Error>
     Ok(result?)
 }
 
-/// Refuses scheduled backups of a Postgres store, at startup rather than
-/// as a failure every interval.
+/// Refuses scheduled backups of a Postgres store at startup, not every interval.
 ///
 /// # Errors
 ///
@@ -71,8 +57,7 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     }
 }
 
-/// The scheduled backups job when `settings` asks for one, for the caller
-/// to run and join; it stops on `shutdown`.
+/// The scheduled backups job, when `settings` asks for one; it stops on `shutdown`.
 pub fn job(
     settings: &Settings,
     store: &Store,
@@ -85,14 +70,9 @@ pub fn job(
     Some(scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone()))
 }
 
-/// Backs up into `dir` every `every`, keeping the newest `keep`, until
-/// `shutdown`. The first one is due `every` after the newest scheduled
-/// backup already in `dir` (at once when there is none), not after the
-/// process started, so a process restarted more often than `every` still
-/// backs up every `every`. A backup cut short by shutdown
-/// leaves nothing: [`Store::backup`] removes its `.partial` file when it is
-/// dropped. Only a process that dies without running that, such as on a
-/// `SIGKILL`, leaves one, and the next run's rotation deletes those.
+/// Backs up into `dir` every `every`, keeping the newest `keep`, until `shutdown`. The first
+/// backup is due `every` after the newest existing backup, so frequent restarts still back up; an
+/// interrupted one leaves only a `.partial` file that the next rotation deletes.
 async fn scheduled(
     store: Store,
     dir: PathBuf,
@@ -119,18 +99,14 @@ async fn scheduled(
     }
 }
 
-/// How long after `now` the first scheduled backup is due: `every` after
-/// `newest`, the newest scheduled backup's time, or at once when there is
-/// none or it is older than that. One stamped in the future, by a clock
-/// that was ahead, counts as made now.
+/// How long after `now` the first backup is due: `every` after `newest`, or at once when
+/// there is none or it is older; one stamped in the future counts as made now.
 fn first_due(newest: Option<Timestamp>, every: Duration, now: Timestamp) -> Duration {
     let Some(newest) = newest else { return Duration::ZERO };
     let age = Duration::try_from(now.duration_since(newest)).unwrap_or(Duration::ZERO);
     every.saturating_sub(age)
 }
 
-/// The time of the newest scheduled backup in `dir`, if any; a directory
-/// that cannot be read has none (the backup will create or report it).
 async fn newest_backup(dir: &Path) -> Option<Timestamp> {
     let mut entries = tokio::fs::read_dir(dir).await.ok()?;
     let mut newest = None;
@@ -141,8 +117,6 @@ async fn newest_backup(dir: &Path) -> Option<Timestamp> {
     newest
 }
 
-/// One backup at `now`, then the rotation; a failure is logged and the
-/// next run tries again.
 async fn run_once(store: &Store, dir: &Path, keep: NonZero<usize>, now: Timestamp) {
     match backup_into(store, dir, now).await {
         Ok(path) => tracing::info!(path = %path.display(), "backed up"),
@@ -158,7 +132,6 @@ async fn run_once(store: &Store, dir: &Path, keep: NonZero<usize>, now: Timestam
     }
 }
 
-/// Backs up into a new file in `dir` named for `now`.
 async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBuf, Box<dyn Error>> {
     tokio::fs::create_dir_all(dir)
         .await
@@ -168,9 +141,7 @@ async fn backup_into(store: &Store, dir: &Path, now: Timestamp) -> Result<PathBu
     Ok(path)
 }
 
-/// Deletes all but the newest `keep` scheduled backups in `dir`, and any
-/// `.partial` one left by an interrupted run; returns how many it deleted.
-/// Other files are left alone.
+/// Deletes all but the newest `keep` backups in `dir`, and stale `.partial` ones; returns how many.
 async fn rotate(dir: &Path, keep: NonZero<usize>) -> Result<usize, String> {
     let unreadable =
         |e: io::Error| format!("cannot read the backup directory {}: {e}", dir.display());
@@ -196,31 +167,25 @@ async fn rotate(dir: &Path, keep: NonZero<usize>) -> Result<usize, String> {
     Ok(doomed.len())
 }
 
-/// Whether `name` is the copy of an unfinished scheduled backup: the
-/// backup's name, a tag the store adds so concurrent runs never share one,
-/// and `PARTIAL` (`<backup>.<tag>.partial`). The untagged
-/// `<backup>.partial` that older versions left is one too.
+/// Whether `name` is an unfinished backup, `<backup>.<tag>.partial`, the tag keeping
+/// concurrent runs apart; the untagged `<backup>.partial` counts too.
 fn is_partial(name: &str) -> bool {
     name.strip_suffix(PARTIAL).is_some_and(|rest| {
         is_backup(rest) || rest.rsplit_once('.').is_some_and(|(backup, _tag)| is_backup(backup))
     })
 }
 
-/// Whether `name` is a scheduled backup's file name.
 fn is_backup(name: &str) -> bool {
     backup_time(name).is_some()
 }
 
-/// The UTC time in a scheduled backup's file name `name`, or `None` when
-/// it is not one.
 fn backup_time(name: &str) -> Option<Timestamp> {
     let time = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     let datetime = jiff::fmt::strtime::parse(TIME, time).ok()?.to_datetime().ok()?;
     jiff::tz::TimeZone::UTC.to_timestamp(datetime).ok()
 }
 
-/// The backup names to delete so the newest `keep` remain: the oldest,
-/// since names sort by time.
+/// The names to delete so the newest `keep` remain; names sort by time.
 fn expired(mut names: Vec<String>, keep: NonZero<usize>) -> Vec<String> {
     names.sort_unstable();
     names.truncate(names.len().saturating_sub(keep.get()));
@@ -361,7 +326,6 @@ mod tests {
         assert_eq!(backup_time("valycheck-latest.db"), None);
     }
 
-    /// The scheduled backups in `dir`, by name.
     fn backups_in(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -372,9 +336,6 @@ mod tests {
         names
     }
 
-    /// Runs the job over `dir` holding one scheduled backup made `ago`,
-    /// for at most `within` or until a new backup appears; returns the
-    /// backups then in `dir`.
     async fn after_restart(ago: Duration, every: Duration, within: Duration) -> Vec<String> {
         let data = tempfile::tempdir().unwrap();
         let store = Store::open(&data.path().join(DB_FILE)).await.unwrap();
@@ -399,8 +360,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restart_backs_up_at_once_when_the_newest_backup_is_older_than_the_interval() {
-        // Restarted every few seconds with a daily interval: the old process
-        // never reached its first tick, but this one backs up at once.
+        // Restarted often with a daily interval: this process backs up at once.
         let day = Duration::from_hours(24);
         let backups = after_restart(Duration::from_hours(25), day, Duration::from_secs(10)).await;
         assert_eq!(backups.len(), 2, "{backups:?}");

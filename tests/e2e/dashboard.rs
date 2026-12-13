@@ -1,6 +1,5 @@
-//! The dashboard driven the way a browser drives it: plain HTML forms and
-//! htmx requests over HTTP, with the session cookie carried along, against
-//! the real binary watching a local HTTP fixture.
+//! The dashboard driven as a browser drives it, plain HTML forms and htmx requests with the
+//! session cookie, against the real binary watching a local HTTP fixture.
 
 use std::net::SocketAddr;
 
@@ -28,7 +27,6 @@ impl Browser {
         Self { addr, origin: format!("http://{addr}"), cookie: None }
     }
 
-    /// Sends a request with the cookie, and keeps the one the answer sets.
     async fn send(
         &mut self,
         method: &str,
@@ -52,14 +50,12 @@ impl Browser {
         self.send("GET", path, &[], "").await
     }
 
-    /// A form post, as a browser submits a page's form.
     async fn submit(&mut self, path: &str, form: &[(&str, &str)]) -> Response {
         let origin = self.origin.clone();
         let headers = [("Origin", origin.as_str()), ("Content-Type", FORM)];
         self.send("POST", path, &headers, &encode(form)).await
     }
 
-    /// A post made by htmx (`hx-post`).
     async fn htmx(&mut self, path: &str) -> Response {
         self.send("POST", path, &[("HX-Request", "true"), ("Content-Type", FORM)], "").await
     }
@@ -67,7 +63,6 @@ impl Browser {
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
-/// `form` as `application/x-www-form-urlencoded`.
 fn encode(form: &[(&str, &str)]) -> String {
     let escape = |text: &str| {
         text.bytes()
@@ -83,20 +78,17 @@ fn encode(form: &[(&str, &str)]) -> String {
     form.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect::<Vec<_>>().join("&")
 }
 
-/// Asserts a `303` to `to` and returns the response.
 #[track_caller]
 fn assert_redirect(response: &Response, to: &str) {
     assert_eq!(response.status, 303, "{response:?}");
     assert_eq!(response.header("location"), Some(to), "{response:?}");
 }
 
-/// The status pill's text in the list row of the monitor called `name`.
 fn list_status(list: &str, name: &str) -> Option<String> {
     let row = list.split("<tr ").find(|row| row.contains(&format!(">{name}</a>")))?;
     pill_text(row)
 }
 
-/// The text of the first status pill in `html`.
 fn pill_text(html: &str) -> Option<String> {
     let pill = html.split("class=\"badge badge-").nth(1)?;
     let text = pill.split_once('>')?.1.split_once('<')?.0;
@@ -117,7 +109,6 @@ async fn wait_for_status(browser: &mut Browser, path: &str, want: &str) {
     .await;
 }
 
-/// Sets up the admin on the first run, then logs out and in again.
 async fn first_run_and_login(browser: &mut Browser) {
     assert_redirect(&browser.get("/").await, "/login");
     assert_redirect(&browser.get("/login").await, "/setup");
@@ -141,8 +132,6 @@ async fn first_run_and_login(browser: &mut Browser) {
     assert!(list.body.contains("No monitors yet."), "{}", list.body);
 }
 
-/// Fills in the new monitor form for an HTTP check of `url` and submits
-/// it; returns the monitor's path.
 async fn create_monitor(browser: &mut Browser, url: &str) -> String {
     let page = browser.get("/monitors/new").await;
     assert_eq!(page.status, 200, "{page:?}");

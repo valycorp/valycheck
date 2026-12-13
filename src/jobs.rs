@@ -8,13 +8,10 @@ use tokio_util::sync::CancellationToken;
 use valycheck_store::Store;
 use valycheck_web::Metrics;
 
-/// How often beats are rolled up and old data pruned.
 const EVERY: Duration = Duration::from_mins(1);
 
-/// Rolls beats up and prunes past `retention` now and then every minute,
-/// until `shutdown`. Both steps are idempotent, so a run cut short by
-/// shutdown loses nothing: its open transaction rolls back and the next start
-/// picks up at the watermarks.
+/// Rolls beats up and prunes past `retention` every minute until `shutdown`. Both steps are
+/// idempotent, so a run cut short resumes at the watermarks.
 pub async fn upkeep(
     store: Store,
     retention: Duration,
@@ -35,8 +32,6 @@ pub async fn upkeep(
     }
 }
 
-/// One rollup then one prune at `now`; a failure is logged and the next
-/// run tries again.
 async fn run_once(store: &Store, retention: Duration, metrics: &Metrics, now: Timestamp) {
     let started = Instant::now();
     let rolled = store.roll_up(now).await;

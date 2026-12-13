@@ -22,10 +22,8 @@ use valycheck_store::Store;
 
 /// An upper bound for every wait.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// How often a condition is polled.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Polls `probe` until it yields a value, for at most [`PATIENCE`].
 pub async fn eventually<T>(what: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> T {
     let wait = async {
         loop {
@@ -38,20 +36,17 @@ pub async fn eventually<T>(what: &str, mut probe: impl AsyncFnMut() -> Option<T>
     timeout(PATIENCE, wait).await.unwrap_or_else(|_| panic!("timed out waiting for {what}"))
 }
 
-/// A `[[monitor]]` table checked every second.
 pub fn monitor(name: &str, retries: u8, check: &str) -> String {
     format!(
         "[[monitor]]\nname = \"{name}\"\ninterval = \"1s\"\nretries = {retries}\ncheck = {check}\n\n"
     )
 }
 
-/// A temporary directory with the data directory and `valycheck.toml`.
 pub struct Sandbox {
     dir: TempDir,
 }
 
 impl Sandbox {
-    /// A sandbox whose `valycheck.toml` is `config`.
     pub fn new(config: &str) -> Self {
         let sandbox = Self { dir: tempfile::tempdir().unwrap() };
         sandbox.write_config(config);
@@ -70,8 +65,7 @@ impl Sandbox {
         fs::write(self.config(), config).unwrap();
     }
 
-    /// The binary with every `VALYCHECK_*` variable of the test's own
-    /// environment removed and the sandbox's set.
+    /// The binary with the test's `VALYCHECK_*` variables cleared and the sandbox's set.
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_valycheck"));
         for (var, _) in std::env::vars().filter(|(var, _)| var.starts_with("VALYCHECK_")) {
@@ -89,15 +83,13 @@ impl Sandbox {
 /// A running `valycheck`, killed on drop if it was not stopped.
 pub struct Valycheck {
     child: Child,
-    /// Where its web server listens.
     pub addr: SocketAddr,
     output: Arc<Mutex<Vec<String>>>,
     sandbox: Sandbox,
 }
 
 impl Valycheck {
-    /// Starts the binary in `sandbox` with `env` on top, and waits until it
-    /// listens.
+    /// Starts the binary in `sandbox` with `env` on top; returns once it listens.
     pub async fn start(sandbox: Sandbox, env: &[(&str, &str)]) -> Self {
         let mut child = sandbox
             .command()
@@ -120,22 +112,18 @@ impl Valycheck {
         app
     }
 
-    /// The sandbox it runs in.
     pub const fn sandbox(&self) -> &Sandbox {
         &self.sandbox
     }
 
-    /// Every line it printed so far, stdout and stderr.
     pub fn lines(&self) -> Vec<String> {
         self.output.lock().unwrap().clone()
     }
 
-    /// Its database, opened alongside it.
     pub async fn store(&self) -> Store {
         Store::open(&self.sandbox.data_dir().join("valycheck.db")).await.unwrap()
     }
 
-    /// Sends it `signal`, such as `"HUP"`.
     pub fn signal(&self, signal: &str) {
         let status = Command::new("kill")
             .arg(format!("-{signal}"))
@@ -145,7 +133,6 @@ impl Valycheck {
         assert!(status.success(), "kill -{signal} failed");
     }
 
-    /// Stops it with SIGTERM and asserts that it exits cleanly.
     pub async fn stop(&mut self) {
         self.signal("TERM");
         let status: ExitStatus =
@@ -153,15 +140,12 @@ impl Valycheck {
         assert!(status.success(), "valycheck exited with {status}");
     }
 
-    /// The transitions it logged for `monitor`, as health kinds.
     pub fn transitions(&self, monitor: &str) -> Vec<(String, String)> {
         self.lines().iter().filter_map(|line| transition_in(line, monitor)).collect()
     }
 
-    /// Waits for one beat more than `healths` and asserts that the first
-    /// beats of `monitor` had `healths` (as kinds: Up, Pending, Down), that
-    /// the transitions logged start with `transitions`, and that the
-    /// transitions logged so far are the ones the stored beats imply.
+    /// Waits for one beat more than `healths`, asserts the first beats of `monitor` had `healths`,
+    /// the logged transitions start with `transitions` and match the stored beats.
     /// Returns the stored beats, oldest first.
     pub async fn expect(
         &self,
@@ -200,7 +184,6 @@ impl Drop for Valycheck {
     }
 }
 
-/// One line per beat: its health and verdict.
 fn describe(beats: &[Beat]) -> String {
     let mut out = String::new();
     for beat in beats {
@@ -209,7 +192,6 @@ fn describe(beats: &[Beat]) -> String {
     out
 }
 
-/// Appends every line read from `pipe` to `lines`, on a thread of its own.
 fn collect(pipe: impl Read + Send + 'static, lines: Arc<Mutex<Vec<String>>>) {
     std::thread::spawn(move || {
         for line in BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -246,7 +228,6 @@ fn implied<'a>(kinds: &[&'a str]) -> Vec<(&'a str, &'a str)> {
     out
 }
 
-/// A health's kind, as the transitions name it.
 pub const fn kind(health: Health) -> &'static str {
     match health {
         Health::Up => "Up",
@@ -257,7 +238,6 @@ pub const fn kind(health: Health) -> &'static str {
     }
 }
 
-/// Every stored beat of `monitor`, oldest first.
 pub async fn beats(store: &Store, monitor: &str) -> Vec<Beat> {
     let mut beats = store.latest_beats(&MonitorId::new(monitor), 1000).await.unwrap();
     beats.reverse();
@@ -272,11 +252,9 @@ pub fn reason(beat: &Beat) -> &str {
     }
 }
 
-/// An HTTP response, read whole.
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
-    /// The status line and headers.
     pub head: String,
     pub body: String,
 }
@@ -291,7 +269,6 @@ impl Response {
     }
 }
 
-/// Sends `method path` with `headers` and `body` to `addr` over HTTP/1.1.
 pub async fn request(
     addr: SocketAddr,
     method: &str,
@@ -313,15 +290,12 @@ pub async fn request(
     Response { status, head: head.to_owned(), body: body.to_owned() }
 }
 
-/// `GET path`.
 pub async fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Response {
     request(addr, "GET", path, headers, "").await
 }
 
-/// The admin password the tests log in with.
 pub const PASSWORD: &str = "correct horse battery";
 
-/// Runs `valycheck admin set-password` with `password` on standard input.
 pub fn set_password(sandbox: &Sandbox, args: &[&str], password: &str) -> (bool, String) {
     let mut child = sandbox
         .command()

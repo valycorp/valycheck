@@ -49,8 +49,7 @@ fn tcp(port: u16) -> String {
     format!("{{ tcp = {{ host = \"127.0.0.1\", port = {port} }} }}")
 }
 
-/// A TCP connect cannot be made slow short of the check's 10-second
-/// timeout, so TCP has no slow scenario.
+/// TCP has no slow scenario: a connect cannot be slowed short of the check's 10-second timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn tcp_monitors() {
     let open = fixtures::open_port().await;
@@ -81,8 +80,7 @@ fn dns(server: std::net::SocketAddr, name: &str) -> String {
     )
 }
 
-/// A slow DNS answer within the check's timeout is up, and its latency
-/// shows the wait.
+/// A slow answer within the check's timeout is up, its latency showing the wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn dns_monitors() {
     let server = fixtures::dns_server().await;
@@ -107,10 +105,8 @@ async fn dns_monitors() {
     app.stop().await;
 }
 
-/// Pings the loopback address. Ping has no fixture to make it fail, flap or
-/// slow down on cue. Where the environment permits no ICMP socket, the
-/// check is down with the capability error: there the ping path is verified
-/// down to the stored beat, and the output says so.
+/// Pings the loopback address, which has no fixture to fail, flap or slow on cue. Without an
+/// ICMP socket the check is down with the capability error, verified down to the stored beat.
 #[tokio::test(flavor = "multi_thread")]
 async fn ping_monitor() {
     let config = monitor("ping-up", 0, "{ ping = { host = \"127.0.0.1\" } }");
@@ -141,9 +137,7 @@ const UP_TOKEN: &str = "up-0123456789abcdef";
 const DOWN_TOKEN: &str = "down-0123456789abcdef";
 const FLAP_TOKEN: &str = "flap-0123456789abcdef";
 
-/// Push monitors through the real push endpoint. A push that does not come
-/// in time is the push kind's slow case: the window (interval plus grace)
-/// passes and the monitor is down.
+/// Push monitors; a push missing its window (interval plus grace) is the slow case: down.
 #[tokio::test(flavor = "multi_thread")]
 async fn push_monitors() {
     let config = [
@@ -190,10 +184,8 @@ fn sql(kind: &str, port: u16) -> String {
     format!("{{ {kind} = {{ url = \"{kind}://valycheck:pw@127.0.0.1:{port}/app\" }} }}")
 }
 
-/// Redis against a fixture speaking just enough RESP, in plain text and over
-/// TLS with a self-signed certificate. Postgres and MySQL need a real server
-/// to be up, so here they only go down against a closed port; their
-/// containers are tested in the checks crate.
+/// Redis against a RESP fixture, plain and over TLS. Postgres and MySQL need a real server to
+/// be up, so here they only go down; their containers are tested in the checks crate.
 #[tokio::test(flavor = "multi_thread")]
 async fn database_monitors() {
     let up = fixtures::redis_server(fixtures::Redis::Up).await;
@@ -241,9 +233,7 @@ fn docker(host: &str, container: &str) -> String {
     format!("{{ docker = {{ container = \"{container}\", host = \"{host}\" }} }}")
 }
 
-/// Docker monitors against a mock Docker Engine API on a Unix socket. A
-/// slow answer within the check's timeout is up, and its latency shows the
-/// wait.
+/// Docker monitors against a mock Docker Engine API on a Unix socket.
 #[tokio::test(flavor = "multi_thread")]
 async fn docker_monitors() {
     let (_dir, host) = fixtures::docker_server();
@@ -276,8 +266,7 @@ fn smtp(addr: &str, timeout: &str) -> String {
     )
 }
 
-/// SMTP monitors against a plain-text fixture server; [`smtp_tls_monitors`]
-/// covers TLS. A greeting slower than the timeout is down.
+/// SMTP monitors against a plain-text fixture; a greeting slower than the timeout is down.
 #[tokio::test(flavor = "multi_thread")]
 async fn smtp_monitors() {
     let up = fixtures::smtp_server(fixtures::Smtp::Up).await.to_string();
@@ -315,8 +304,7 @@ fn smtp_tls(server: std::net::SocketAddr, tls: &str, min_cert_days: u16) -> Stri
     )
 }
 
-/// SMTP over STARTTLS and over implicit TLS against a fixture with a
-/// self-signed certificate: every beat records the certificate's expiry,
+/// SMTP over STARTTLS and implicit TLS: every beat records the certificate's expiry,
 /// and a `min_cert_days` beyond it is down.
 #[tokio::test(flavor = "multi_thread")]
 async fn smtp_tls_monitors() {
@@ -352,8 +340,7 @@ fn snmp(agent: std::net::SocketAddr, arc: u8) -> String {
     )
 }
 
-/// SNMP monitors against a local v2c agent over UDP. A slow answer within
-/// the check's timeout is up, and its latency shows the wait.
+/// SNMP monitors against a local v2c agent over UDP.
 #[tokio::test(flavor = "multi_thread")]
 async fn snmp_monitors() {
     let agent = fixtures::snmp_agent().await;
@@ -383,9 +370,7 @@ fn mqtt(addr: impl std::fmt::Display, extra: &str) -> String {
     format!("{{ mqtt = {{ url = \"mqtt://{addr}\"{extra} }} }}")
 }
 
-/// MQTT monitors against a fixture broker speaking just enough MQTT 3.1.1.
-/// The up monitor subscribes and waits for its message; the others connect
-/// only.
+/// MQTT monitors; the up one subscribes and waits for its message, the others only connect.
 #[tokio::test(flavor = "multi_thread")]
 async fn mqtt_monitors() {
     let up = fixtures::mqtt_server(fixtures::Mqtt::Up).await;
@@ -420,9 +405,8 @@ async fn mqtt_monitors() {
     app.stop().await;
 }
 
-/// MQTT over TLS against the fixture broker with a self-signed certificate:
-/// accepted with `tls = "insecure"`, every beat recording the certificate's
-/// expiry, and refused with the default `verify`.
+/// MQTT over TLS: accepted with `tls = "insecure"`, recording the certificate's expiry,
+/// and refused with the default `verify`.
 #[tokio::test(flavor = "multi_thread")]
 async fn mqtts_monitors() {
     let broker = fixtures::mqtts_server().await;
@@ -450,8 +434,7 @@ fn websocket(server: std::net::SocketAddr, path: &str) -> String {
     )
 }
 
-/// WebSocket monitors against an axum fixture that echoes. A slow upgrade
-/// within the check's timeout is up, and its latency shows the wait.
+/// WebSocket monitors against an axum fixture that echoes.
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_monitors() {
     let server = fixtures::websocket_server().await;

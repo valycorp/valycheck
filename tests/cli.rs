@@ -1,5 +1,4 @@
-//! The binary's flags, environment and startup checks, and its `backup`
-//! command, run as a process so the environment can be set per case.
+//! The binary's flags, environment, startup checks and `backup` command, run as a process.
 
 use std::{
     fs,
@@ -11,8 +10,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-/// The binary with every `VALYCHECK_*` variable of the test's own
-/// environment removed and `env` set.
+/// The binary with the test's `VALYCHECK_*` variables cleared and `env` set.
 fn valycheck(env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_valycheck"));
     for (var, _) in std::env::vars().filter(|(var, _)| var.starts_with("VALYCHECK_")) {
@@ -22,8 +20,7 @@ fn valycheck(env: &[(&str, &str)]) -> Command {
     cmd
 }
 
-/// Runs `valycheck --check-config <args>` with only `env` set of the
-/// `VALYCHECK_*` variables; returns success, stdout and stderr.
+/// `valycheck --check-config <args>` with `env` set: success, stdout and stderr.
 fn run(env: &[(&str, &str)], args: &[&str]) -> (bool, String, String) {
     let out = valycheck(env).arg("--check-config").args(args).output().expect("run valycheck");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("utf-8 output");
@@ -35,8 +32,6 @@ fn line(stdout: &str, key: &str) -> String {
     stdout.lines().find_map(|l| l.strip_prefix(&prefix)).unwrap_or_default().to_owned()
 }
 
-/// `text` written to a `valycheck.toml` in a directory deleted when the
-/// returned [`TempDir`] is dropped.
 fn temp_file(text: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("valycheck.toml");
@@ -162,22 +157,18 @@ fn a_taken_listen_address_is_named_in_the_startup_error_on_stderr() {
     let (stdout, stderr) = (text(out.stdout), text(out.stderr));
     assert!(stderr.contains(&format!("cannot listen on {addr}")), "{stderr}");
     assert!(stdout.is_empty(), "stdout carries results only: {stdout}");
-    // The store was closed on the way out, checkpointing its WAL into the
-    // database, so no WAL is left behind.
+    // Closing the store checkpoints its WAL, so none is left behind.
     assert!(data.path().join("valycheck.db").exists());
     assert!(!data.path().join("valycheck.db-wal").exists(), "the store was not closed");
 }
 
-/// `valycheck <args> backup <dest>` with `env` set of the `VALYCHECK_*`
-/// variables: the exit code, stdout and stderr.
 fn backup(env: &[(&str, &str)], args: &[&str], dest: &Path) -> (Option<i32>, String, String) {
     let out = valycheck(env).args(args).arg("backup").arg(dest).output().expect("run valycheck");
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("utf-8 output");
     (out.status.code(), text(out.stdout), text(out.stderr))
 }
 
-/// The documented recovery path as a script sees it: the exit status, the
-/// stream and the message, for the copy and for every refusal.
+/// The documented recovery path as a script sees it.
 #[tokio::test]
 async fn backup_copies_the_database_as_a_command() {
     let data = tempfile::tempdir().expect("temp dir");
@@ -186,7 +177,6 @@ async fn backup_copies_the_database_as_a_command() {
     let database = data.path().join("valycheck.db");
     let dest = data.path().join("copy.db");
 
-    // No path to write to: usage, on stderr.
     let out = valycheck(&env).arg("backup").output().expect("run valycheck");
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("utf-8 output");
     assert_eq!(out.status.code(), Some(2));
@@ -198,8 +188,6 @@ async fn backup_copies_the_database_as_a_command() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(err, format!("valycheck: no database at {}\n", database.display()));
 
-    // A database with something in it: an admin account, set the
-    // documented way, to find in the copy.
     let mut child = valycheck(&env)
         .args(["admin", "set-password", "--username", "admin"])
         .stdin(Stdio::piped())
@@ -220,7 +208,6 @@ async fn backup_copies_the_database_as_a_command() {
     assert_eq!(admin.username, "admin");
     copy.close().await;
 
-    // The copy is never overwritten.
     let (code, out, err) = backup(&env, &[], &dest);
     assert_eq!(code, Some(1));
     assert!(out.is_empty(), "{out}");

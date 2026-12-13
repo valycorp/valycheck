@@ -1,7 +1,5 @@
-//! Alerting end to end: a monitor going down and coming back notifies a
-//! webhook and an email receiver once each way, a SIGHUP reroutes alerts
-//! without a restart, and the alerts page follows alerts live while the
-//! receivers page's test send reaches the receiver.
+//! Alerting end to end: down and up notify a webhook and an email receiver once each way,
+//! a SIGHUP reroutes alerts without a restart, and the alerts page follows alerts live.
 
 use std::{
     net::SocketAddr,
@@ -21,11 +19,9 @@ use crate::{
     harness::{PASSWORD, Sandbox, Valycheck, eventually, get, login, request, set_password},
 };
 
-/// What a fixture received, shared with the test.
 type Inbox<T> = Arc<Mutex<Vec<T>>>;
 
-/// A POST a webhook fixture received: the path and the body, whitespace
-/// removed so JSON compares the same however it is laid out.
+/// A POST a webhook fixture received, its body stripped of whitespace so JSON compares by content.
 #[derive(Debug, Clone)]
 struct Post {
     path: String,
@@ -38,7 +34,6 @@ impl Post {
     }
 }
 
-/// An HTTP server that records every request and answers 200.
 async fn webhook_server() -> (SocketAddr, Inbox<Post>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -79,7 +74,6 @@ async fn record_post(stream: TcpStream, posts: Inbox<Post>) {
     let _ = reader.into_inner().write_all(response.as_bytes()).await;
 }
 
-/// A mail an SMTP fixture received.
 #[derive(Debug, Clone)]
 struct Mail {
     recipients: Vec<String>,
@@ -92,7 +86,6 @@ impl Mail {
     }
 }
 
-/// A plain-text SMTP server that takes every mail.
 async fn smtp_server() -> (u16, Inbox<Mail>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -144,8 +137,6 @@ async fn smtp_session(stream: TcpStream, mails: Inbox<Mail>) {
     }
 }
 
-/// A TCP monitor on `port`, checked every second, down at its first
-/// failure.
 fn tcp_monitor(port: u16) -> String {
     format!(
         "[[monitor]]\nname = \"api\"\ninterval = \"1s\"\n\
@@ -153,7 +144,6 @@ fn tcp_monitor(port: u16) -> String {
     )
 }
 
-/// A route to `receiver` that notifies within a second.
 fn route(receiver: &str, continues: bool) -> String {
     format!(
         "[[route]]\nreceiver = \"{receiver}\"\ngroup_wait = \"1s\"\ngroup_interval = \"1s\"\n\
@@ -161,12 +151,10 @@ fn route(receiver: &str, continues: bool) -> String {
     )
 }
 
-/// A webhook receiver posting to `path` on `hooks`.
 fn webhook(name: &str, hooks: SocketAddr, path: &str) -> String {
     format!("[[receiver]]\nname = \"{name}\"\nwebhook = {{ url = \"http://{hooks}{path}\" }}\n\n")
 }
 
-/// The first `n` items of `inbox`, once it has that many.
 async fn received<T: Clone>(what: &str, inbox: &Inbox<T>, n: usize) -> Vec<T> {
     eventually(what, async || {
         let items = inbox.lock().unwrap().clone();
@@ -243,8 +231,7 @@ async fn sighup_reroutes_alerts_without_a_restart() {
     assert_eq!(posts.lock().unwrap().len(), 3, "{:?}", posts.lock().unwrap());
 }
 
-/// Opens `GET path` on `addr` as an event stream with `cookie`, and
-/// returns it once it has answered 200, with what it sent after its head.
+/// Opens an event stream on `GET path`; returns it with what it sent after its head.
 async fn subscribe(addr: SocketAddr, path: &str, cookie: &str) -> (TcpStream, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let head = format!(
@@ -257,8 +244,6 @@ async fn subscribe(addr: SocketAddr, path: &str, cookie: &str) -> (TcpStream, St
     (stream, body.to_owned())
 }
 
-/// Reads `stream`, after `seen`, until it has sent `needle`; everything
-/// read so far.
 async fn read_until(stream: &mut TcpStream, mut seen: String, needle: &str) -> String {
     let read = async {
         let mut buf = [0; 4096];

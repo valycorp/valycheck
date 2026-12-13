@@ -31,15 +31,13 @@ fn main() -> ExitCode {
         Ok(file) => file,
         Err(err) => return fail(&err),
     };
-    // The one TLS provider for every rustls user (HTTP checks, receivers);
-    // an error only means one is installed already.
+    // The one rustls provider for every user; an error means one is installed already.
     let _ = rustls::crypto::ring::default_provider().install_default();
     // Before `--check-config`, so it refuses what startup would refuse.
     if let Err(err) = backup::check(&settings) {
         return fail(&err);
     }
-    // Built again by alerting at startup; built here for the password it
-    // reads from the environment.
+    // Built again by alerting; built here to check the SMTP password from the environment.
     if let Some(Err(err)) = file.smtp.as_ref().map(Mailer::new) {
         return fail(&err);
     }
@@ -47,8 +45,7 @@ fn main() -> ExitCode {
         print!("{}", settings.summary(&file));
         return ExitCode::SUCCESS;
     }
-    // Diagnostics and errors go to stderr wherever in startup they come
-    // from, like the ones before the subscriber; stdout carries only
+    // Diagnostics go to stderr wherever in startup they come from; stdout carries only
     // results (`--check-config`, `backup`, `admin`).
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -63,13 +60,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Prints `err` the way every startup failure is printed.
 fn fail(err: &dyn std::fmt::Display) -> ExitCode {
     eprintln!("valycheck: {err}");
     ExitCode::FAILURE
 }
 
-/// Runs `valycheck backup <path>` against the SQLite store.
 fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
     match backup::once(&settings.database(), path) {
         Ok(()) => {
@@ -80,7 +75,6 @@ fn backup_command(settings: &Settings, path: &Path) -> ExitCode {
     }
 }
 
-/// Runs `valycheck admin <action>` against the store.
 fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
     match action {
         AdminCommand::SetPassword { username } => {
@@ -90,7 +84,6 @@ fn admin_command(settings: &Settings, action: &AdminCommand) -> ExitCode {
     }
 }
 
-/// Runs `valycheck admin disable-totp`.
 fn disable_totp_command(settings: &Settings) -> ExitCode {
     match disable_totp(settings) {
         Ok(true) => {
@@ -105,8 +98,6 @@ fn disable_totp_command(settings: &Settings) -> ExitCode {
     }
 }
 
-/// Runs `valycheck admin set-password`, reading the password from
-/// standard input.
 fn set_password_command(settings: &Settings, username: Option<&str>) -> ExitCode {
     let result = admin::read_password()
         .map_err(Box::<dyn Error>::from)
@@ -132,7 +123,6 @@ async fn set_password(
     result
 }
 
-/// Turns the admin's TOTP off; false when it was off already.
 #[tokio::main(flavor = "current_thread")]
 async fn disable_totp(settings: &Settings) -> Result<bool, Box<dyn Error>> {
     let store = match settings.database() {

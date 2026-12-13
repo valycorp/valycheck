@@ -24,15 +24,12 @@ async fn within<T>(fut: impl Future<Output = T>) -> T {
     timeout(PATIENCE, fut).await.expect("timed out")
 }
 
-/// An in-memory [`Repo`].
 #[derive(Debug, Default)]
 struct Memory {
     monitors: Mutex<BTreeMap<MonitorId, Monitor>>,
     states: Mutex<HashMap<MonitorId, Health>>,
-    /// How many more reads of a monitor's health fail, as from a store that
-    /// cannot be read.
+    /// Remaining health reads that fail.
     state_failures: Mutex<usize>,
-    /// How many reads of a monitor's health were made.
     state_reads: AtomicUsize,
 }
 
@@ -103,7 +100,6 @@ impl Repo for Arc<Memory> {
     }
 }
 
-/// One call of the fake runner.
 #[derive(Debug)]
 struct Call {
     at: Instant,
@@ -120,7 +116,6 @@ struct Script {
     in_flight: Arc<AtomicUsize>,
 }
 
-/// Counts a call in flight until dropped.
 struct InFlight(Arc<AtomicUsize>);
 
 impl Drop for InFlight {
@@ -174,7 +169,6 @@ fn host(call: &Call) -> &str {
     }
 }
 
-/// A running scheduler over a [`Memory`] and a [`Script`].
 struct Harness {
     repo: Arc<Memory>,
     handle: Handle,
@@ -211,7 +205,6 @@ impl Harness {
         calls
     }
 
-    /// Cancels the scheduler and waits for it to drain.
     async fn stop(self) -> broadcast::Receiver<Event> {
         self.shutdown.cancel();
         within(self.supervisor).await.unwrap().unwrap();
@@ -219,7 +212,6 @@ impl Harness {
     }
 }
 
-/// The gaps between consecutive calls.
 fn gaps(calls: &[Call]) -> Vec<Duration> {
     calls.windows(2).map(|w| w[1].at.duration_since(w[0].at)).collect()
 }
@@ -262,7 +254,6 @@ async fn shutdown_cancels_checks_in_flight_and_drains_every_task() {
     assert_eq!(in_flight.load(Ordering::SeqCst), 0);
 }
 
-/// Every event left in `events`.
 fn drain(events: &mut broadcast::Receiver<Event>) -> Vec<Event> {
     std::iter::from_fn(|| events.try_recv().ok()).collect()
 }
@@ -339,7 +330,6 @@ async fn health_is_restored_from_the_store_on_start() {
     );
 }
 
-/// `monitor` with the label `name = value` added.
 fn with_label(monitor: Monitor, name: &str, value: &str) -> Monitor {
     let mut parts = monitor.into_parts();
     parts.labels.insert(name.to_owned(), value.to_owned());
@@ -358,7 +348,6 @@ fn push(name: &str, token: &str, secs: u64, grace: Option<u64>, retries: u8) -> 
 }
 
 impl Harness {
-    /// Waits for the next beat of `id`.
     async fn beat_of(&mut self, id: &str) -> Beat {
         loop {
             if let Event::Beat(beat) = within(self.events.recv()).await.unwrap()
@@ -369,7 +358,6 @@ impl Harness {
         }
     }
 
-    /// Waits until `id`'s task has started.
     async fn started(&mut self, id: &str) {
         loop {
             if let Event::State { monitor, .. } = within(self.events.recv()).await.unwrap()
@@ -574,8 +562,7 @@ async fn reload_syncs_the_store_and_sends_commands() {
             if c.name() == "c" && a.as_str() == "a" && b.as_str() == "b"),
         "{next:?}"
     );
-    // b left the file: paused as the scheduler applies the command, and
-    // kept, not deleted.
+    // b left the file: paused, not deleted.
     assert_eq!(store.state(&MonitorId::new("b")).await.unwrap(), None);
     scheduler.apply(Command::Pause(MonitorId::new("b"))).await;
     assert_eq!(stored_names(&store).await, ["a", "b", "c"]);
@@ -650,15 +637,13 @@ async fn startup_pauses_monitors_gone_from_the_file_and_revives_returning_ones()
     assert_eq!(store.state(&MonitorId::new("c")).await.unwrap(), Some(Health::Paused));
 }
 
-/// The store as a scheduler [`Repo`] that holds every beat a task stores
-/// until the test gives it a permit, and says when a task starts storing one.
+/// A [`Repo`] that holds each beat until the test gives a permit, and says
+/// when a task starts storing one.
 #[derive(Debug)]
 struct Holding {
     store: Store,
     gate: Arc<Semaphore>,
-    /// Sent as a task starts storing a beat.
     storing: mpsc::UnboundedSender<()>,
-    /// The beats stored and the pauses written, in order.
     writes: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -750,8 +735,7 @@ async fn a_file_monitor_that_left_the_config_is_paused_once_its_task_has_stopped
     timeout(Duration::from_secs(10), pushed).await.expect("b's inbox never opened");
     timeout(Duration::from_secs(10), storing_rx.recv()).await.unwrap().unwrap();
 
-    // b left the file while its beat is in flight. The scheduler stops b,
-    // which waits for the beat, and the pause is stored only then.
+    // b left the file mid-beat: its pause is stored only after its task stops.
     std::fs::write(&path, "").unwrap();
     reload(&mut current, &path, &store, &handle).await;
     assert_eq!(store.state(&b).await.unwrap(), None);
@@ -804,15 +788,11 @@ async fn a_ui_monitor_is_paused_once_its_task_has_stopped() {
     };
     timeout(Duration::from_secs(10), states()).await.expect("u never started");
 
-    // A push makes u's task store a beat, which the repo holds in flight.
     let pushes = handle.pushes();
     pushes.push(TOKEN, up()).unwrap();
     timeout(Duration::from_secs(10), storing_rx.recv()).await.unwrap().unwrap();
 
-    // The UI pauses u while its beat is in flight, as `set_health` does:
-    // the pause is stored, then the scheduler pauses u. The beat lands over
-    // the first write; the scheduler stores the pause again once u's task
-    // has stopped, and starts u from it.
+    // The UI pauses u mid-beat; the scheduler stores the pause again once u stops.
     store.set_state(&u, Health::Paused).await.unwrap();
     valycheck_web::MonitorControl::pause(&handle, u.clone()).await.unwrap();
     gate.add_permits(4);
@@ -845,8 +825,7 @@ async fn a_ui_resume_queued_behind_a_pause_is_not_stored_over() {
     store.insert_monitor(&monitor).await.unwrap();
     let u = monitor.id.clone();
 
-    // The UI pauses u, then resumes it before the scheduler has applied the
-    // pause, as `set_health` does each: store the health, then queue.
+    // The UI pauses then resumes u before the scheduler applies the pause.
     store.set_state(&u, Health::Paused).await.unwrap();
     valycheck_web::MonitorControl::pause(&handle, u.clone()).await.unwrap();
     store.set_state(&u, Health::Up).await.unwrap();
@@ -865,7 +844,6 @@ async fn a_ui_resume_queued_behind_a_pause_is_not_stored_over() {
     store.close().await;
 }
 
-/// Each of `monitor`'s events as its kind and the health it carries.
 fn healths(events: &[Event], monitor: &str) -> Vec<(&'static str, Health)> {
     events
         .iter()
@@ -878,7 +856,6 @@ fn healths(events: &[Event], monitor: &str) -> Vec<(&'static str, Health)> {
         .collect()
 }
 
-/// A window over `team = db` from a day ago until a day from now.
 fn db_window() -> Windows {
     let now = Timestamp::now();
     let day = Duration::from_hours(24);
@@ -902,12 +879,10 @@ async fn a_monitor_in_a_maintenance_window_never_transitions_and_resumes_after()
     let mut events = handle.subscribe();
     let supervisor = tokio::spawn(scheduler.with_maintenance(maintenance).run());
 
-    // Two beats each in the window; under the paused clock each call's beat
-    // is stored and published before the call is seen here.
+    // Under the paused clock each beat is published before its call is seen.
     for _ in 0..4 {
         within(calls.recv()).await.unwrap();
     }
-    // The window is gone: two more each.
     windows.send_replace(Windows::default());
     for _ in 0..4 {
         within(calls.recv()).await.unwrap();
@@ -1010,11 +985,9 @@ async fn the_injected_clock_moves_a_monitor_into_and_out_of_a_window() {
             ("beat", Health::Up),
         ]
     );
-    // Every beat is timed by the injected clock, not the system's.
     assert!(seen.iter().all(|e| !matches!(e, Event::Beat(b) if b.at < origin || b.at > at(150))));
 }
 
-/// A [`Repo`] whose monitors cannot be read.
 struct Unreadable;
 
 impl Repo for Unreadable {
@@ -1075,7 +1048,6 @@ async fn a_monitor_whose_health_cannot_be_read_runs_no_check_and_keeps_its_store
     let id = MonitorId::new("a");
     repo.put(tcp("a", "a.test", 30, 0));
     repo.states.lock().unwrap().insert(id.clone(), Health::Paused);
-    // The first read fails; the one after the backoff succeeds.
     *repo.state_failures.lock().unwrap() = 1;
     let (calls, mut ran) = mpsc::unbounded_channel();
     let script =
@@ -1085,7 +1057,6 @@ async fn a_monitor_whose_health_cannot_be_read_runs_no_check_and_keeps_its_store
     let mut events = handle.subscribe();
     let supervisor = tokio::spawn(scheduler.run());
 
-    // The stored health, not an assumed one, is what the task starts from.
     let first = within(events.recv()).await.unwrap();
     assert_eq!(first, Event::State { monitor: id.clone(), health: Health::Paused });
     assert_eq!(repo.state_reads.load(Ordering::SeqCst), 2);
@@ -1130,7 +1101,6 @@ async fn a_file_monitor_that_could_not_be_stored_is_added_by_the_next_reload() {
     // Kept out of the running config, so it is still to apply.
     assert!(current.monitors.iter().all(|m| m.name() != "c"));
 
-    // The store takes it now: the same file again adds it.
     store.delete_monitor(&squatter.id).await.unwrap();
     reload(&mut current, &path, &store, &handle).await;
     let second = queued(&mut scheduler);
@@ -1172,8 +1142,7 @@ async fn removing_a_running_monitor_returns_only_once_its_task_has_stopped() {
     let supervisor = tokio::spawn(scheduler.run());
     timeout(Duration::from_secs(10), started(&mut events, &u)).await.expect("u never started");
 
-    // u, up, is reported down: its task stores the beat, which the repo
-    // holds in flight, and will publish the transition after it.
+    // u's beat is held in flight, its transition to be published after it.
     let pushes = handle.pushes();
     pushes.push(TOKEN, down()).unwrap();
     timeout(Duration::from_secs(10), storing_rx.recv()).await.unwrap().unwrap();
@@ -1191,8 +1160,7 @@ async fn removing_a_running_monitor_returns_only_once_its_task_has_stopped() {
         .unwrap()
         .unwrap();
 
-    // The transition was published before remove returned, so an alert
-    // resolved after it cannot be reopened by it; nothing comes after.
+    // Published before remove returned, so it cannot reopen a later-resolved alert.
     let seen = drain(&mut events);
     assert!(
         seen.iter().any(|e| matches!(e, Event::Transition { monitor, transition }
