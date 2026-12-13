@@ -1,10 +1,10 @@
 ---
 id: TASK-0384
 title: 'TEST-21: web capture_logs relies on a scoped tracing subscriber whose callsite interest other test threads can disable'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:17'
-updated_date: '2026-12-13 00:21'
+updated_date: '2026-12-13 00:24'
 labels:
   - code-review-rust
   - TEST
@@ -30,6 +30,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Log capture in web tests no longer depends on test order or callsite interest cached by other test threads
-- [ ] #2 Log-asserting web tests pass 50 consecutive runs of cargo test -p valycheck-web --lib
+- [x] #1 Log capture in web tests no longer depends on test order or callsite interest cached by other test threads
+- [x] #2 Log-asserting web tests pass 50 consecutive runs of cargo test -p valycheck-web --lib
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Web test_support::capture_logs now installs one global subscriber (Once) whose writer forwards each line to the emitting thread-local capture, plus rebuild_interest_cache, mirroring TASK-0379 in notify. cargo test -p valycheck-web --lib passed 50/50 consecutive runs.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0385
 title: 'code-review-plan-wave58'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:21'
-updated_date: '2026-12-13 00:21'
+updated_date: '2026-12-13 00:24'
 labels:
   - code-review-wave
 dependencies:
@@ -36,4 +36,8 @@ Web test log capture through a global subscriber, as wave 56 did for notify
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0385
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0385
+
 <!-- SECTION:NOTES:END -->
