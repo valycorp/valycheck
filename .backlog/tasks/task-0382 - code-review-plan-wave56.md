@@ -1,10 +1,10 @@
 ---
 id: TASK-0382
 title: 'code-review-plan-wave56'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:13'
-updated_date: '2026-12-13 00:13'
+updated_date: '2026-12-13 00:17'
 labels:
   - code-review-wave
 dependencies:
@@ -36,4 +36,8 @@ Flaky notify test for the once-only maintenance mute log
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0382
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0382
+
 <!-- SECTION:NOTES:END -->

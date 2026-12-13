@@ -1,10 +1,10 @@
 ---
 id: TASK-0379
 title: 'TEST-21: a_muted_alert_is_logged_as_muted_once_not_at_every_recheck fails intermittently under the parallel notify test run'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:08'
-updated_date: '2026-12-13 00:13'
+updated_date: '2026-12-13 00:17'
 labels:
   - code-review-rust
   - TEST
@@ -30,6 +30,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test passes 50 consecutive runs of cargo test -p valycheck-notify --lib
-- [ ] #2 The log capture no longer depends on test order or callsite interest cached by other tests
+- [x] #1 The test passes 50 consecutive runs of cargo test -p valycheck-notify --lib
+- [x] #2 The log capture no longer depends on test order or callsite interest cached by other tests
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Replaced the thread-scoped set_default subscriber with one global test subscriber (installed once) whose writer forwards each line to the emitting thread capture; capture_logs() also rebuilds the interest cache. Root cause: with a single scoped dispatcher, tracing-core uses its JustOne rebuilder, which computes a newly registered callsite interest from the registering thread default, so another test thread first reaching the "alert muted" log line cached Interest::never for it. 50/50 consecutive cargo test -p valycheck-notify --lib runs passed.
+<!-- SECTION:NOTES:END -->
