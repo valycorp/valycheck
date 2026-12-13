@@ -1,10 +1,10 @@
 ---
 id: TASK-0376
 title: 'code-review-plan-wave53'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:01'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:04'
 labels:
   - code-review-wave
 dependencies:
@@ -41,4 +41,8 @@ valycheck-web follow-ups from wave 49: no-store on the new-monitor 422, status p
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0376
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0376
+
 <!-- SECTION:NOTES:END -->

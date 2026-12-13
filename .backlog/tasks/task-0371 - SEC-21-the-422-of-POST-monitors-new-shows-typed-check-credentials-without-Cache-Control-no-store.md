@@ -1,10 +1,10 @@
 ---
 id: TASK-0371
 title: 'SEC-21: the 422 of POST /monitors/new shows typed check credentials without Cache-Control: no-store'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:36'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:04'
 labels:
   - code-review-rust
   - security
@@ -31,6 +31,7 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The 422 of POST /monitors/new carries Cache-Control: no-store
-- [ ] #2 A test asserts the header
+- [x] #1 The 422 of POST /monitors/new carries Cache-Control: no-store
+- [x] #2 A test asserts the header
+
 <!-- AC:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0372
 title: 'API-2: status page slug uniqueness is enforced only by the binary''s config, not by AppState::with_status_pages or set_status_pages'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:36'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:04'
 labels:
   - code-review-rust
   - api
@@ -32,6 +32,7 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A set of status pages with a repeated slug cannot reach AppState (a validated collection type or a fallible setter)
-- [ ] #2 src/config.rs relies on that check instead of its own
+- [x] #1 A set of status pages with a repeated slug cannot reach AppState (a validated collection type or a fallible setter)
+- [x] #2 src/config.rs relies on that check instead of its own
+
 <!-- AC:END -->
