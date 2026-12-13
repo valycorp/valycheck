@@ -1,10 +1,10 @@
 ---
 id: TASK-0390
 title: 'CMT: Cut comments in binary and e2e tests'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-13 16:33'
-updated_date: '2026-12-13 16:33'
+updated_date: '2026-12-13 16:34'
 labels:
   - comments
   - cleanup
