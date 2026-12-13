@@ -224,6 +224,22 @@ fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollu
     })
 }
 
+/// The chart buckets of `level` in `rows`, in order; a row that does not
+/// decode is left out (see [`skip_undecodable`]).
+fn chart_buckets(rows: &[impl Columns], level: Level) -> Result<Vec<Bucket>> {
+    let mut buckets = Vec::with_capacity(rows.len());
+    for row in rows {
+        let decoded = decode_row(row, level.table(), bucket_key, |row| {
+            let (_, start, rollup) = decode_rollup(row, level)?;
+            Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
+        });
+        if let Some(bucket) = skip_undecodable(decoded, level.table(), || bucket_key(row))? {
+            buckets.push(bucket);
+        }
+    }
+    Ok(buckets)
+}
+
 /// A beat the minutely rollup reads, or `None` when it does not decode
 /// (see [`skip_undecodable`]).
 fn decode_beat(row: &impl Columns) -> Result<Option<Beat>> {
@@ -236,11 +252,12 @@ fn decode_source(row: &impl Columns, level: Level) -> Result<Option<(String, i64
     skip_undecodable(decode_rollup(row, level), level.table(), || bucket_key(row))
 }
 
-/// `decoded`, a row of `table` that a rollup reads: when the row itself
-/// does not decode (a value out of range, a histogram of another length),
-/// it is logged with its key and left out as `None`. Failing the run instead
-/// would fail every later run at the same row, and with the watermark stuck
-/// there, stop the rollups and the pruning of beats for good. Any other
+/// `decoded`, a row of `table` that a rollup or a chart reads: when the
+/// row itself does not decode (a value out of range, a histogram of another
+/// length), it is logged with its key and left out as `None`. Failing the
+/// run instead would fail every later run at the same row, and with the
+/// watermark stuck there, stop the rollups and the pruning of beats for
+/// good; failing a chart would blank it while the row is kept. Any other
 /// error is returned.
 fn skip_undecodable<T>(
     decoded: Result<T>,
@@ -255,7 +272,7 @@ fn skip_undecodable<T>(
                 table,
                 row = %key,
                 error = %e,
-                "rollup left out a stored row that does not decode"
+                "left out a stored rollup row that does not decode"
             );
             Ok(None)
         }
@@ -330,9 +347,15 @@ impl Store {
     /// beats is absent, and the most recent stretch, not yet rolled up into
     /// the range's level, is missing.
     ///
+    /// A stored bucket that no longer decodes (a histogram of another
+    /// length, a count out of range) is logged with its row's key and left
+    /// out, as the rollup job does: failing the
+    /// chart instead would blank it for as long as the bucket is kept, for
+    /// good at the daily level.
+    ///
     /// # Errors
     ///
-    /// When the query fails or a stored bucket no longer decodes.
+    /// When the query fails.
     pub async fn rollups(
         &self,
         id: &MonitorId,
@@ -348,19 +371,8 @@ impl Store {
                 " WHERE monitor_id = $1 AND bucket >= $2 ORDER BY bucket"
             );
             with_pool!(self, pool => {
-                sqlx::query(sql)
-                    .bind(id.as_str())
-                    .bind(from)
-                    .fetch_all(pool)
-                    .await?
-                    .iter()
-                    .map(|row| {
-                        decode_row(row, level.table(), bucket_key, |row| {
-                            let (_, start, rollup) = decode_rollup(row, level)?;
-                            Ok(Bucket { start: time_from_db("bucket", start)?, rollup })
-                        })
-                    })
-                    .collect()
+                let rows = sqlx::query(sql).bind(id.as_str()).bind(from).fetch_all(pool).await?;
+                chart_buckets(&rows, level)
             })
         })
         .await
@@ -369,8 +381,6 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::assert_matches;
-
     use valycheck_core::{Beat, Health, Outcome, Verdict};
 
     use super::*;
@@ -746,21 +756,24 @@ pub(crate) mod tests {
             store.close().await;
         }
 
-        async fn a_bad_histogram_is_corrupt(db) {
+        async fn a_bad_histogram_is_left_out_of_the_chart(db) {
             let store = db.fresh().await;
             store.insert_monitor(&tcp("a")).await.unwrap();
             let sql = "INSERT INTO rollup_daily (monitor_id, bucket, up, down, excluded, \
-                       latency_total_us, latency) VALUES ('a', $1, 1, 0, 0, 5, '[1, 2]')";
+                       latency_total_us, latency) VALUES ('a', $1, $2, 0, 0, 5, $3)";
+            let good = serde_json::to_string(LatencyHistogram::default().counts().as_slice()).unwrap();
+            // A wrong-length latency array, as a release that changes the
+            // histogram's buckets would leave behind, between two good days.
+            let days = [(T0 - 2 * DAY_US, 3_i64, good.as_str()), (T0 - DAY_US, 1, "[1, 2]"), (T0, 2, good.as_str())];
             with_pool!(store, pool => {
-            sqlx::query(sql).bind(T0).execute(pool).await.unwrap();
-        });
-            let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await;
-            let err = chart.unwrap_err();
-            assert_matches!(err, Error::Corrupt { column: "latency", .. });
-            assert!(
-                err.to_string().contains(&format!("`rollup_daily.latency` of the row where monitor_id = 'a' AND bucket = {T0}:")),
-                "{err}"
-            );
+                for (bucket, up, latency) in days {
+                    sqlx::query(sql).bind(bucket).bind(up).bind(latency).execute(pool).await.unwrap();
+                }
+            });
+
+            let chart = store.rollups(&MonitorId::new("a"), ChartRange::Year, at(T0)).await.unwrap();
+            let drawn: Vec<(Timestamp, u32)> = chart.iter().map(|b| (b.start, b.rollup.up)).collect();
+            assert_eq!(drawn, [(at(T0 - 2 * DAY_US), 3), (at(T0), 2)]);
         }
     }
 
