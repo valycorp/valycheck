@@ -1,14 +1,8 @@
-//! The WebSocket check: the upgrade handshake on a fresh connection then,
-//! when the check asks for it, one text message sent and one reply read.
+//! The WebSocket check: the upgrade handshake then, when asked, one message
+//! sent and one reply read.
 //!
-//! TLS (`wss://`) is set up by [`crate::tls`], offering HTTP/1.1 in ALPN and
-//! verifying with the platform verifier as the HTTP check's reqwest does, so
-//! the server certificate's expiry is seen as the HTTP check sees it.
-//! tungstenite only speaks the WebSocket protocol over the stream. The
-//! check's headers are parsed as the HTTP check parses its own and added to
-//! the upgrade request; their values never reach a down reason. Messages
-//! are capped at [`MAX_BODY`]; the check's timeout covers everything from
-//! the TCP connect to the reply.
+//! TLS uses [`crate::tls`] with the HTTP check's verifier, so certificate expiry
+//! is seen as the HTTP check sees it. Header values never reach a down reason.
 
 use std::{fmt, time::Instant};
 
@@ -38,7 +32,6 @@ use crate::{
 /// The most of a reply or close reason a down reason quotes, in bytes.
 const MAX_SHOWN: usize = 100;
 
-/// `ws://`, and `wss://` over TLS, on the HTTP ports.
 const SCHEMES: Schemes = Schemes { plain: "ws", secure: "wss", port: 80, secure_port: 443 };
 
 /// Why the check is down; its `Display` is the reason.
@@ -87,8 +80,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Connects to the check's URL, upgrades and, when asked, exchanges one
-/// message.
 pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
     let endpoint = match Endpoint::parse(check.url(), SCHEMES) {
         Ok(endpoint) => endpoint,
@@ -107,16 +98,13 @@ pub(crate) async fn run(check: &WebSocketCheck) -> Outcome {
     certificate.reported_by(outcome)
 }
 
-/// The upgrade handshake on `stream`, then the message and the reply the
-/// check asks for.
 async fn exchange<S>(check: &WebSocketCheck, url: &Url, stream: S) -> Result<(), Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut request =
         url.as_str().into_client_request().map_err(|e| Error::Request(Box::new(e)))?;
-    // Replaces a header the request already has (`Host`);
-    // `WebSocketCheck::new` keeps the handshake's own out.
+    // Replaces a header the request already has, such as `Host`.
     request.headers_mut().extend(header_map(check.headers()).map_err(Error::Header)?);
     let config =
         WebSocketConfig::default().max_message_size(Some(MAX_BODY)).max_frame_size(Some(MAX_BODY));
@@ -144,8 +132,7 @@ fn handshake_failed(err: tungstenite::Error) -> Error {
     }
 }
 
-/// The first text or binary message (binary read as UTF-8, lossily);
-/// pings and pongs are skipped.
+/// The first data message (binary read as UTF-8, lossily); pings are skipped.
 async fn first_reply<S>(ws: &mut WebSocketStream<S>) -> Result<String, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -161,7 +148,6 @@ where
     Err(Error::Closed(None))
 }
 
-/// Writes why the exchange ended with the server closing the connection.
 fn closed(f: &mut fmt::Formatter<'_>, frame: Option<&CloseFrame>) -> fmt::Result {
     let reason = "the server closed the connection before replying";
     match frame {
@@ -204,12 +190,8 @@ mod tests {
     /// Set by the `/hello` route once a check's close frame arrived.
     static CLOSED_CLEANLY: AtomicBool = AtomicBool::new(false);
 
-    /// `/echo` echoes data messages, `/hello` greets first, `/close` closes
-    /// at once with a reason, `/drop` drops the connection without one,
-    /// `/sized/{len}` greets with a text of `len` bytes, `/silent` never
-    /// says anything, `/plain` is an ordinary page that does not upgrade
-    /// and `/auth` upgrades only a request with `Authorization: Bearer
-    /// t0ken`, then sends the `X-Probe` and `Host` it saw.
+    /// Routes: `/echo`, `/hello` greets, `/close` with a reason, `/drop` without,
+    /// `/sized/{len}`, `/silent`, `/plain` (no upgrade), `/auth` (`Bearer t0ken`).
     fn app() -> Router {
         Router::new()
             .route("/auth", get(auth))

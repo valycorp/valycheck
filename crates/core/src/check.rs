@@ -1,8 +1,4 @@
-//! What a monitor checks: [`Check`], one variant per kind, and each kind's
-//! configuration.
-//!
-//! The small kinds live here; a kind with rules, secrets or a parser of its
-//! own has a submodule, and URL and header redaction has one too.
+//! What a monitor checks: [`Check`] and each kind's configuration.
 
 use std::{collections::BTreeMap, fmt, net::SocketAddr, num::NonZero, str::FromStr};
 
@@ -32,18 +28,7 @@ pub use smtp::{SmtpCheck, SmtpSecurity, SmtpTls};
 pub use snmp::{Oid, SnmpCheck, SnmpExpect};
 pub use websocket::WebSocketCheck;
 
-/// What a monitor checks, one variant per kind.
-///
-/// In TOML the kind is the single key of the table:
-/// `check = { http = { url = "https://example.com" } }`.
-///
-/// Each kind's rules beyond its field types (an HTTP, database, Redis, MQTT
-/// or WebSocket URL names its kind's scheme, and all but a database URL a
-/// host, HTTP and WebSocket headers are valid and a WebSocket check leaves
-/// the handshake's own alone, a push token is long enough, an MQTT topic
-/// filter is valid, an SMTP certificate expiry check has TLS) are enforced
-/// by the kind's constructor, which deserializing goes through too, so a
-/// value that breaks them cannot be built.
+/// What a monitor checks; each kind's constructor, used by deserializing too, enforces its rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Check {
@@ -71,16 +56,13 @@ pub enum Check {
     Snmp(SnmpCheck),
     /// An MQTT broker connection, and optionally a message on a topic.
     Mqtt(MqttCheck),
-    /// A WebSocket upgrade, then optionally a message sent and a reply
-    /// expected.
+    /// A WebSocket upgrade, then optionally a message sent and a reply expected.
     #[serde(rename = "websocket")]
     WebSocket(WebSocketCheck),
 }
 
 impl Check {
-    /// The kind's name as written in the config: `"http"`, `"tcp"`, `"dns"`,
-    /// `"ping"`, `"push"`, `"postgres"`, `"mysql"`, `"redis"`, `"docker"`, `"smtp"`,
-    /// `"snmp"`, `"mqtt"` or `"websocket"`.
+    /// The kind's name as written in the config, such as `"http"`.
     #[must_use = "reading the kind has no effect on its own"]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -101,22 +83,14 @@ impl Check {
     }
 }
 
-/// The timeout of a check that does not set one, whatever its kind: 10
-/// seconds. Each kind's `DEFAULT_TIMEOUT` is this, and so is the deadline of
-/// a kind that has no `timeout` of its own.
+/// The timeout of a check that does not set one, whatever its kind.
 pub const DEFAULT_TIMEOUT: Interval = Interval::from_secs(10);
 
-/// The serde default of every kind's `timeout`.
 const fn default_timeout() -> Interval {
     DEFAULT_TIMEOUT
 }
 
-/// Whether `url` starts with one of `schemes` and `://`. The error shows
-/// the URL as [`redact_url`] does.
-///
-/// The authority may be empty here: a database URL such as
-/// `postgres:///app?host=/run/postgresql` names a Unix socket that way. A
-/// kind that always connects to a host checks that too, with [`url_host`].
+/// The authority may be empty: `postgres:///app?host=/run/postgresql` names a Unix socket.
 fn url_scheme(url: &str, schemes: &[&str]) -> Result<(), RuleError> {
     let scheme = url.split_once("://").map(|(scheme, _)| scheme);
     if scheme.is_some_and(|scheme| schemes.contains(&scheme)) {
@@ -127,10 +101,7 @@ fn url_scheme(url: &str, schemes: &[&str]) -> Result<(), RuleError> {
     Err(RuleError::new(format!("URL `{shown}` must start with {expected}")))
 }
 
-/// Whether `url`, which [`url_scheme`] has accepted, names a host after
-/// its `://` (and any userinfo), so `http://`, `ws://:80/` and
-/// `redis://user@/0` are refused. The error shows the URL as
-/// [`redact_url`] does.
+/// Whether `url` names a host after its `://` and any userinfo.
 fn url_host(url: &str) -> Result<(), RuleError> {
     let rest = url.split_once("://").map_or("", |(_, rest)| rest);
     let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
@@ -147,11 +118,7 @@ fn url_host(url: &str) -> Result<(), RuleError> {
     Ok(())
 }
 
-/// Whether `headers` can all be sent: each name an RFC 9110 token (ASCII
-/// letters, digits and the punctuation the RFC allows, no space), each value
-/// free of control characters but tab (CR, LF and NUL among them), as an
-/// HTTP client requires. The error names the header and never shows its
-/// value, which may be a credential.
+/// The error names the header but never shows its value, which may be a credential.
 fn header_rules(headers: &BTreeMap<String, String>) -> Result<(), RuleError> {
     for (name, value) in headers {
         let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
@@ -170,9 +137,6 @@ fn header_rules(headers: &BTreeMap<String, String>) -> Result<(), RuleError> {
 }
 
 /// A host name or IP address to connect to: any text that is not blank.
-///
-/// Whether the name resolves is learnt only when the check runs; a blank
-/// one never could, so it is refused when parsed or deserialized.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Host(String);
@@ -226,7 +190,6 @@ impl fmt::Display for DnsName {
     }
 }
 
-/// `s`, owned, unless it is empty or only white space.
 fn non_blank(what: &'static str, s: &str) -> Result<String, ParseError> {
     if s.trim().is_empty() {
         return Err(ParseError::new(what, s, "it must not be blank"));
@@ -316,19 +279,16 @@ const fn default_ping_count() -> NonZero<u8> {
     NonZero::<u8>::MIN
 }
 
-/// `toml`, a check table such as `tcp = { host = "h", port = 1 }`, parsed.
 #[cfg(test)]
 fn parse_check(toml: &str) -> Check {
     toml::from_str(toml).unwrap()
 }
 
-/// The error `toml`, a check table that breaks a rule, is refused with.
 #[cfg(test)]
 fn refused_check(toml: &str) -> String {
     match toml::from_str::<Check>(toml) {
         Ok(check) => panic!("{toml} parsed as {check:?}"),
-        // The message alone: the error's display also quotes the TOML it was
-        // given, secrets included, as it does for any parse error.
+        // The message alone: the error's display quotes the TOML, secrets included.
         Err(err) => err.message().to_owned(),
     }
 }
@@ -385,8 +345,6 @@ mod tests {
         }
     }
 
-    /// Asserts that `toml` and `json`, the same check, are refused with
-    /// `error`, and that neither error shows `s3cret`.
     fn assert_refused(toml: &str, json: &str, error: &str) {
         let err = refused_check(toml);
         assert!(err.contains(error) && !err.contains("s3cret"), "{toml}: {err}");

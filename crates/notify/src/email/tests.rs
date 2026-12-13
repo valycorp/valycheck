@@ -27,8 +27,7 @@ fn smtp(host: &str, from: &str, extra: &str) -> Result<Smtp, String> {
     toml::from_str::<File>(&toml).map(|f| f.smtp).map_err(|e| e.to_string())
 }
 
-/// An `[smtp]` table for a plain-text server on `port` of localhost, with
-/// `auth` added to it, one email receiver `mail` and `routes`.
+/// A plain-text `[smtp]` on localhost `port` with `auth`, one receiver `mail` and `routes`.
 fn config(port: u16, auth: &str, routes: &str) -> (Smtp, Alerting) {
     let toml = format!(
         "[smtp]\nhost = \"127.0.0.1\"\nport = {port}\ntls = \"none\"\n\
@@ -56,18 +55,13 @@ fn notification(receiver: &str) -> Notification {
     }
 }
 
-/// What a client told the fake SMTP server: its commands, and the message
-/// it sent after `DATA` (lines joined with `\n`).
 #[derive(Debug, Default)]
 struct Transcript {
     commands: Vec<String>,
     data: String,
 }
 
-/// A fake SMTP server on localhost that takes one connection, accepts any
-/// login and records the transaction; it rejects every recipient when
-/// `reject_rcpt`. Returns its port and the transcript once the client
-/// leaves.
+/// A one-connection fake SMTP server; rejects every recipient when `reject_rcpt`.
 async fn fake_smtp(reject_rcpt: bool) -> (u16, JoinHandle<Transcript>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -115,8 +109,7 @@ async fn transcript(server: JoinHandle<Transcript>) -> Transcript {
     tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap()
 }
 
-/// `text` with quoted-printable soft breaks and `=XX` escapes undone, as
-/// lettre encodes the HTML part; other text passes through.
+/// `text` with lettre's quoted-printable soft breaks and `=XX` escapes undone.
 fn quoted_printable_decoded(text: &str) -> String {
     let mut out = Vec::new();
     let mut bytes = text.bytes();
@@ -153,12 +146,8 @@ async fn a_server_that_never_answers_fails_the_send_at_the_deadline() {
     drop(listener);
 }
 
-/// A port on localhost that nothing listens on for as long as the returned
-/// pair of connected sockets lives, so every connection to it is refused at
-/// once. The pair holds the port, which the kernel counts as in use: no other
-/// process gets it as an ephemeral port or binds it. A port released by a
-/// dropped listener, as these tests used, was free for any other process to
-/// take before the connection.
+/// A localhost port that refuses every connection while the returned socket pair lives;
+/// the pair holds the port, so no other process can take it.
 async fn refused_port() -> (u16, (TcpStream, TcpStream)) {
     let socket = TcpSocket::new_v4().unwrap();
     // Set by default on Unix; with it another socket could share the port.
@@ -230,14 +219,11 @@ fn a_login_without_tls_is_refused_unless_the_relay_is_local() {
             let parsed = smtp(local, "a@b", &extra).unwrap();
             assert_eq!((parsed.tls, parsed.auth.is_some()), (SmtpTls::None, true), "{local}");
         }
-        // Not loopback, however close the name.
         for remote in ["10.0.0.1", "localhost.example.com", "::2"] {
             assert!(smtp(remote, "a@b", &extra).is_err(), "{remote}");
         }
-        // With TLS, a remote login is fine.
         smtp("mail.example.com", "a@b", login).unwrap();
     }
-    // Without a login, plain text to a remote relay stays allowed.
     smtp("mail.example.com", "a@b", "tls = \"none\"").unwrap();
 }
 
@@ -248,7 +234,6 @@ fn the_password_comes_from_the_environment_when_the_mailer_is_built() {
     let err = Mailer::with_env(&with_env, |_| None).unwrap_err().to_string();
     assert!(err.contains("environment variable `PW` (password_env) is not set"), "{err}");
     Mailer::with_env(&with_env, |name| (name == "PW").then(|| "s3cret".to_owned())).unwrap();
-    // TLS modes build their verifier up front.
     for tls in ["starttls", "tls"] {
         let tls = smtp("mail.example.com", "a@b", &format!("tls = \"{tls}\"")).unwrap();
         Mailer::new(&tls).unwrap();
@@ -257,8 +242,7 @@ fn the_password_comes_from_the_environment_when_the_mailer_is_built() {
 
 #[test]
 fn a_tls_error_appears_once_in_the_chain() {
-    // lettre's error type has no public constructor; a malformed SMTP URL
-    // is the simplest way to get one.
+    // lettre's error has no public constructor; a malformed URL yields one.
     let Err(lettre) = AsyncSmtpTransport::<Tokio1Executor>::from_url("not a url") else {
         panic!("a malformed SMTP URL should be refused");
     };
@@ -326,7 +310,6 @@ async fn a_refused_connection_fails_the_send() {
     let (port, _held) = refused_port().await;
     let (smtp, alerting) = config(port, "", "");
     let notifier = EmailNotifier::new(Mailer::new(&smtp).unwrap(), &alerting, "");
-    // Refused at once: it never waits for the SMTP timeout.
     let fired = notification("mail");
     let send = notifier.notify(&fired);
     let err = tokio::time::timeout(Duration::from_secs(10), send).await.unwrap().unwrap_err();
@@ -335,7 +318,6 @@ async fn a_refused_connection_fails_the_send() {
     assert!(err.is_transient());
     let err = notifier.notify(&notification("hook")).await.unwrap_err();
     assert_eq!(err, SendError::UnknownReceiver("hook".to_owned()));
-    // Refused to the end: the port was never free for another process to take.
     let again = TcpStream::connect(("127.0.0.1", port)).await.unwrap_err();
     assert_eq!(again.kind(), std::io::ErrorKind::ConnectionRefused);
 }

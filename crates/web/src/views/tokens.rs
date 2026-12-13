@@ -1,5 +1,4 @@
-//! The API tokens page: the tokens, a form to make one, and a token just
-//! made, shown once.
+//! The API tokens page: the tokens, a create form, and a new token, shown once.
 
 use maud::{Markup, html};
 use valycheck_store::{ApiToken, Scope};
@@ -11,7 +10,6 @@ use crate::tokens::{PATH, Plain, TokenForm};
 /// What the page shows besides the stored tokens.
 #[derive(Debug)]
 pub(crate) struct Page<'a> {
-    /// The create form's values.
     pub form: &'a TokenForm,
     pub flash: Option<&'a Flash>,
     /// The token just made, in the clear: this is the only time it is shown.

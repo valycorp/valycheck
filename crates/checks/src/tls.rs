@@ -1,10 +1,6 @@
-//! TLS for the checks that speak their protocol themselves over TCP (SMTP,
-//! Redis, MQTT, WebSocket): tokio-rustls on the ring provider, verifying the
-//! server certificate with the platform verifier as the HTTP check's reqwest
-//! does, unless the check's policy is `insecure`.
-//!
-//! This is the crate's one TLS client setup and its one verifier that accepts
-//! any certificate, so the `insecure` policy means the same for every check.
+//! TLS for the checks that speak their protocol over TCP (SMTP, Redis, MQTT,
+//! WebSocket): the crate's one TLS client setup, so the `insecure` policy
+//! means the same for every check.
 
 use std::{
     fmt, io,
@@ -34,19 +30,15 @@ pub(crate) enum Alpn {
     Http1,
 }
 
-/// A TLS configuration, or why it could not be built.
 type Config = Result<Arc<ClientConfig>, rustls::Error>;
 
-/// One TLS configuration per ALPN offer and certificate policy, built on
-/// first use.
 static VERIFYING: LazyLock<Config> = LazyLock::new(|| config(TlsPolicy::Verify, Alpn::None));
 static INSECURE: LazyLock<Config> = LazyLock::new(|| config(TlsPolicy::Insecure, Alpn::None));
 static VERIFYING_HTTP1: LazyLock<Config> = LazyLock::new(|| config(TlsPolicy::Verify, Alpn::Http1));
 static INSECURE_HTTP1: LazyLock<Config> =
     LazyLock::new(|| config(TlsPolicy::Insecure, Alpn::Http1));
 
-/// Why a TLS connection could not be made; its `Display` is the reason the
-/// check is down.
+/// Why a TLS connection could not be made; its `Display` is the down reason.
 #[derive(Debug)]
 pub(crate) enum Error {
     /// The client configuration could not be built.
@@ -71,10 +63,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The TLS handshake on `tcp` with `host`, offering `alpn` and checking its
-/// certificate as `policy` says. Once the handshake succeeds, the server
-/// certificate's expiry is recorded in `seen`, as [`crate::Certificate`]
-/// explains.
+/// The TLS handshake on `tcp` with `host`; records the certificate's expiry in `seen`.
 pub(crate) async fn connect(
     tcp: TcpStream,
     host: &str,
@@ -100,15 +89,13 @@ pub(crate) async fn connect(
     Ok(tls)
 }
 
-/// When the DER-encoded certificate `der` expires; `None` when it does not
-/// parse.
+/// `None` when the certificate does not parse.
 pub(crate) fn not_after(der: &[u8]) -> Option<Timestamp> {
     let cert = Certificate::from_der(der).ok()?;
     let since_epoch: Duration = cert.tbs_certificate().validity().not_after.to_unix_duration();
     Timestamp::from_duration(SignedDuration::try_from(since_epoch).ok()?).ok()
 }
 
-/// When the server's certificate expires, if it sent one that parses.
 fn expiry(tls: &TlsStream<TcpStream>) -> Option<Timestamp> {
     let (_, session) = tls.get_ref();
     session.peer_certificates()?.first().and_then(|cert| not_after(cert))
@@ -131,9 +118,8 @@ fn config(policy: TlsPolicy, alpn: Alpn) -> Config {
     Ok(Arc::new(config))
 }
 
-/// Accepts any certificate (self-signed, expired, another host's), as the
-/// `insecure` policy asks; the handshake's signatures are still checked, so
-/// the server holds the certificate's key.
+/// Accepts any certificate, as the `insecure` policy asks; the handshake's
+/// signatures are still checked, so the server holds the certificate's key.
 #[derive(Debug)]
 struct AnyCertificate(Arc<CryptoProvider>);
 
@@ -187,14 +173,10 @@ pub(crate) mod tests {
     /// The day the fixture's self-signed certificate expires, at midnight UTC.
     pub(crate) const NOT_AFTER: Date = civil::date(2100, 1, 2);
 
-    /// [`NOT_AFTER`] as the instant a check records for the fixture's
-    /// certificate.
     pub(crate) fn fixture_expiry() -> Timestamp {
         Offset::UTC.to_timestamp(NOT_AFTER.to_datetime(civil::Time::midnight())).unwrap()
     }
 
-    /// A TLS acceptor with a self-signed certificate for 127.0.0.1 that
-    /// expires at [`NOT_AFTER`].
     pub(crate) fn acceptor() -> TlsAcceptor {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
         params.not_after = rcgen::date_time_ymd(
@@ -217,8 +199,6 @@ pub(crate) mod tests {
         TlsAcceptor::from(Arc::new(config))
     }
 
-    /// Accepts one plain TCP connection on 127.0.0.1 and hands it to `serve`;
-    /// yields the address and a handle to what `serve` returns.
     pub(crate) async fn serve_once<F, Fut>(serve: F) -> (String, JoinHandle<Fut::Output>)
     where
         F: FnOnce(TcpStream) -> Fut + Send + 'static,
@@ -233,10 +213,6 @@ pub(crate) mod tests {
         (addr, handle)
     }
 
-    /// Accepts one connection on 127.0.0.1, completes the handshake with
-    /// [`acceptor`] and hands the stream to `serve`; yields the address and
-    /// a handle to what `serve` returns, or to the default value when the
-    /// handshake fails.
     pub(crate) async fn serve_tls_once<F, Fut>(serve: F) -> (String, JoinHandle<Fut::Output>)
     where
         F: FnOnce(server::TlsStream<TcpStream>) -> Fut + Send + 'static,

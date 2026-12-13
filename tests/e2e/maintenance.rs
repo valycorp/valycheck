@@ -1,6 +1,5 @@
-//! Maintenance end to end: a monitor that is down inside a window stays in
-//! maintenance and alerts nobody, then goes down and alerts once the window
-//! ends.
+//! Maintenance end to end: a monitor down inside a window stays in maintenance and alerts
+//! nobody, then goes down and alerts once the window ends.
 
 use std::time::Duration;
 
@@ -16,8 +15,7 @@ async fn a_monitor_in_a_window_alerts_nobody_and_resumes_after() {
     let port = fixtures::closed_port().await;
     let now = Timestamp::now();
     let start = now.checked_sub(Duration::from_hours(1)).unwrap();
-    // Long enough to cover the app's start and the monitors' first beats on
-    // a loaded machine.
+    // Covers the app's start and the monitors' first beats on a loaded machine.
     let end = now.checked_add(Duration::from_secs(10)).unwrap();
     let check = format!("{{ tcp = {{ host = \"127.0.0.1\", port = {port} }} }}");
     let config = format!(
@@ -29,7 +27,6 @@ async fn a_monitor_in_a_window_alerts_nobody_and_resumes_after() {
     let mut app = Valycheck::start(Sandbox::new(&config), &[]).await;
     let store = app.store().await;
 
-    // Down after the window, and alerting.
     let alert = eventually("an alert for api", async || {
         let history = store.alert_history(10).await.unwrap();
         history.into_iter().find(|a| a.monitor.as_str() == "api")

@@ -5,9 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{TlsPolicy, default_timeout, redact_url, url_host, url_scheme};
 use crate::{Interval, RuleError};
 
-/// A database engine a [`DatabaseCheck`] connects to, which names the URL
-/// schemes its driver takes. Implemented by [`Postgres`] and [`Mysql`]
-/// only.
+/// A database engine a [`DatabaseCheck`] connects to; only [`Postgres`] and [`Mysql`].
 pub trait DatabaseKind:
     sealed::Sealed + Clone + Copy + PartialEq + Eq + fmt::Debug + Send + Sync + 'static
 {
@@ -45,22 +43,14 @@ pub type MysqlCheck = DatabaseCheck<Mysql>;
 
 /// A connection to a PostgreSQL or MySQL server (`K`) that runs `query`.
 ///
-/// The URL is the driver's connection URL (`postgres://user:password@host/db`,
-/// `mysql://...`), so it may hold a password: [`fmt::Debug`] shows it as
-/// [`redact_url`] does. It is set only through [`DatabaseCheck::new`],
-/// deserializing included, so it always names one of `K`'s schemes.
-///
-/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`]).
+/// [`fmt::Debug`] redacts the URL as [`redact_url`] does; [`Serialize`] keeps it for the store.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DatabaseDef", into = "DatabaseDef", bound = "")]
 pub struct DatabaseCheck<K: DatabaseKind> {
     url: String,
     /// The statement to run once connected; `SELECT 1` when left out.
     pub query: String,
-    /// How long connecting and the query may take together; 10 seconds when
-    /// left out.
+    /// How long connecting and the query may take together; 10 seconds when left out.
     pub timeout: Interval,
     kind: PhantomData<K>,
 }
@@ -71,13 +61,11 @@ impl<K: DatabaseKind> DatabaseCheck<K> {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
 
-    /// A check that connects to `url` and runs the default query, with the
-    /// default timeout.
+    /// A check that runs the default query on `url`, with the default timeout.
     ///
     /// # Errors
     ///
-    /// `url` does not start with one of `K`'s schemes; the error shows it as
-    /// [`redact_url`] does.
+    /// `url` does not start with one of `K`'s schemes; the error shows it redacted.
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, K::SCHEMES)?;
         let query = Self::DEFAULT_QUERY.to_owned();
@@ -91,7 +79,6 @@ impl<K: DatabaseKind> DatabaseCheck<K> {
     }
 }
 
-/// A database check as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatabaseDef {
@@ -133,26 +120,16 @@ impl<K: DatabaseKind> fmt::Debug for DatabaseCheck<K> {
     }
 }
 
-/// A connection to a Redis server that answers `PING`, after `AUTH` and
-/// `SELECT` when the URL asks for them.
+/// A connection to a Redis server that answers `PING`, after any `AUTH` and `SELECT`.
 ///
-/// The URL is `redis://[[username]:password@]host[:port][/db]`, or
-/// `rediss://` for TLS, so it may hold a password: [`fmt::Debug`] shows it
-/// as [`redact_url`] does. It is set only through [`RedisCheck::new`],
-/// deserializing included, so it always has one of those schemes.
-///
-/// [`Serialize`] writes the URL in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`]).
+/// [`fmt::Debug`] redacts the URL as [`redact_url`] does; [`Serialize`] keeps it for the store.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RedisDef", into = "RedisDef")]
 pub struct RedisCheck {
     url: String,
-    /// How long connecting and the commands may take together; 10 seconds
-    /// when left out.
+    /// How long connecting and the commands may take together; 10 seconds when left out.
     pub timeout: Interval,
-    /// Whether to verify a `rediss://` server's certificate; verified when
-    /// left out.
+    /// Whether to verify a `rediss://` server's certificate; verified when left out.
     pub tls: TlsPolicy,
 }
 
@@ -160,13 +137,11 @@ impl RedisCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
 
-    /// A check of the server at `url`, with the default timeout and a
-    /// verified certificate.
+    /// A check of the server at `url`, with the default timeout and a verified certificate.
     ///
     /// # Errors
     ///
-    /// `url` is not `redis://` or `rediss://`, or names no host; the error
-    /// shows it as [`redact_url`] does.
+    /// `url` is not `redis://` or `rediss://`, or names no host; the error shows it redacted.
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, &["redis", "rediss"])?;
         url_host(&url)?;
@@ -180,7 +155,6 @@ impl RedisCheck {
     }
 }
 
-/// A Redis check as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RedisDef {

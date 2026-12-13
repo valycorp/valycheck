@@ -1,24 +1,9 @@
 //! API tokens: the page that creates and revokes them, and the bearer
 //! check the JSON API and the metrics endpoints use.
 //!
-//! - `GET /tokens` lists the tokens (name, scopes, created, last used) with
-//!   the form that makes one; `POST /tokens` makes one and shows it once;
-//!   `POST /tokens/{id}/revoke` deletes one. They need the admin's session.
-//! - A token is `vct_` and 64 hex digits (32 random bytes). Only its
-//!   SHA-256 is stored, and a presented token is found by that hash: the
-//!   token is high-entropy, so a fast hash is enough and no argon2 runs per
-//!   request.
-//! - [`authorize`] checks `Authorization: Bearer <token>` against the stored
-//!   tokens and a [`Scope`], and records the token's last use. That is a
-//!   write per token, not per request: the first use writes it, and then
-//!   only a request a minute or more after the time recorded
-//!   ([`TOUCH_INTERVAL_S`]). The tokens page shows the time to the minute,
-//!   so nothing visible is lost. Only the hash and the scopes decide whether
-//!   a token is accepted; a failed write of the last use is logged and
-//!   changes nothing. The rule is read from the token row itself, so
-//!   requests in flight at once, each having read the row before the first
-//!   of them writes, each write it: at most as many writes per minute as
-//!   concurrent requests, and never one per request.
+//! Only a token's SHA-256 is stored: tokens are 32 random bytes, so a fast hash
+//! suffices. [`authorize`] records a token's last use at most once a minute
+//! ([`TOUCH_INTERVAL_S`]), not per request.
 
 use std::fmt;
 
@@ -40,21 +25,15 @@ use crate::views::{self, Flash, FlashKind};
 pub(crate) const PATH: &str = "/tokens";
 /// What every token starts with, so a leaked one is recognisable.
 const PREFIX: &str = "vct_";
-/// Random bytes in a token.
 const TOKEN_BYTES: usize = 32;
-/// The longest token name, in characters.
 const MAX_NAME_CHARS: usize = 64;
-/// How long, in seconds, after the last recorded use of a token before
-/// another request with it records its own time.
 const TOUCH_INTERVAL_S: i64 = 60;
 
-/// A token in the clear, as shown once after it is made. Its `Debug` hides
-/// it.
+/// A token in the clear, as shown once after it is made. Its `Debug` hides it.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Plain(String);
 
 impl Plain {
-    /// A fresh random token.
     fn generate() -> Result<Self, getrandom::Error> {
         let mut bytes = [0_u8; TOKEN_BYTES];
         getrandom::fill(&mut bytes)?;
@@ -78,8 +57,7 @@ pub(crate) fn hash(token: &str) -> String {
     HEXLOWER.encode(&Sha256::digest(token.as_bytes()))
 }
 
-/// Whether `token` looks like one valycheck makes, so a stray value costs
-/// no query.
+/// Whether `token` looks like one of ours, so a stray value costs no query.
 fn well_formed(token: &str) -> bool {
     token.strip_prefix(PREFIX).is_some_and(|rest| {
         rest.len() == TOKEN_BYTES.saturating_mul(2)
@@ -87,8 +65,7 @@ fn well_formed(token: &str) -> bool {
     })
 }
 
-/// The token of an `Authorization: Bearer <token>` header, if there is
-/// one. The scheme is matched without regard to case.
+/// The token of an `Authorization: Bearer` header; the scheme is case-insensitive.
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
@@ -115,8 +92,7 @@ impl From<valycheck_store::Error> for Denied {
     }
 }
 
-/// The stored token `given` is, when it may be used for `scope`; its last
-/// use is recorded as of now (see [`authorize_at`]).
+/// The stored token `given` is, when it may be used for `scope`; records its last use.
 ///
 /// # Errors
 ///
@@ -129,10 +105,8 @@ pub(crate) async fn authorize(
     authorize_at(store, given, scope, Timestamp::now()).await
 }
 
-/// [`authorize`] at `now`. The scope is checked first, so a refusal records
-/// nothing; then the token's last use is written as `now`, unless one is
-/// recorded less than [`TOUCH_INTERVAL_S`] before it. A token that is
-/// accepted is returned whether or not that write succeeded.
+/// [`authorize`] at `now`. A refusal records nothing; a failed write of the last
+/// use does not refuse the token.
 ///
 /// # Errors
 ///
@@ -157,9 +131,7 @@ pub(crate) async fn authorize_at(
     Ok(token)
 }
 
-/// Records `token`'s last use as `now`. A failed write is logged, not
-/// returned: the last use is shown on a page and decides nothing, so it
-/// must not fail the request that caused it.
+/// Records `token`'s last use; a failure is logged and never fails the request.
 async fn record(store: &Store, token: &ApiToken, now: Timestamp) {
     if let Err(e) = store.touch_token(token.id, now).await {
         tracing::warn!(token = token.id, error = %e, "cannot record the last use of an API token");
@@ -197,7 +169,6 @@ impl TokenForm {
         Ok(form)
     }
 
-    /// Checks the form: a name of 1 to 64 characters and a scope or more.
     fn check(&self) -> Result<(), &'static str> {
         let name = self.name.trim();
         if name.is_empty() {
@@ -213,8 +184,7 @@ impl TokenForm {
     }
 }
 
-/// The page, answered with `status`. It never goes to a cache: it may show a
-/// token in the clear.
+/// The page, answered with `status`; never stored, as it may show a token.
 async fn render(state: &AppState, page: view::Page<'_>, status: StatusCode) -> Response {
     match state.store.tokens().await {
         Ok(tokens) => show(&tokens, &page, status),
@@ -222,18 +192,15 @@ async fn render(state: &AppState, page: view::Page<'_>, status: StatusCode) -> R
     }
 }
 
-/// The page over `tokens`, never stored: it may show a new token.
 fn show(tokens: &[ApiToken], page: &view::Page<'_>, status: StatusCode) -> Response {
     views::no_store((status, view::page(tokens, page)))
 }
 
-/// `GET /tokens`.
 async fn page(State(state): State<AppState>) -> Response {
     let form = TokenForm { scopes: vec![Scope::Read], ..TokenForm::default() };
     render(&state, view::Page { form: &form, flash: None, created: None }, StatusCode::OK).await
 }
 
-/// `POST /tokens`: makes a token, stores its hash and shows it once.
 async fn create(
     State(state): State<AppState>,
     Form(pairs): Form<Vec<(String, String)>>,
@@ -283,8 +250,6 @@ async fn create(
     show(&tokens, &page, StatusCode::CREATED)
 }
 
-/// `POST /tokens/{id}/revoke`: deletes the token, which stops working at
-/// once.
 async fn revoke(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
     match state.store.delete_token(id).await {
         Ok(true) => Redirect::to(PATH).into_response(),
@@ -295,8 +260,7 @@ async fn revoke(State(state): State<AppState>, Path(id): Path<i64>) -> Response 
     }
 }
 
-/// Makes and stores a token named `name` with `scopes`; returns it in the
-/// clear, and its id.
+/// Makes and stores a token; returns it in the clear, and its id.
 #[cfg(test)]
 pub(crate) async fn issue(store: &Store, name: &str, scopes: &[Scope]) -> (String, i64) {
     let plain = Plain::generate().unwrap();

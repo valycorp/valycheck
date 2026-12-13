@@ -1,12 +1,6 @@
 //! HTTP server: routes, server-rendered views, SSE, auth and metrics.
 //!
-//! [`router`] builds the axum [`Router`] over an [`AppState`]; [`serve`] runs it on
-//! a bound listener until a [`CancellationToken`] is cancelled. Every route but
-//! a few public ones needs the admin's session.
-//!
-//! The public surface is the items at this root and nothing else: every
-//! module, the views included, is private, and the binary reaches the web
-//! only through these re-exports.
+//! Only the items at this root are public; every module is private.
 #![forbid(unsafe_code)]
 
 mod alerts;
@@ -57,12 +51,8 @@ pub use crate::status::{
     DuplicateSlug, InvalidSlug, InvalidStatusPage, Slug, StatusPage, StatusPageSet,
 };
 
-/// A whole value every request reads and only a reload replaces, such as a
-/// config snapshot: the status pages and the receivers.
-///
-/// It is a `watch` channel holding the latest version. A request takes that
-/// version without a lock, and replacing the value publishes the next one
-/// whole; nobody waits for a change.
+/// A value every request reads and only a reload replaces, held in a `watch`
+/// channel so reads take no lock.
 #[derive(Clone, Debug)]
 struct Latest<T> {
     replaced_by: watch::Sender<T>,
@@ -75,22 +65,17 @@ impl<T: Clone> Latest<T> {
         Self { replaced_by, current }
     }
 
-    /// The current version.
     fn get(&self) -> T {
         self.current.borrow().clone()
     }
 
-    /// Makes `value` the current version.
     fn set(&self, value: T) {
         drop(self.replaced_by.send_replace(value));
     }
 }
 
-/// What every handler can reach.
-///
-/// Each part the scheduler provides is one field with a `with_*` builder. It
-/// is cloned per request, so each field is a cheap handle (a pool, a sender,
-/// an `Arc`).
+/// What every handler can reach. Cloned per request, so each field is a cheap
+/// handle (a pool, a sender, an `Arc`).
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct AppState {
@@ -99,47 +84,23 @@ pub struct AppState {
     limiter: Arc<auth::Limiter>,
     metrics: Metrics,
     push: Arc<dyn PushSink>,
-    /// The scheduler's event broadcast, which the live views subscribe to.
     events: broadcast::Sender<Event>,
-    /// The monitor list's rows rendered for recent beats, shared by every
-    /// subscriber of the live list ([`sse::LiveRows`]).
     live_rows: Arc<sse::LiveRows>,
-    /// The public badges drawn recently, served for a short while
-    /// ([`badge::BadgeCache`]).
     badges: Arc<badge::BadgeCache>,
-    /// Told about every monitor the web adds, changes or deletes; without
-    /// one, changes reach the scheduler when it next starts.
+    /// Without one, monitor changes reach the scheduler when it next starts.
     control: Option<Arc<dyn MonitorControl>>,
-    /// The public URL valycheck is reached at (`VALYCHECK_BASE_URL`),
-    /// for push URLs and the CSRF origin check.
+    /// Used for push URLs and the CSRF origin check.
     base_url: Option<BaseUrl>,
-    /// The reverse proxies whose `X-Forwarded-For` names the client that
-    /// login rate limiting counts against; none by default.
+    /// Proxies whose `X-Forwarded-For` login rate limiting trusts; none by default.
     trusted_proxies: Arc<[IpAddr]>,
-    /// The wall clock the second factor reads: its pending-login expiry and
-    /// TOTP steps.
     clock: Arc<dyn auth::Clock>,
-    /// The public status pages from `valycheck.toml`, with their entries as
-    /// last read, served for a short while. A reload replaces both together
-    /// ([`AppState::set_status_pages`]).
     status_pages: Latest<status::StatusPages>,
-    /// The bearer token the metrics endpoints require, besides API tokens
-    /// with the `metrics` scope; open without either.
     metrics_token: Option<metrics::Token>,
-    /// Sent after each change to the stored alerts, which the alerts page
-    /// follows.
     alerts: broadcast::Sender<AlertChanged>,
-    /// The receivers from `valycheck.toml`, as the receivers page shows
-    /// them; a reload replaces them ([`AppState::set_receivers`]).
     receivers: Latest<Arc<[alerts::ReceiverInfo]>>,
-    /// Sends the receivers page's test notifications; without one the
-    /// button says tests are not available.
     test_sender: Option<Arc<dyn TestSender>>,
-    /// The binary's maintenance windows; without one the page lists only
-    /// the stored windows, which apply when valycheck next starts.
     maintenance: Option<Arc<dyn MaintenanceControl>>,
-    /// Cancelled when [`serve`] stops: the live streams end with it, as the
-    /// server waits for every open response before it returns.
+    /// Cancelled when [`serve`] stops; the server waits for the live streams to end.
     shutdown: CancellationToken,
 }
 
@@ -171,8 +132,7 @@ impl AppState {
         }
     }
 
-    /// The same state recording into `metrics`, shared with the scheduler,
-    /// instead of metrics of its own.
+    /// The same state recording into `metrics`, shared with the scheduler.
     #[must_use]
     pub fn with_metrics(mut self, metrics: Metrics) -> Self {
         self.metrics = metrics;
@@ -186,8 +146,7 @@ impl AppState {
         self
     }
 
-    /// Live views follow `events`, the scheduler's event broadcast. Until
-    /// this is set they get a broadcast nobody publishes to.
+    /// Live views follow `events`, the scheduler's event broadcast.
     #[must_use]
     pub fn with_events(mut self, events: broadcast::Sender<Event>) -> Self {
         self.events = events;
@@ -201,80 +160,61 @@ impl AppState {
         self
     }
 
-    /// The public URL valycheck is reached at, such as
-    /// `https://status.example.com`; push URLs are shown under it, and form
-    /// posts from its origin pass the CSRF check behind a proxy.
+    /// The public URL valycheck is reached at; push URLs are shown under it and
+    /// form posts from its origin pass the CSRF check behind a proxy.
     #[must_use]
     pub fn with_base_url(mut self, base_url: BaseUrl) -> Self {
         self.base_url = Some(base_url);
         self
     }
 
-    /// Trusts `proxies` to name the client in `X-Forwarded-For`: a request
-    /// from one of them counts against the forwarded address in login rate
-    /// limiting, instead of the proxy's own. Without this every request
-    /// counts against its peer address, which behind a proxy is the proxy.
+    /// Trusts `proxies` to name the client in `X-Forwarded-For` for login rate
+    /// limiting; otherwise every request counts against its peer address.
     #[must_use]
     pub fn with_trusted_proxies(mut self, proxies: Vec<IpAddr>) -> Self {
         self.trusted_proxies = proxies.into_iter().map(|ip| ip.to_canonical()).collect();
         self
     }
 
-    /// Serves `pages` under `/status/<slug>`, open to anyone; without
-    /// this there are none. Their slugs are unique: [`StatusPageSet`]
-    /// holds no two pages on one.
-    ///
-    /// The pages are not fixed at start: [`AppState::set_status_pages`]
-    /// replaces them later, as a reload does.
+    /// Serves `pages` under `/status/<slug>`, open to anyone.
     #[must_use]
     pub fn with_status_pages(self, pages: StatusPageSet) -> Self {
         self.set_status_pages(pages);
         self
     }
 
-    /// Replaces the status pages with `pages`, for every router built from
-    /// this state and from any clone of it: a config reload calls it.
-    ///
-    /// Their entries as last read are dropped with the pages they belonged
-    /// to, so a page whose matchers changed shows what it selects now, and
-    /// not what it selected before, for as long as they are cached.
+    /// Replaces the status pages for every clone of this state, as a reload does.
+    /// Their cached entries are dropped with them, so a changed page never shows
+    /// what its old matchers selected.
     pub fn set_status_pages(&self, pages: StatusPageSet) {
         let pages = pages.into_vec().into();
         self.status_pages.set(status::StatusPages { pages, cache: Arc::default() });
     }
 
-    /// `/metrics` and `/metrics/monitors` answer only requests carrying
-    /// `Authorization: Bearer <token>`, with this token or an API token
-    /// holding the `metrics` scope.
+    /// Requires `Authorization: Bearer <token>` on the metrics endpoints, with this
+    /// token or an API token holding the `metrics` scope.
     #[must_use]
     pub fn with_metrics_token(mut self, token: &str) -> Self {
         self.metrics_token = Some(metrics::Token::new(token));
         self
     }
 
-    /// The alerts page follows `alerts`, sent to after each change to the
-    /// stored alerts. Until this is set it gets a broadcast nobody sends to.
+    /// The alerts page follows `alerts`, sent to after each stored-alert change.
     #[must_use]
     pub fn with_alert_events(mut self, alerts: broadcast::Sender<AlertChanged>) -> Self {
         self.alerts = alerts;
         self
     }
 
-    /// Lists `receivers` (from `valycheck.toml`) on the receivers page,
-    /// read-only; without this there are none.
-    ///
-    /// The list is not fixed at start: [`AppState::set_receivers`] replaces
-    /// it later, as a reload does.
+    /// Lists `receivers` (from `valycheck.toml`) on the receivers page, read-only.
     #[must_use]
     pub fn with_receivers(self, receivers: &BTreeMap<String, Receiver>) -> Self {
         self.set_receivers(receivers);
         self
     }
 
-    /// Replaces the receivers the receivers page lists with `receivers`, for
-    /// every router built from this state and from any clone of it: a config
-    /// reload calls it. A receiver left out loses its card and its test
-    /// sends at once.
+    /// Replaces the listed receivers for every clone of this state, as a reload
+    /// does; a receiver left out loses its card and its test sends at once.
     pub fn set_receivers(&self, receivers: &BTreeMap<String, Receiver>) {
         self.receivers.set(alerts::ReceiverInfo::all(receivers).into());
     }
@@ -296,19 +236,12 @@ impl AppState {
 }
 
 /// The `Content-Security-Policy` of every response that sets none itself.
-/// Pages load scripts, styles and images from valycheck only (the images
-/// include the ones Basecoat's stylesheet carries inline, as `data:`), connect
-/// only back to it (the live views' event streams) and are never framed, the
-/// public status pages included, so there is no per-route exception to keep
-/// correct.
+/// `data:` images are the ones Basecoat's stylesheet inlines; no page is ever
+/// framed, status pages included.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-/// Builds the application router: every route, behind the CSRF check and the
-/// admin guard, with sessions, security headers and request tracing.
-///
-/// Embedded assets are under `/assets/`; any unknown path gets the HTML
-/// `404` page (after login, so the guard gives nothing away), except under
-/// `/api/`, which answers JSON after the token check.
+/// Builds the application router. Unknown paths get the `404` page after the
+/// admin guard, so it gives nothing away; `/api/` answers JSON instead.
 pub fn router(state: AppState) -> Router {
     let sessions = auth::session_layer(&state.store, state.auth);
     let tracked = state.metrics.clone();
@@ -337,8 +270,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Adds the content security policy, `nosniff` and a referrer policy to
-/// `response`, keeping any a handler set itself (the badge's stricter one).
+/// Adds security headers, keeping any a handler set itself.
 async fn security_headers(mut response: Response) -> Response {
     let headers = response.headers_mut();
     for (name, value) in [
@@ -360,13 +292,8 @@ fn request_span(request: &Request) -> tracing::Span {
     tracing::debug_span!("request", method = %request.method(), route)
 }
 
-/// Serves [`router`] on `listener` until `shutdown` is cancelled.
-///
-/// On cancellation the server stops accepting connections, ends the live
-/// event streams and returns once the in-flight requests have finished. Each
-/// request carries its peer address, which login rate limiting keys on (or
-/// on the forwarded address, for a peer set with
-/// [`AppState::with_trusted_proxies`]).
+/// Serves [`router`] on `listener` until `shutdown` is cancelled, then ends
+/// the live streams and returns once in-flight requests finish.
 ///
 /// # Errors
 ///
@@ -381,7 +308,6 @@ pub async fn serve(
     axum::serve(listener, app).with_graceful_shutdown(shutdown.cancelled_owned()).await
 }
 
-/// Liveness probe: the process is up and serving HTTP.
 async fn healthz() -> (StatusCode, &'static str) {
     (StatusCode::OK, "ok")
 }
@@ -396,7 +322,6 @@ pub(crate) mod test_support {
 
     pub use valycheck_notify::test_log::capture_logs;
 
-    /// A UI monitor named `name` that checks a local TCP port.
     pub fn monitor(name: &str) -> Monitor {
         Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new(name),
@@ -411,8 +336,7 @@ pub(crate) mod test_support {
         .unwrap()
     }
 
-    /// State over a fresh database in a temporary directory, removed when the
-    /// returned guard drops.
+    /// State over a fresh database, removed when the returned guard drops.
     pub async fn state() -> (AppState, TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
@@ -498,7 +422,6 @@ mod tests {
         }
     }
 
-    /// A test sender that records which receivers it was asked about.
     #[derive(Debug, Default)]
     struct Asked(Mutex<Vec<String>>);
 
@@ -509,7 +432,6 @@ mod tests {
         }
     }
 
-    /// A config with one webhook receiver called `name`.
     fn receiver(name: &str) -> BTreeMap<String, Receiver> {
         #[derive(serde::Deserialize)]
         struct File {
@@ -559,8 +481,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{html}");
         assert!(html.contains("<h2>oncall mail</h2>"), "{html}");
 
-        // The reload: one page leaves and another is added; one receiver
-        // leaves and another is added, after the router was built.
+        // The reload: one page and one receiver leave, others are added.
         let added = page(
             r#"slug = "added"
 title = "Added"

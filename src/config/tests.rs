@@ -51,8 +51,7 @@ repeat = "4h"
 
 #[test]
 fn defaults_apply_without_flags() {
-    // Only meaningful without VALYCHECK_* in the test environment; tests/cli.rs
-    // covers the environment with a clean one.
+    // Only meaningful without VALYCHECK_* in the test environment.
     if std::env::vars().any(|(k, _)| k.starts_with("VALYCHECK_")) {
         return;
     }
@@ -200,7 +199,6 @@ fn plan_example_parses_and_validates() {
     assert_eq!(route.timing().repeat, Duration::from_hours(4));
     assert_eq!(route.matchers(), [Matcher::new("env", MatchOp::Equal, "prod").unwrap()]);
 
-    // The monitor's alert reaches the route.
     let alert = Alert::firing(&config.monitors[0], jiff::Timestamp::UNIX_EPOCH);
     let routes: Vec<&str> =
         alerting.routes().matches(alert.labels()).iter().map(|r| r.receiver()).collect();

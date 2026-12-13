@@ -6,9 +6,7 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Result, Store, codec::Columns, error::is_foreign_key_violation};
 
-/// A recovery code hash breaking the rule the `totp_recovery_codes` check
-/// enforces. Checked before the query, as a violated check cannot say which
-/// value it was about; the check still refuses what slips past.
+/// Checked first, as a violated `totp_recovery_codes` check cannot say which value failed.
 fn check_codes(recovery_hashes: &[String]) -> Result<()> {
     match recovery_hashes.iter().find(|hash| hash.chars().count() != 64) {
         Some(_) => {
@@ -18,13 +16,8 @@ fn check_codes(recovery_hashes: &[String]) -> Result<()> {
     }
 }
 
-/// In one transaction on `$pool`: runs the statement `$first` and, only
-/// when it changed exactly one row, replaces every recovery code with
-/// `$hashes`; evaluates to whether it did. Rolled back, so nothing changes,
-/// when `$first` changed no row or a query fails. The one foreign key these
-/// statements can break is the key's reference to the admin account: its
-/// violation is reported as [`Error::NoAdmin`]. A macro, used inside
-/// `with_pool!`, so it is compiled once per backend like the rest.
+/// In one transaction: runs `$first` and, only if it changed exactly one row, replaces the
+/// recovery codes with `$hashes`; whether it did. An FK violation is [`Error::NoAdmin`].
 macro_rules! then_replace_recovery_codes {
     ($pool:ident, $first:expr, $hashes:expr) => {{
         let mut tx = $pool.begin().await?;
@@ -52,21 +45,13 @@ macro_rules! then_replace_recovery_codes {
 /// The admin's TOTP key, as stored.
 #[derive(Debug)]
 pub struct StoredTotp {
-    /// The shared key.
     pub secret: TotpKey,
-    /// The newest time step a code was accepted for; codes for it or an
-    /// earlier step are refused.
+    /// The newest step a code was accepted for; it and earlier steps are refused.
     pub last_step: i64,
 }
 
-/// A TOTP shared key, as raw bytes.
-///
-/// It is a secret that cannot be hashed, so it is shown as `[redacted]`.
-///
-/// It has no `Clone`: copy it with [`TotpKey::expose`] where a copy is
-/// needed.
-///
-/// It is wiped from memory when dropped.
+/// A TOTP shared key: shown as `[redacted]`, not `Clone` (copy via
+/// [`TotpKey::expose`]), and wiped from memory on drop.
 pub struct TotpKey(Zeroizing<Vec<u8>>);
 
 impl TotpKey {
@@ -91,9 +76,7 @@ impl fmt::Debug for TotpKey {
 
 impl Store {
     /// The admin's TOTP key, or `None` while the second factor is off.
-    ///
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn totp(&self) -> Result<Option<StoredTotp>> {
         self.bounded(async {
@@ -109,16 +92,11 @@ impl Store {
         .await
     }
 
-    /// Turns the second factor on with `secret`, the code for `step`
-    /// already used, and `recovery_hashes` as the only recovery codes; false
-    /// (and nothing changes) when it is on already, so two racing
-    /// enrolments cannot replace each other's key and codes.
-    ///
+    /// Turns the second factor on with `secret`, `step` used and `recovery_hashes` as the
+    /// codes; false, changing nothing, when already on, so racing enrolments cannot clobber.
     /// # Errors
-    ///
-    /// [`Error::NoAdmin`] when there is no admin, [`Error::Invalid`] when
-    /// the key is under 16 bytes or a hash is not 64 characters; then
-    /// nothing changes. Otherwise when a query fails.
+    /// [`Error::NoAdmin`] when there is no admin, [`Error::Invalid`] for a key under 16
+    /// bytes or a hash not 64 characters. Otherwise when a query fails.
     pub async fn enable_totp(
         &self,
         secret: &[u8],
@@ -126,8 +104,7 @@ impl Store {
         recovery_hashes: &[String],
     ) -> Result<bool> {
         self.bounded(async {
-            // Checked here first, as the `admin_totp` check cannot say which
-            // value it was about; it still refuses what slips past.
+            // Checked first, as the `admin_totp` check cannot say which value failed.
             if secret.len() < 16 {
                 return Err(Error::Invalid { what: "TOTP key", reason: "is under 16 bytes" });
             }
@@ -146,16 +123,9 @@ impl Store {
         .await
     }
 
-    /// Records that a code for `step` from the key `secret` was accepted;
-    /// false when a code for it or a later step already was (a replay), or
-    /// the stored key is no longer `secret` (turned off, or replaced since
-    /// the code was checked). One conditional statement, so two requests
-    /// racing with one code cannot both pass: SQLite runs writes one at a
-    /// time, and Postgres re-checks the `WHERE` against the row a concurrent
-    /// update left before updating it.
-    ///
+    /// Records an accepted code for `step` from `secret`; false on a replay or a changed key.
+    /// One conditional statement, so two racing requests with one code cannot both pass.
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn accept_totp_step(&self, secret: &[u8], step: i64) -> Result<bool> {
         self.bounded(async {
@@ -168,11 +138,8 @@ impl Store {
         }).await
     }
 
-    /// Uses up the recovery code hashing to `hash`; false when there is no
-    /// such unused code.
-    ///
+    /// Uses up the recovery code hashing to `hash`; false when there is no such unused code.
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn use_recovery_code(&self, hash: &str) -> Result<bool> {
         self.bounded(async {
@@ -186,9 +153,7 @@ impl Store {
     }
 
     /// How many recovery codes are left unused.
-    ///
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn recovery_codes_left(&self) -> Result<u64> {
         self.bounded(async {
@@ -200,17 +165,10 @@ impl Store {
         .await
     }
 
-    /// Replaces every recovery code with `recovery_hashes`, if the key is
-    /// still `secret`, the key a code was just checked against; false (and
-    /// nothing changes) when it is off or another key has been enrolled
-    /// since, whose codes are then left alone. The no-op update locks the
-    /// key's row first, so a racing disable or enrolment waits for this
-    /// transaction or makes it find no key.
-    ///
+    /// Replaces every recovery code if the key is still `secret`; false otherwise. The no-op
+    /// update locks the key row first, so a racing disable or enrolment waits or finds no key.
     /// # Errors
-    ///
-    /// [`Error::Invalid`] when a hash is not 64 characters; then nothing
-    /// changes. Otherwise when a query fails.
+    /// [`Error::Invalid`] when a hash is not 64 characters. Otherwise when a query fails.
     pub async fn replace_recovery_codes(
         &self,
         secret: &[u8],
@@ -227,30 +185,22 @@ impl Store {
         .await
     }
 
-    /// Turns the second factor off, whatever its key, deleting the key and
-    /// every recovery code; false when it was off already.
-    ///
+    /// Turns the second factor off, deleting the key and codes; false when already off.
     /// # Errors
-    ///
     /// When a query fails; then nothing changes.
     pub async fn disable_totp(&self) -> Result<bool> {
         self.delete_totp(None).await
     }
 
-    /// Turns the second factor off if its key is still `secret`, the key a
-    /// code was just checked against; false when it is off or another key
-    /// has been enrolled since, which is then left alone.
-    ///
+    /// Turns the second factor off if its key is still `secret`; false when off or re-enrolled.
     /// # Errors
-    ///
     /// When a query fails; then nothing changes.
     pub async fn disable_totp_key(&self, secret: &[u8]) -> Result<bool> {
         self.delete_totp(Some(secret)).await
     }
 
-    /// Deletes the key, only if it is `secret` when given, and then the
-    /// recovery codes, only if a key was deleted: codes stored by an
-    /// enrolment that won a race belong to its key.
+    /// Deletes the key (only if it is `secret` when given), then the codes only if a key
+    /// was deleted: codes stored by a racing enrolment belong to its key.
     async fn delete_totp(&self, secret: Option<&[u8]>) -> Result<bool> {
         self.bounded(async {
         let done = with_pool!(self, pool => {
@@ -281,19 +231,16 @@ pub(crate) mod tests {
 
     const SECRET: &[u8] = b"12345678901234567890";
 
-    /// How many calls the race cases make at once.
     const RACERS: usize = 8;
 
     fn hash(c: char) -> String {
         c.to_string().repeat(64)
     }
 
-    /// The key that racing enrolment `i` brings.
     fn key(i: usize) -> Vec<u8> {
         format!("racing enrolment key {i}").into_bytes()
     }
 
-    /// The recovery code hashes that racing enrolment `i` brings.
     fn codes(i: usize) -> [String; 2] {
         [format!("{i:063}a"), format!("{i:063}b")]
     }
@@ -345,11 +292,9 @@ pub(crate) mod tests {
             assert!(!store.use_recovery_code(&hash('c')).await.unwrap());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
 
-            // Enabling again is refused and changes nothing.
             assert!(!store.enable_totp(b"another key, 20 byte", 3, &[hash('c')]).await.unwrap());
             assert_eq!(store.totp().await.unwrap().unwrap().last_step, 11);
             assert_eq!(store.recovery_codes_left().await.unwrap(), 1);
-            // A code checked against another key is not accepted.
             assert!(!store.accept_totp_step(b"another key, 20 byte", 12).await.unwrap());
 
             assert!(!store.disable_totp_key(b"another key, 20 byte").await.unwrap(), "not its key");
@@ -360,7 +305,6 @@ pub(crate) mod tests {
             assert!(store.totp().await.unwrap().is_none());
             assert_eq!(store.recovery_codes_left().await.unwrap(), 0);
 
-            // Off already: codes stored meanwhile are not touched.
             with_pool!(store, pool => {
                 sqlx::query("INSERT INTO totp_recovery_codes (hash) VALUES ($1)")
                     .bind(hash('d'))

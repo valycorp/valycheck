@@ -1,11 +1,8 @@
-//! End-to-end tests: the real `valycheck` binary on an ephemeral port with a
-//! temporary data directory, checking fixture servers of every kind and
-//! driving the dashboard as a browser would.
+//! End-to-end tests: the real `valycheck` binary on an ephemeral port and a temporary data
+//! directory, against fixture servers of every kind and the dashboard.
 //!
-//! Each test starts the binary with a `valycheck.toml` of 1-second monitors,
-//! then asserts what it did through the store (the beats, read from the
-//! binary's database file) and the event stream (the transitions it logs),
-//! and finally stops it with SIGTERM, which must exit cleanly.
+//! Each test asserts through the stored beats and the logged transitions, then stops the
+//! binary with SIGTERM, which must exit cleanly.
 
 mod alerting;
 mod binary;

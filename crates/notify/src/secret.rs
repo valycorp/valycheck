@@ -6,15 +6,8 @@ use serde::Deserialize;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// A secret string, such as a password.
-///
-/// `Debug` prints `<redacted>`, so a configuration holding one can still
-/// derive `Debug`; the value is read only through [`Secret::expose`]. The
-/// buffer is wiped when the secret is dropped, so a reloaded or freed
-/// configuration leaves no password behind in freed memory.
-///
-/// The wipe is derived: `ZeroizeOnDrop` generates the `Drop` impl that
-/// zeroizes the string, so the marker and the wipe cannot drift apart, and
-/// `Zeroize` wipes the string the same way on demand.
+/// `Debug` prints `<redacted>`; the value is read only through [`Secret::expose`].
+/// `ZeroizeOnDrop` wipes the buffer on drop, so freed config leaves no password behind.
 #[derive(Clone, PartialEq, Eq, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct Secret(String);
@@ -26,7 +19,7 @@ impl Secret {
         Self(value.into())
     }
 
-    /// The secret itself, to hand to whatever needs it.
+    /// The secret itself.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
@@ -51,8 +44,7 @@ mod tests {
 
     #[test]
     fn zeroize_wipes_the_secret() {
-        // The marker comes only from the derive, which also generates the
-        // `Drop` that wipes the string as `zeroize` does here.
+        // The marker comes only from the derive, which also generates the wiping `Drop`.
         fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
         zeroizes_on_drop::<Secret>();
         let mut secret = Secret::new("hunter2");

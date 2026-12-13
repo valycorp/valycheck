@@ -1,5 +1,4 @@
-//! `valycheck admin set-password`: sets the admin account's password from the
-//! command line, for a first setup without the browser or a lost password.
+//! `valycheck admin set-password`: sets the admin's password from the command line.
 
 use std::{
     error::Error,
@@ -10,9 +9,7 @@ use valycheck_store::{Admin, Store};
 use valycheck_web::{check_credentials, hash_password};
 use zeroize::Zeroizing;
 
-/// Reads the new password. On a terminal it prompts with echo off and asks
-/// twice; otherwise it reads one line from standard input. The password is
-/// wiped from memory when dropped.
+/// Reads the new password: twice with echo off on a terminal, else one line of stdin.
 ///
 /// # Errors
 ///
@@ -29,7 +26,6 @@ pub fn read_password() -> io::Result<Zeroizing<String>> {
     Ok(password)
 }
 
-/// One line of standard input without its line ending.
 fn read_line() -> io::Result<Zeroizing<String>> {
     // Room for any sane password up front, so the buffer is not reallocated
     // (leaving an unwiped copy behind) while the line is read.
@@ -46,13 +42,12 @@ fn read_line() -> io::Result<Zeroizing<String>> {
     Ok(line)
 }
 
-/// Makes `password` the admin's password, under `username` or the current
-/// admin's name, and ends every login session. Returns the username.
+/// Makes `password` the admin's password, under `username` or the current name, ends every
+/// session, and returns the username.
 ///
 /// # Errors
 ///
-/// When there is no admin and no `username`, the credentials break the
-/// setup page's rules, or the store fails.
+/// When there is no admin and no `username`, the credentials are invalid, or the store fails.
 pub async fn set_password(
     store: &Store,
     username: Option<&str>,

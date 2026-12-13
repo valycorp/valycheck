@@ -10,8 +10,6 @@ use valycheck_core::{Outcome, TcpCheck};
 
 use crate::{quote, up, within};
 
-/// Connects to the check's `host:port`, resolving the host first, and closes
-/// the connection at once. Up when the handshake completes within `timeout`.
 pub(crate) async fn run(check: &TcpCheck, timeout: Duration) -> Outcome {
     let what = format!("connecting to {}", quote::address(check.host.as_str(), check.port));
     let start = Instant::now();
@@ -46,9 +44,6 @@ mod tests {
         assert!(outcome.latency.is_some());
     }
 
-    /// The reason names an IPv6 target in brackets, so its port stands
-    /// apart. Whether the host has IPv6 at all does not matter: a refusal, an
-    /// unreachable network and a timeout all name the target.
     #[tokio::test]
     async fn an_ipv6_target_is_named_in_brackets() {
         let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
@@ -60,17 +55,11 @@ mod tests {
     #[tokio::test]
     async fn closed_port_is_down() {
         let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
-        // The listener is dropped: nothing listens on `addr` any more.
         let outcome = run(&check(addr), SHORT).await;
         assert!(reason(&outcome).contains("failed"), "{outcome:?}");
     }
 
-    /// A listener whose accept queue is full drops further SYNs, so a new
-    /// connection neither completes nor is refused: it times out.
-    ///
-    /// Some kernels (macOS under load) refuse or reset a connect to a full
-    /// queue instead of dropping it. There is then no unanswered connect to
-    /// time out, and the test is skipped at run time, saying so.
+    /// A full accept queue drops SYNs, so a connect times out; skipped if the kernel refuses.
     #[tokio::test]
     async fn unanswered_connect_times_out() {
         let socket = TcpSocket::new_v4().unwrap();
@@ -92,7 +81,6 @@ mod tests {
         if reason.contains("timed out") {
             return;
         }
-        // The probe above hung, but this connect was answered with a refusal.
         assert!(reason.starts_with(&format!("connecting to {addr} failed")), "{outcome:?}");
         skip(reason);
     }

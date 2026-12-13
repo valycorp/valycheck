@@ -1,32 +1,7 @@
 //! The scheduler: one task per monitor, supervised.
 //!
-//! [`Scheduler::run`] starts a task for every stored monitor and then serves
-//! [`Command`]s until its [`CancellationToken`] is cancelled, when it stops
-//! every task and waits for each to finish. A monitor task restores the
-//! monitor's health from the store, waits a jittered first tick so monitors
-//! do not all fire at once, and then on every tick runs the check, stores the
-//! beat, steps the health and publishes [`Event`]s.
-//!
-//! A monitor task that fails, its check having panicked, is logged and
-//! started again after a backoff, so the monitor is checked again. One
-//! whose stored health cannot be read runs no check from an assumed state:
-//! it reads the health again, after a backoff, until it can.
-//!
-//! A push monitor runs no check: its task waits for a report from the push
-//! endpoint, delivered through [`Pushes`], and counts a failure whenever its
-//! window (interval plus grace) passes without one.
-//!
-//! A monitor that a maintenance window covers (see
-//! [`Scheduler::with_maintenance`]) is moved into [`Health::Maintenance`]
-//! at its next beat, and back to [`Health::Up`] at its first beat after the
-//! window; each move is published as an [`Event::State`].
-//!
-//! Each check's duration and start lag, and each beat write, are recorded in
-//! a [`Metrics`] (see [`Scheduler::with_metrics`]).
-//!
-//! The check runner ([`Runner`]) and the storage ([`Repo`]) are traits, so
-//! tests drive the scheduler with scripted outcomes and an in-memory store
-//! under a paused clock.
+//! A monitor task restores its health, waits a jittered first tick, then
+//! checks and publishes [`Event`]s; a task whose check panicked is restarted.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -53,29 +28,21 @@ use valycheck_web::{Metrics, PushSink, UnknownToken};
 
 use crate::config::{self, Diff, FileConfig};
 
-/// How many commands may wait for the supervisor.
 const COMMAND_CAPACITY: usize = 64;
-/// How many events a slow subscriber may fall behind before it lags.
 const EVENT_CAPACITY: usize = 1024;
 /// How many push reports may wait for a monitor task; more are dropped.
 const PUSH_CAPACITY: usize = 16;
-/// How long a monitor whose task failed (its check panicked) waits before
-/// it is started again, so a check that panics on every run does not spin.
+/// Restart delay after a task panicked, so a check that always panics does not spin.
 const RESTART_BACKOFF: Duration = Duration::from_secs(10);
-/// How long a monitor task whose stored health cannot be read waits before
-/// reading it again, doubling each time up to [`RESTART_BACKOFF`]. A store
-/// that is back after a moment delays the monitor's first check by a
-/// fraction of a check interval; one that stays away waits as a task
-/// restarted after a panic does.
+/// First retry delay when stored health cannot be read; doubles up to
+/// [`RESTART_BACKOFF`].
 const RESTORE_BACKOFF: Duration = Duration::from_millis(250);
 
-/// Runs a monitor's check once.
 pub trait Runner: Send + Sync + 'static {
-    /// What running `check` found. Never called for push checks.
+    /// Never called for push checks.
     fn run(&self, check: &Check) -> impl Future<Output = Outcome> + Send;
 }
 
-/// The real checks, over the network.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Checks;
 
@@ -85,27 +52,22 @@ impl Runner for Checks {
     }
 }
 
-/// What the scheduler and the alert forwarder read and write: monitors,
-/// beats and health.
+/// What the scheduler and the alert forwarder read and write.
 pub trait Repo: Send + Sync + 'static {
-    /// Every monitor.
     fn monitors(&self) -> impl Future<Output = valycheck_store::Result<Vec<Monitor>>> + Send;
-    /// The monitor with `id`, if any.
     fn monitor(
         &self,
         id: &MonitorId,
     ) -> impl Future<Output = valycheck_store::Result<Option<Monitor>>> + Send;
-    /// The monitor's current health, or `None` before its first beat.
+    /// `None` before the monitor's first beat.
     fn state(
         &self,
         id: &MonitorId,
     ) -> impl Future<Output = valycheck_store::Result<Option<Health>>> + Send;
-    /// Every monitor's current health, by name, in one query; a monitor
-    /// before its first beat is left out.
+    /// Every monitor's health by name; one before its first beat is left out.
     fn states(
         &self,
     ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Health)>>> + Send;
-    /// Sets the monitor's current health without a beat, as pausing does.
     fn set_state(
         &self,
         id: &MonitorId,
@@ -158,19 +120,14 @@ impl Repo for Store {
 pub enum Command {
     /// Start a monitor that is already stored; restarts it if it runs.
     Add(Monitor),
-    /// Stop the monitor and start it again from its stored definition, or
-    /// just stop it when it is no longer stored.
+    /// Restart from the stored definition, or just stop if no longer stored.
     Restart(MonitorId),
-    /// Stop the monitor, then store it [`Health::Paused`]: one that left the
-    /// config file, or one paused in the UI. The state is written once the
-    /// task has ended, so none of its beats can be stored over it.
+    /// Stop, then store [`Health::Paused`]; written after the task ends so
+    /// none of its beats can overwrite it.
     Pause(MonitorId),
-    /// Store the monitor [`Health::Up`], then start it again from its stored
-    /// definition, or just stop it when it is no longer stored: a resume in
-    /// the UI. Applied in turn with [`Command::Pause`], so a pause queued
-    /// before it cannot store [`Health::Paused`] over the resume.
+    /// Store [`Health::Up`], then act as [`Command::Restart`]. Ordered with
+    /// [`Command::Pause`], so an earlier queued pause cannot overwrite it.
     Resume(MonitorId),
-    /// Stop the monitor.
     Remove(MonitorId),
 }
 
@@ -181,25 +138,21 @@ struct Queued {
     applied: oneshot::Sender<()>,
 }
 
-/// Resolves once the supervisor has applied a queued command.
 #[derive(Debug)]
 pub struct Applied(oneshot::Receiver<()>);
 
 impl Applied {
-    /// Waits until the supervisor has applied the command: for
-    /// [`Command::Remove`] and [`Command::Pause`], until the monitor's task
-    /// has stopped.
+    /// Waits until applied: for [`Command::Remove`] and [`Command::Pause`],
+    /// until the monitor's task has stopped.
     ///
     /// # Errors
-    ///
-    /// [`Stopped`] when the scheduler stopped before applying it.
+    /// [`Stopped`] when the scheduler stopped first.
     pub async fn wait(self) -> Result<(), Stopped> {
         self.0.await.map_err(|_| Stopped)
     }
 }
 
-/// The cheap, cloneable side of the scheduler: send commands, subscribe to
-/// events.
+/// The cloneable side of the scheduler: send commands, subscribe to events.
 #[derive(Debug, Clone)]
 pub struct Handle {
     commands: mpsc::Sender<Queued>,
@@ -208,11 +161,9 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Queues `command` for the supervisor. Resolves once it is queued, not
-    /// applied: wait on the returned [`Applied`] for that.
+    /// Queues `command`; wait on the returned [`Applied`] for it to be applied.
     ///
     /// # Errors
-    ///
     /// [`Stopped`] when the scheduler has stopped.
     pub async fn send(&self, command: Command) -> Result<Applied, Stopped> {
         let (applied, done) = oneshot::channel();
@@ -220,29 +171,22 @@ impl Handle {
         Ok(Applied(done))
     }
 
-    /// A receiver of every event published from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
     }
 
-    /// The event broadcast itself, for a consumer that subscribes on its own
-    /// (the web server's live views).
+    /// The event broadcast, for consumers that subscribe on their own.
     pub fn events(&self) -> broadcast::Sender<Event> {
         self.events.clone()
     }
 
-    /// Where the push endpoint delivers reports.
     pub fn pushes(&self) -> Arc<Pushes> {
         Arc::clone(&self.pushes)
     }
 }
 
-/// The running push monitors' inboxes, by monitor.
-///
-/// The supervisor opens an inbox when it starts a push monitor and closes it
-/// when it stops one, so only running monitors take pushes. A paused push
-/// monitor keeps its inbox but reads nothing from it: reports to it are
-/// accepted and dropped.
+/// Running push monitors' inboxes; a paused one keeps its inbox unread, so
+/// its reports are dropped.
 #[derive(Default)]
 pub struct Pushes {
     inboxes: Mutex<HashMap<MonitorId, Inbox>>,
@@ -270,7 +214,6 @@ impl Pushes {
         self.inboxes.lock().expect("push inboxes lock poisoned")
     }
 
-    /// Opens `monitor`'s inbox, replacing any it had.
     fn open(&self, monitor: &Monitor, check: PushCheck) -> PushInbox {
         let (sender, receiver) = mpsc::channel(PUSH_CAPACITY);
         let window = check.window(monitor.interval());
@@ -283,16 +226,13 @@ impl Pushes {
     }
 }
 
-/// A push monitor task's side of its inbox.
 struct PushInbox {
     receiver: mpsc::Receiver<Outcome>,
-    /// How long the task waits for a push before counting a failure.
     window: Interval,
 }
 
 impl PushSink for Pushes {
-    /// Checks `token` against every inbox, without stopping at a match, and
-    /// delivers to each that takes it.
+    /// Delivers to every inbox `token` matches, checking all without stopping early.
     fn push(&self, token: &str, outcome: Outcome) -> Result<(), UnknownToken> {
         let mut found = false;
         for (id, inbox) in self.lock().iter() {
@@ -319,8 +259,7 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// Logs every transition until `shutdown` or until the scheduler stops,
-/// and every gap where it fell behind and missed events.
+/// Logs every transition and every lag gap until `shutdown` or the scheduler stops.
 pub async fn log_transitions(mut events: broadcast::Receiver<Event>, shutdown: CancellationToken) {
     loop {
         let event = tokio::select! {
@@ -343,31 +282,25 @@ pub async fn log_transitions(mut events: broadcast::Receiver<Event>, shutdown: C
     }
 }
 
-/// What every monitor task shares.
 struct Shared<S, R> {
     repo: S,
     runner: R,
     events: broadcast::Sender<Event>,
     metrics: Metrics,
     pushes: Arc<Pushes>,
-    /// The maintenance windows in force.
     maintenance: watch::Receiver<Windows>,
-    /// What beats are timed by and maintenance windows are matched at.
     clock: Clock,
 }
 
-/// A running monitor task.
 struct Running {
     /// The monitor it runs, as it was started.
     monitor: Monitor,
-    /// The task's id in the supervisor's `JoinSet`.
     task: task::Id,
     cancel: CancellationToken,
     /// Resolves (with an error) once the task has ended and dropped its sender.
     done: oneshot::Receiver<()>,
 }
 
-/// The supervisor: owns every monitor task.
 pub struct Scheduler<S, R> {
     shared: Arc<Shared<S, R>>,
     commands: mpsc::Receiver<Queued>,
@@ -383,8 +316,7 @@ impl<S, R> std::fmt::Debug for Scheduler<S, R> {
 }
 
 impl<S: Repo, R: Runner> Scheduler<S, R> {
-    /// A scheduler over `repo` running checks with `runner`, which stops
-    /// when `shutdown` is cancelled, and the handle to talk to it.
+    /// A scheduler that stops when `shutdown` is cancelled, and its handle.
     pub fn new(repo: S, runner: R, shutdown: CancellationToken) -> (Self, Handle) {
         let (commands_tx, commands) = mpsc::channel(COMMAND_CAPACITY);
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -406,8 +338,6 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         (scheduler, handle)
     }
 
-    /// The same scheduler recording check durations, scheduler lag and beat
-    /// writes into `metrics` instead of metrics of its own.
     #[must_use]
     pub fn with_metrics(mut self, metrics: Metrics) -> Self {
         // Only `run` shares `shared` with monitor tasks, and it consumes
@@ -418,41 +348,28 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         self
     }
 
-    /// The same scheduler putting the monitors that the windows in
-    /// `maintenance` cover into maintenance: a covered monitor's beats are
-    /// stored in [`Health::Maintenance`] and emit no transition, so it
-    /// alerts nobody, and its first beat once no window covers it starts
-    /// again from [`Health::Up`]. Windows are matched against the monitor's
-    /// alert labels (its own plus `monitor`, `kind` and `alertname`) at
-    /// each beat.
+    /// Puts monitors covered by `maintenance` into [`Health::Maintenance`],
+    /// where beats emit no transition and so alert nobody.
     #[must_use]
     pub fn with_maintenance(mut self, maintenance: watch::Receiver<Windows>) -> Self {
-        // As in `with_metrics`: not shared before `run`.
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.maintenance = maintenance;
         }
         self
     }
 
-    /// The same scheduler timing beats by `clock` instead of the system
-    /// time.
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
-        // As in `with_metrics`: not shared before `run`.
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.clock = clock;
         }
         self
     }
 
-    /// Starts every stored monitor and serves commands until shutdown, then
-    /// stops every monitor task and returns once all have finished.
+    /// Runs every stored monitor until shutdown, then waits for all tasks to end.
     ///
     /// # Errors
-    ///
-    /// When the stored monitors cannot be loaded at start; nothing has been
-    /// started then, and the supervisor stops the process on it rather than
-    /// leaving it up with no monitor running.
+    /// When the stored monitors cannot be loaded at start; nothing is started.
     pub async fn run(mut self) -> valycheck_store::Result<()> {
         for monitor in self.shared.repo.monitors().await? {
             self.start(monitor).await;
@@ -499,13 +416,11 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         }
     }
 
-    /// Starts `monitor`, first stopping the task already running it.
     async fn start(&mut self, monitor: Monitor) {
         self.start_after(monitor, Duration::ZERO).await;
     }
 
-    /// Starts `monitor` once `delay` has passed, first stopping the task
-    /// already running it.
+    /// As [`Self::start`], once `delay` has passed.
     async fn start_after(&mut self, monitor: Monitor, delay: Duration) {
         self.stop(&monitor.id).await;
         let cancel = self.shutdown.child_token();
@@ -530,10 +445,8 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
         self.running.insert(running.monitor.id.clone(), running);
     }
 
-    /// A monitor task ended with `error`, most likely a panic in its
-    /// check: logs it and starts the monitor again after
-    /// [`RESTART_BACKOFF`], replacing its entry and push inbox. A task the
-    /// supervisor already replaced or stopped is only logged.
+    /// Logs a failed task and restarts its monitor after [`RESTART_BACKOFF`];
+    /// a task already replaced or stopped is only logged.
     async fn failed(&mut self, error: &JoinError) {
         let (panic, cancelled) = (error.is_panic(), error.is_cancelled());
         let Some(running) = self.running.values().find(|r| r.task == error.id()) else {
@@ -563,8 +476,7 @@ impl<S: Repo, R: Runner> Scheduler<S, R> {
     }
 }
 
-/// One monitor's life: restore its health, then check it on every tick, or
-/// for a push monitor wait for pushes from `inbox`, until `cancel`.
+/// One monitor's life: restore its health, then check or await pushes until `cancel`.
 async fn watch<S: Repo, R: Runner>(
     shared: &Shared<S, R>,
     monitor: &Monitor,
@@ -577,7 +489,6 @@ async fn watch<S: Repo, R: Runner>(
     };
     shared.publish(Event::State { monitor: monitor.id.clone(), health });
     if health == Health::Paused {
-        // A paused monitor runs no checks until it is restarted unpaused.
         cancel.cancelled().await;
         return;
     }
@@ -588,9 +499,8 @@ async fn watch<S: Repo, R: Runner>(
     }
 }
 
-/// Records every push from `inbox` and a failure whenever the push window
-/// passes without one, until `cancel`. Push monitors are passive and never
-/// go through the runner.
+/// Records every push from `inbox`, and a failure whenever the window
+/// passes without one, until `cancel`.
 async fn await_pushes<S: Repo, R: Runner>(
     shared: &Shared<S, R>,
     monitor: &Monitor,
@@ -600,7 +510,6 @@ async fn await_pushes<S: Repo, R: Runner>(
 ) {
     let PushInbox { mut receiver, window } = inbox;
     loop {
-        // The window restarts after every push and every miss.
         let outcome = tokio::select! {
             () = cancel.cancelled() => return,
             pushed = receiver.recv() => match pushed {
@@ -614,13 +523,11 @@ async fn await_pushes<S: Repo, R: Runner>(
     }
 }
 
-/// The failure recorded when no push came within `window`.
 fn missed(window: Interval) -> Outcome {
     let reason = format!("no push within {window}");
     Outcome { verdict: Verdict::Down { reason }, latency: None, cert_expires_at: None }
 }
 
-/// Runs the monitor's check on every tick until `cancel`.
 async fn run_checks<S: Repo, R: Runner>(
     shared: &Shared<S, R>,
     monitor: &Monitor,
@@ -637,8 +544,7 @@ async fn run_checks<S: Repo, R: Runner>(
     }
 }
 
-/// Waits for the next tick and runs the check, recording how late it started
-/// and how long it took.
+/// Waits for the next tick and runs the check, recording lag and duration.
 async fn next_outcome<S: Repo, R: Runner>(
     ticks: &mut Ticks,
     shared: &Shared<S, R>,
@@ -652,12 +558,9 @@ async fn next_outcome<S: Repo, R: Runner>(
     outcome
 }
 
-/// The monitor's health as stored, or Up for a new monitor; `None` once
-/// `cancel` is cancelled. While the stored health cannot be read it is read
-/// again, after a backoff: the monitor must not run from an assumed state,
-/// since its first beat would store that state over the stored one,
-/// resuming a monitor the user paused and resolving the alert of one that
-/// is down.
+/// The stored health, or Up for a new monitor; `None` once `cancel` fires.
+/// Retries rather than assume a state: the first beat would store it over
+/// the real one, e.g. resuming a paused monitor.
 async fn restore<S: Repo>(repo: &S, id: &MonitorId, cancel: &CancellationToken) -> Option<Health> {
     let mut backoff = RESTORE_BACKOFF;
     loop {
@@ -682,8 +585,7 @@ async fn restore<S: Repo>(repo: &S, id: &MonitorId, cancel: &CancellationToken) 
 }
 
 impl<S: Repo, R: Runner> Shared<S, R> {
-    /// Steps `prev` by `outcome`, stores and publishes the beat and any
-    /// transition, and returns the new health.
+    /// Steps `prev` by `outcome`, stores and publishes the beat and any transition.
     async fn record(&self, monitor: &Monitor, prev: Health, outcome: Outcome) -> Health {
         let at = self.clock.now();
         let prev = self.maintain(monitor, prev, at);
@@ -704,10 +606,8 @@ impl<S: Repo, R: Runner> Shared<S, R> {
 }
 
 impl<S, R> Shared<S, R> {
-    /// `prev` as the maintenance windows have it at `at`: Maintenance while
-    /// a window covers the monitor, Up once none does after it was in
-    /// maintenance, otherwise unchanged. A change is published as a State
-    /// event; entering maintenance thereby resolves the monitor's open alert.
+    /// `prev` as the maintenance windows have it at `at`. A change is published
+    /// as a State event, so entering maintenance resolves the open alert.
     fn maintain(&self, monitor: &Monitor, prev: Health, at: Timestamp) -> Health {
         let covered = {
             let windows = self.maintenance.borrow();
@@ -754,15 +654,10 @@ fn jitter(period: Duration, seed: u64) -> Duration {
     period.checked_div(STEPS).unwrap_or_default().saturating_mul(step)
 }
 
-/// Makes the store's file monitors match `file` before the scheduler starts.
-///
-/// A file monitor paused because it left the config counts as absent, so one
-/// that is back in `file` is revived like a newly added one. A monitor that
-/// cannot be stored is put back in `file` as it is stored (left out when it
-/// is not), so the next reload sees it as still to apply and tries again.
+/// Makes the store's file monitors match `file` before the scheduler starts;
+/// one that cannot be stored is put back in `file` for the next reload.
 ///
 /// # Errors
-///
 /// When the stored monitors or their health cannot be read.
 pub async fn sync_at_startup(store: &Store, file: &mut FileConfig) -> valycheck_store::Result<()> {
     let (monitors, states) = tokio::try_join!(store.monitors(), store.states())?;
@@ -774,9 +669,8 @@ pub async fn sync_at_startup(store: &Store, file: &mut FileConfig) -> valycheck_
     let Synced { commands, skipped } =
         sync_file_monitors(store, config::diff(&active, &file.monitors)).await;
     unapply(&mut file.monitors, &active, &skipped);
-    // Nothing runs yet, so the commands for a running scheduler are dropped,
-    // but for the pauses: none has a task to stop first, so each is stored
-    // now, where the scheduler stores it as it applies [`Command::Pause`].
+    // Nothing runs yet, so the commands are dropped, except pauses: stored
+    // here as the scheduler would on `Command::Pause`.
     for command in commands {
         if let Command::Pause(id) = command {
             pause(store, &id).await;
@@ -788,16 +682,13 @@ pub async fn sync_at_startup(store: &Store, file: &mut FileConfig) -> valycheck_
 /// What [`sync_file_monitors`] did.
 #[derive(Debug, Default)]
 pub struct Synced {
-    /// The commands that bring a running scheduler in line.
     pub commands: Vec<Command>,
-    /// The added or changed monitors that could not be stored, and so got no
-    /// command.
+    /// Added or changed monitors that could not be stored, so got no command.
     pub skipped: Vec<MonitorId>,
 }
 
-/// Puts each of `skipped` in `monitors` back as `before` had it, or takes
-/// it out when `before` did not have it, so that `monitors` holds only
-/// what was applied and the next diff against it finds the rest again.
+/// Reverts each of `skipped` in `monitors` to `before`, so the next diff
+/// finds it again.
 fn unapply(monitors: &mut Vec<Monitor>, before: &[Monitor], skipped: &[MonitorId]) {
     for id in skipped {
         match before.iter().find(|m| &m.id == id) {
@@ -811,21 +702,16 @@ fn unapply(monitors: &mut Vec<Monitor>, before: &[Monitor], skipped: &[MonitorId
     }
 }
 
-/// Makes the store's file monitors match `diff` and returns the commands
-/// that bring a running scheduler in line. A monitor that cannot be stored is
-/// logged and listed as skipped.
+/// Makes the store's file monitors match `diff`; returns the scheduler's commands.
 ///
-/// A removed monitor keeps its row, beats and rollups: it comes back as a
-/// [`Command::Pause`], which stores it [`Health::Paused`] once its task has
-/// stopped; when its name returns to the file it is upserted under the same
-/// id and set back to [`Health::Up`], its history intact.
+/// A removed monitor is paused, keeping its history, and revived under the
+/// same id when it returns.
 pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Synced {
     let Diff { added, changed, removed } = diff;
     let mut commands = Vec::new();
     let mut skipped = Vec::new();
     if !added.is_empty() {
-        // One read for them all: whether each is stored paused is all a
-        // monitor needs to know to be revived.
+        // One read for all: each only needs to know whether it is stored paused.
         match store.states().await {
             Ok(states) => {
                 let paused = stored(states, Health::Paused);
@@ -835,8 +721,7 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Synced {
                         skipped.push(monitor.id);
                         continue;
                     }
-                    // A monitor paused by leaving the file starts again from
-                    // Up; one in any other health keeps it.
+                    // One paused by leaving the file restarts from Up; others keep their health.
                     if paused.contains(&monitor.id)
                         && let Err(e) = store.set_state(&monitor.id, Health::Up).await
                     {
@@ -868,29 +753,19 @@ pub async fn sync_file_monitors(store: &Store, diff: Diff) -> Synced {
     Synced { commands, skipped }
 }
 
-/// The monitors stored `health`, out of every monitor's stored health.
 fn stored(states: Vec<(MonitorId, Health)>, health: Health) -> HashSet<MonitorId> {
     states.into_iter().filter_map(|(id, stored)| (stored == health).then_some(id)).collect()
 }
 
-/// Stores `id` [`Health::Paused`], logging when the store refuses.
 async fn pause<S: Repo>(repo: &S, id: &MonitorId) {
     if let Err(e) = repo.set_state(id, Health::Paused).await {
         tracing::error!(monitor = %id, error = %e, "cannot pause monitor");
     }
 }
 
-/// Reloads `valycheck.toml` from `path` into `current` and applies what
-/// changed to the store and the scheduler. An invalid file is logged and
-/// changes nothing.
+/// Reloads `valycheck.toml` from `path` into `current` and applies what changed.
 ///
-/// `current` ends up holding only what was applied: a monitor that could not
-/// be stored is kept in it as it was before (left out when it is new), and
-/// when the scheduler has stopped its monitors stay as they were, so the
-/// next reload finds them changed again and retries them.
-///
-/// Returns once the commands are queued; wait on the returned [`Reloaded`]
-/// for the scheduler to have applied them.
+/// `current` keeps only what was applied, so the next reload retries the rest.
 pub async fn reload(
     current: &mut FileConfig,
     path: &Path,
@@ -936,15 +811,14 @@ pub async fn reload(
     Reloaded { applied }
 }
 
-/// The commands a reload queued.
 #[derive(Debug, Default)]
 pub struct Reloaded {
     applied: Vec<Applied>,
 }
 
 impl Reloaded {
-    /// Waits until the scheduler has applied every command, or has stopped:
-    /// once it returns, a monitor the reload removed has no task running.
+    /// Waits until the scheduler has applied every command or stopped: a removed
+    /// monitor then has no task running.
     pub async fn applied(self) {
         for queued in self.applied {
             if queued.wait().await.is_err() {

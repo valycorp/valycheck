@@ -12,8 +12,7 @@ use crate::test_support::{monitor, state};
 use crate::tokens::issue;
 use crate::{AppState, router};
 
-/// `GET uri` through the whole router, with `token` as a bearer token: the
-/// status, the `WWW-Authenticate` header and the body as JSON.
+/// `GET uri` with `token` as a bearer token: status, `WWW-Authenticate`, JSON body.
 async fn get(
     state: &AppState,
     uri: &str,
@@ -35,8 +34,6 @@ async fn get(
     (status, challenge, serde_json::from_slice(&body).unwrap())
 }
 
-/// `method uri` through the whole router with `token`: the status, the
-/// `Allow` header and the body as text.
 async fn call(
     state: &AppState,
     method: &str,
@@ -126,8 +123,7 @@ async fn a_wrong_method_is_a_json_405_after_the_token_check() {
     assert_eq!(body, json!({ "error": "the endpoint does not allow this method" }));
 }
 
-/// What the monitors test expects: `api` down since a beat at `at`, and
-/// `fresh` never checked.
+/// The monitors test's expectation: `api` down since `at`, `fresh` unchecked.
 fn expected_monitors(at: Timestamp) -> Value {
     json!({ "monitors": [
         {

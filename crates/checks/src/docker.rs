@@ -1,9 +1,4 @@
-//! The Docker check: the Docker Engine API reports the container running,
-//! and healthy when it has a health check.
-//!
-//! The API is plain HTTP/1.1 over the daemon's Unix socket or a TCP port,
-//! spoken with hyper's one-connection client: one `GET
-//! /containers/{name}/json` per run on a fresh connection.
+//! The Docker check: the container is running, and healthy when it has a health check.
 
 use std::{
     fmt,
@@ -32,9 +27,7 @@ const MAX_BODY: usize = 1 << 20;
 /// The most of a Docker error message quoted in a down reason.
 const MAX_MESSAGE: usize = 256;
 
-/// Inspects the check's container. Up when it is running and its health,
-/// if it has a health check, is `healthy`; a container still `starting` is
-/// down, so the monitor's retries decide how long it may take.
+/// Up when running and, with a health check, `healthy`; `starting` is down so retries decide.
 pub(crate) async fn run(check: &DockerCheck, timeout: Duration) -> Outcome {
     let start = Instant::now();
     let what = format!("asking Docker at {}", check.host);
@@ -71,10 +64,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// What the API answered: its status and body.
-///
-/// It has no `Debug` on purpose: the body is the container's whole inspect
-/// document, `Config.Env` included, so it holds the container's secrets.
+/// The API's answer; no `Debug`, since the body holds the `Config.Env` secrets.
 struct Answer {
     status: StatusCode,
     body: Bytes,
@@ -95,7 +85,6 @@ async fn inspect(check: &DockerCheck) -> Result<Answer, Error> {
     }
 }
 
-/// Sends `GET path` over `stream` and reads the whole answer.
 async fn get<S>(stream: S, authority: &str, path: &str) -> Result<Answer, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -117,9 +106,7 @@ where
             .to_bytes();
         Ok(Answer { status, body })
     };
-    // The connection is driven alongside the exchange; it ends once the
-    // exchange has dropped the sender. A connection error also fails the
-    // exchange, which reports it.
+    // The connection ends once the exchange drops the sender; its errors surface there.
     let (answer, _connection) = tokio::join!(exchange, connection);
     answer
 }
@@ -159,8 +146,7 @@ fn failure(check: &DockerCheck, answer: &Answer) -> Option<String> {
             StatusCode::NOT_FOUND => format!("no container {container}"),
             status => format!("Docker answered {status} for {container}"),
         };
-        // A body that is not Docker's error, such as a proxy's page, gives
-        // no message, and the reason ends with what was asked.
+        // A non-Docker body, such as a proxy's page, gives no message.
         let message = serde_json::from_slice::<ApiError>(&answer.body)
             .ok()
             .map(|e| e.message)
@@ -206,8 +192,7 @@ mod tests {
 
     const SHORT: Duration = Duration::from_millis(500);
 
-    /// A mock Docker API: answers every request with `status` and `body`,
-    /// after `delay`, and records the request heads it saw.
+    /// A mock Docker API answering every request with `status` and `body` after `delay`.
     #[derive(Clone, Default)]
     struct Mock {
         status: u16,
@@ -217,7 +202,6 @@ mod tests {
     }
 
     impl Mock {
-        /// The request heads seen so far.
         fn seen(&self) -> Vec<String> {
             self.seen.lock().unwrap().clone()
         }
@@ -246,7 +230,6 @@ mod tests {
             let _ = stream.write_all(response.as_bytes()).await;
         }
 
-        /// Serves on a Unix socket in a new temporary directory.
         fn unix(&self) -> (tempfile::TempDir, DockerHost) {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("docker.sock");
@@ -260,7 +243,6 @@ mod tests {
             (dir, DockerHost::unix(&path).unwrap())
         }
 
-        /// Serves on a local TCP port.
         async fn tcp(&self) -> DockerHost {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap().to_string();
@@ -344,7 +326,6 @@ mod tests {
         let mock = Mock::new(500, "not json");
         let outcome = run_unix(&mock, "web").await;
         assert_eq!(reason(&outcome), "Docker answered 500 Internal Server Error for web");
-        // A reverse proxy in front of the daemon answers without Docker's body.
         let mock = Mock::new(404, "not json");
         assert_eq!(reason(&run_unix(&mock, "web").await), "no container web");
         let mock = Mock::new(200, "{}");

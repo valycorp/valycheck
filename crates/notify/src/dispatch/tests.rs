@@ -15,16 +15,13 @@ use crate::test_log::capture_logs;
 use crate::test_support::at;
 use crate::{Alerting, NamedReceiver, RouteDef};
 
-/// An in-memory [`AlertStore`] with the store's semantics.
 #[derive(Debug, Default)]
 struct Memory {
     alerts: Mutex<Vec<(MonitorId, Alert)>>,
     sends: Mutex<Vec<SendLog>>,
-    /// The methods that fail, as a failing database would make them.
     failing: Mutex<BTreeSet<Fails>>,
 }
 
-/// A method of [`Memory`], to make it fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Fails {
     SaveAlert,
@@ -35,17 +32,14 @@ enum Fails {
 }
 
 impl Memory {
-    /// A store whose `method` fails from the start.
     fn failing(method: Fails) -> Self {
         Self { failing: Mutex::new(BTreeSet::from([method])), ..Self::default() }
     }
 
-    /// Makes `method` fail from now on.
     fn fail(&self, method: Fails) {
         self.failing.lock().unwrap().insert(method);
     }
 
-    /// The store's error when `method` is made to fail.
     fn check(&self, method: Fails) -> valycheck_store::Result<()> {
         if self.failing.lock().unwrap().contains(&method) {
             return Err(Error::Unsupported("the test store is failing"));
@@ -111,7 +105,6 @@ impl AlertStore for Arc<Memory> {
     }
 }
 
-/// A [`Notifier`] that records what it is sent, and when.
 #[derive(Debug, Default)]
 struct Recorder {
     sent: Mutex<Vec<(Instant, Notification)>>,
@@ -130,8 +123,7 @@ impl Notifier for Arc<Recorder> {
 }
 
 impl Recorder {
-    /// What was sent: the second after `start` it was sent at, its status,
-    /// and the monitors in it.
+    /// The second after `start` each was sent at, its status and monitors.
     fn sent_since(&self, start: Instant) -> Vec<(u64, AlertState, Vec<String>)> {
         let sent = self.sent.lock().unwrap();
         sent.iter()
@@ -155,7 +147,6 @@ fn routes(toml: &str) -> RouteTree {
 
 const RECEIVER: &str = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n";
 
-/// One route to `pager` with the given extra settings.
 fn route(settings: &str) -> RouteTree {
     routes(&format!("{RECEIVER}[[route]]\nreceiver = \"pager\"\n{settings}"))
 }
@@ -172,7 +163,6 @@ fn origin() -> Timestamp {
     at(0)
 }
 
-/// A running dispatcher and what it talks to.
 struct Harness {
     handle: DispatchHandle,
     cancel: CancellationToken,
@@ -188,7 +178,6 @@ impl Harness {
         Self::muting(routes, store, origin, watch::channel(Windows::default()).1)
     }
 
-    /// As [`Harness::start`], muting by the windows `maintenance` holds.
     fn muting(
         routes: RouteTree,
         store: Arc<Memory>,
@@ -198,9 +187,8 @@ impl Harness {
         Self::through(routes, store, origin, maintenance, |recorder| recorder)
     }
 
-    /// As [`Harness::start`], muting by the windows `maintenance` holds and
-    /// sending through the [`Notifier`] `build` makes of the [`Recorder`];
-    /// what reaches that recorder is what [`Harness::sent`] lists.
+    /// What reaches the [`Recorder`] through `build`'s notifier is what
+    /// [`Harness::sent`] lists.
     fn through<N: Notifier>(
         routes: RouteTree,
         store: Arc<Memory>,
@@ -231,15 +219,12 @@ impl Harness {
         self.go(monitor, Health::Down, Health::Up).await;
     }
 
-    /// Moves the paused clock to `secs` after the start. Nothing runs
-    /// concurrently with the dispatcher, so it has handled everything due
-    /// before then.
+    /// Nothing runs concurrently with the dispatcher, so it has handled
+    /// everything due before then.
     async fn until(&self, secs: u64) {
         tokio::time::sleep_until(self.start.checked_add(Duration::from_secs(secs)).unwrap()).await;
     }
 
-    /// What was sent: the second after the start it was sent at, its
-    /// status, and the monitors in it.
     fn sent(&self) -> Vec<(u64, AlertState, Vec<String>)> {
         self.recorder.sent_since(self.start)
     }
@@ -272,7 +257,6 @@ async fn fires_once_and_resolves_once() {
     assert_eq!(h.sent().len(), 1);
 
     h.up(&api).await;
-    // The group flushes every 5 minutes from its first flush at 10s.
     h.until(3611).await;
     assert_eq!(h.sent()[1], (3610, Resolved, names(&["api"])));
     h.up(&api).await;
@@ -294,7 +278,6 @@ async fn repeats_on_schedule_while_firing() {
     let api = monitor("api", "core");
     h.down(&api).await;
     h.until(200).await;
-    // Flushes at 1, 11, 21, ...; a repeat is due once a minute has passed.
     let at: Vec<u64> = h.sent().iter().map(|s| s.0).collect();
     assert_eq!(at, [1, 61, 121, 181]);
     h.up(&api).await;
@@ -322,7 +305,6 @@ async fn grouped_alerts_batch() {
     h.down(&db).await;
     h.down(&other).await;
     h.until(40).await;
-    // One per team: core's waited from api's start, ops' from its own.
     assert_eq!(h.sent(), [(30, Firing, names(&["api", "db"])), (35, Firing, names(&["x"]))]);
     h.down(&web).await;
     h.up(&db).await;
@@ -332,7 +314,6 @@ async fn grouped_alerts_batch() {
     let states: Vec<AlertState> = sent.alerts.iter().map(Alert::state).collect();
     assert_eq!(states, [Firing, Resolved, Firing]);
     h.until(300).await;
-    // db's resolution was sent, so it left the group.
     assert_eq!(h.sent().len(), 3);
 }
 
@@ -351,11 +332,10 @@ async fn a_restart_does_not_notify_again() {
     let h = Harness::start(tree, store, later(restarted_at, Duration::from_mins(30)));
     h.until(25 * 60).await;
     assert_eq!(h.sent(), []);
-    // The repeat is due an hour after the first send (10s in, 30m20s
-    // before this start); the restored group flushes every minute from 0.
+    // The repeat is due an hour after the first send (30m20s before this
+    // start); the restored group flushes every minute from 0.
     h.until(30 * 60 + 1).await;
     assert_eq!(h.sent(), [(30 * 60, Firing, names(&["api"]))]);
-    // The restored alert resolves on the monitor's next transition.
     h.up(&api).await;
     h.until(31 * 60 + 1).await;
     assert_eq!(h.sent()[1], (31 * 60, Resolved, names(&["api"])));
@@ -393,12 +373,10 @@ async fn resolve_ends_the_open_alert_of_a_paused_monitor() {
     let api = monitor("api", "core");
     h.down(&api).await;
     h.until(20).await;
-    // Paused: no transition, so the caller resolves.
     h.handle.resolve(&api.id, h.clock.now()).await.unwrap();
     h.handle.resolve(&monitor("db", "core").id, h.clock.now()).await.unwrap();
     h.until(80).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"])), (70, Resolved, names(&["api"]))]);
-    // Back from paused, it starts from up: going down fires a new alert.
     h.down(&api).await;
     h.until(200).await;
     assert_eq!(h.sent().len(), 3);
@@ -420,8 +398,6 @@ async fn new_routes_regroup_open_alerts_without_notifying_again() {
     // The same routes again: the group keeps its log and stays quiet.
     h.handle.set_routes(to("pager")).await.unwrap();
     h.until(100).await;
-    // Routed elsewhere: the new receiver hears about the open alert at once,
-    // and about its resolution; the old one hears nothing more.
     h.handle.set_routes(to("chat")).await.unwrap();
     h.until(101).await;
     h.up(&api).await;
@@ -474,7 +450,6 @@ async fn a_failed_save_keeps_the_alert_grouped_and_open_in_memory() {
     h.until(20).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
     assert_eq!(store.alerts.lock().unwrap().len(), 0);
-    // Open in memory, so its transition from down resolves it.
     h.up(&api).await;
     h.until(80).await;
     assert_eq!(h.sent()[1], (70, Resolved, names(&["api"])));
@@ -488,7 +463,6 @@ async fn a_failed_open_alerts_starts_with_none_and_still_alerts_on_a_new_transit
         alerts: Mutex::new(vec![(api.id.clone(), Alert::firing(&api, origin()))]),
         ..Memory::failing(Fails::OpenAlerts)
     });
-    // The stored alert started five minutes ago, so restored it would flush at once.
     let h = Harness::start(
         route("group_wait = \"10s\""),
         store,
@@ -513,7 +487,6 @@ async fn a_failed_latest_alerts_sends_no_resolution() {
     h.until(30).await;
     assert_eq!(h.sent().len(), 1);
     let store = h.stop().await;
-    // The receiver was told the alert fires, and waits to hear it resolved.
     store.fail(Fails::LatestAlerts);
     let h = Harness::start(tree, store, later(origin(), Duration::from_mins(5)));
     h.until(3600).await;
@@ -528,12 +501,10 @@ async fn a_failed_record_send_is_not_repeated_till_a_restart() {
     let api = monitor("api", "core");
     let h = Harness::start(tree.clone(), store.clone(), origin());
     h.down(&api).await;
-    // Kept in memory: no repeat before the hour a repeat is due.
     h.until(3600).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
     let restarted_at = h.clock.now();
     h.stop().await;
-    // The store has no send to restore, so the restarted dispatcher notifies again.
     let h = Harness::start(tree, store, later(restarted_at, Duration::from_mins(5)));
     h.until(1).await;
     assert_eq!(h.sent(), [(0, Firing, names(&["api"]))]);
@@ -565,7 +536,6 @@ async fn a_dropped_last_handle_still_flushes_the_groups_due_afterwards() {
     h.until(5).await;
     let db = monitor("db", "core");
     h.down(&db).await;
-    // The last handle goes while both groups still wait.
     let Harness { handle, cancel, task, recorder, start, .. } = h;
     drop(handle);
     // Under the paused clock a dispatcher that stopped here would send nothing.
@@ -663,7 +633,6 @@ async fn an_alert_firing_in_a_maintenance_window_is_muted() {
     };
     let (db, api) = (monitor("db", "db"), monitor("api", "core"));
 
-    // In the window: the db alert is muted, the api one (not covered) is not.
     go(&db, Health::Up, Health::Down).await;
     go(&api, Health::Up, Health::Down).await;
     until(60).await;
@@ -679,7 +648,6 @@ async fn an_alert_firing_in_a_maintenance_window_is_muted() {
     until(900).await;
     assert_eq!(sent(&recorder), [(Firing, "api".to_owned())]);
 
-    // After the window, the same alert notifies again.
     go(&db, Health::Up, Health::Down).await;
     until(1000).await;
     assert_eq!(sent(&recorder).last(), Some(&(Firing, "db".to_owned())));
@@ -688,8 +656,6 @@ async fn an_alert_firing_in_a_maintenance_window_is_muted() {
     task.await.unwrap();
 }
 
-/// Windows of one window covering team `db` for the first `secs` after
-/// [`origin`].
 fn db_window(secs: u64) -> Windows {
     let end = later(origin(), Duration::from_secs(secs));
     let matchers = vec!["team = db".parse().unwrap()];
@@ -704,7 +670,6 @@ async fn a_muted_alert_still_firing_after_the_window_notifies() {
     h.down(&db).await;
     h.until(599).await;
     assert_eq!(h.sent(), []);
-    // Still down, with no transition: grouped once the window is over.
     h.until(661).await;
     assert_eq!(h.sent(), [(600, Firing, names(&["db"]))]);
     drop(windows);
@@ -720,7 +685,6 @@ async fn a_muted_resolution_stays_out_of_a_shared_group() {
     h.down(&api).await;
     h.until(20).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
-    // db fires and resolves in the window: api's group never hears of it.
     h.down(&db).await;
     h.until(30).await;
     h.up(&db).await;
@@ -730,8 +694,6 @@ async fn a_muted_resolution_stays_out_of_a_shared_group() {
     h.stop().await;
 }
 
-/// A [`Notifier`] whose sends never finish; it signals each one started
-/// and counts them.
 #[derive(Debug, Default)]
 struct Hanging(Notify, AtomicUsize);
 
@@ -743,14 +705,12 @@ impl Notifier for Arc<Hanging> {
     }
 }
 
-/// How long a step that should take no time may take. Under the paused
-/// clock the second passes at once when nothing else is left to run, so a
-/// wait that would never end fails here instead of hanging.
+/// Under the paused clock the second passes at once when nothing else runs,
+/// so a wait that would never end fails here instead of hanging.
 const A_SECOND: Duration = Duration::from_secs(1);
 
-/// A [`Notifier`] whose send to the receiver `hangs` never finishes and
-/// signals when it starts; every other receiver's is recorded, as a
-/// [`Recorder`] would.
+/// A [`Notifier`] whose send to `hangs` never finishes and signals when it
+/// starts; other receivers are recorded.
 struct Staller {
     hangs: String,
     started: Arc<Notify>,
@@ -785,9 +745,7 @@ async fn cancelling_abandons_a_send_in_flight() {
     handle.transition(&monitor("api", "core"), down).await.unwrap();
     notifier.0.notified().await;
     cancel.cancel();
-    // Under the paused clock a run that never returned would time out here.
     tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
-    // Abandoned, so not logged as a send, failed or not.
     assert_eq!(store.sends.lock().unwrap().len(), 0);
 }
 
@@ -795,7 +753,6 @@ async fn cancelling_abandons_a_send_in_flight() {
 async fn cancelling_abandons_every_send_in_flight_unlogged() {
     let two = "[[receiver]]\nname = \"pager\"\nwebhook = { url = \"http://hook\" }\n\
                [[receiver]]\nname = \"chat\"\nwebhook = { url = \"http://chat\" }\n";
-    // Two receivers, so both groups are sent at once.
     let tree = routes(&format!(
         "{two}[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"pager\"\ngroup_wait = \"10s\"\n\
          [[route]]\nreceiver = \"chat\"\ngroup_wait = \"10s\""
@@ -810,7 +767,7 @@ async fn cancelling_abandons_every_send_in_flight_unlogged() {
     let down = |at: Timestamp| Transition { from: Health::Up, to: Health::Down, at };
     handle.transition(&monitor("db", "db"), down(clock.now())).await.unwrap();
     handle.transition(&monitor("api", "core"), down(clock.now())).await.unwrap();
-    // Both sends are open together: the second starts in the same flush as the first.
+    // Both sends are open together: the second starts in the same flush.
     notifier.0.notified().await;
     tokio::time::timeout(A_SECOND, async {
         while notifier.1.load(Ordering::SeqCst) < 2 {
@@ -822,7 +779,6 @@ async fn cancelling_abandons_every_send_in_flight_unlogged() {
     assert_eq!(notifier.1.load(Ordering::SeqCst), 2);
     cancel.cancel();
     tokio::time::timeout(A_SECOND, task).await.unwrap().unwrap();
-    // Neither is logged as a send, failed or not.
     assert_eq!(store.sends.lock().unwrap().len(), 0);
 }
 
@@ -831,8 +787,7 @@ async fn a_receiver_that_never_answers_delays_only_its_own_groups() {
     let two = "[[receiver]]\nname = \"dead\"\nwebhook = { url = \"http://dead\" }\n\
                [[receiver]]\nname = \"ok\"\nwebhook = { url = \"http://ok\" }\n";
     let timing = "group_wait = \"10s\"\ngroup_interval = \"1m\"";
-    // dead's group sorts first, so one flush at a time would reach ok only
-    // once dead's send ended.
+    // dead's group sorts first, so serial flushes would starve ok.
     let tree = routes(&format!(
         "{two}[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"dead\"\n{timing}\n\
          [[route]]\nmatch = {{ team = \"core\" }}\nreceiver = \"ok\"\n{timing}"
@@ -847,9 +802,7 @@ async fn a_receiver_that_never_answers_delays_only_its_own_groups() {
     h.down(&api).await;
     h.until(11).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
-    // dead's send has started, and never ends: it is open still.
     tokio::time::timeout(A_SECOND, started.notified()).await.unwrap();
-    // ok keeps hearing about its group.
     h.up(&api).await;
     h.until(71).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"])), (70, Resolved, names(&["api"]))]);
@@ -872,9 +825,7 @@ async fn input_is_handled_while_a_send_is_open() {
     let task = tokio::spawn(dispatcher.run());
     let down = |at: Timestamp| Transition { from: Health::Up, to: Health::Down, at };
     handle.transition(&monitor("api", "core"), down(clock.now())).await.unwrap();
-    // pager's send is open from now on.
     notifier.0.notified().await;
-    // Another monitor's transition and resolve do not wait for it.
     let db = monitor("db", "core");
     let step = handle.transition(&db, down(clock.now()));
     tokio::time::timeout(A_SECOND, step).await.unwrap().unwrap();
@@ -890,7 +841,6 @@ async fn input_is_handled_while_a_send_is_open() {
     assert_eq!(store.sends.lock().unwrap().len(), 0);
 }
 
-/// A dispatcher on `routes`, not running: the tests drive it by hand.
 fn idle(routes: RouteTree) -> Dispatcher<Arc<Memory>, Arc<Recorder>> {
     let clock = Clock::starting_at(origin());
     let parts = (Arc::default(), Arc::default(), clock, CancellationToken::new());
@@ -903,17 +853,13 @@ impl Dispatcher<Arc<Memory>, Arc<Recorder>> {
         self.handle(Input::Transition(Box::new(monitor.clone()), transition)).await;
     }
 
-    /// Lets `secs` pass, flushes what is due and handles the reports of
-    /// the sends that ended.
     async fn after(&mut self, secs: u64) {
         tokio::time::advance(Duration::from_secs(secs)).await;
         self.flush_due();
         self.settle().await;
     }
 
-    /// Handles the reports of the sends in flight until none is left. They
-    /// end at once here; the bound only turns a send that never ends into a
-    /// failure instead of a hang.
+    /// The bound only turns a send that never ends into a failure, not a hang.
     async fn settle(&mut self) {
         let settled = async {
             while !self.busy.is_empty() {
@@ -955,7 +901,6 @@ async fn new_routes_drop_the_log_of_groups_they_no_longer_give() {
     let mut d = idle(to("pager"));
     d.go(&monitor("api", "core"), Health::Up, Health::Down).await;
     d.after(10).await;
-    // The same routes keep the log, so the group is not notified again.
     d.regroup(to("pager"));
     assert_eq!(d.logged(), ["pager"]);
     d.after(3600).await;
@@ -976,16 +921,14 @@ async fn a_route_inserted_above_keeps_the_groups_log() {
     h.down(&api).await;
     h.until(20).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
-    // A route for another team above pager's: api still goes to pager,
-    // which is not told again, and keeps telling its resolutions once.
     let above = format!("[[route]]\nmatch = {{ team = \"db\" }}\nreceiver = \"chat\"\n{timing}\n");
     h.handle.set_routes(tree(&above)).await.unwrap();
     h.until(100).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
     h.up(&api).await;
     h.until(200).await;
-    // The regrouped group flushes at once, since its alert is older than
-    // `group_wait`, and then every minute: at 20s, 80s, 140s.
+    // Its alert is older than `group_wait`, so the regrouped group flushes at
+    // once, then every minute: 20s, 80s, 140s.
     assert_eq!(h.sent()[1..], [(140, Resolved, names(&["api"]))]);
     h.stop().await;
 }
@@ -1001,8 +944,7 @@ async fn reordered_sibling_routes_keep_the_groups_log() {
     h.down(&monitor("api", "core")).await;
     h.until(20).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
-    // pager's route moves from first to second: the group it gives api is
-    // the same, and is not told again.
+    // pager's route moves from first to second: same group, not told again.
     h.handle.set_routes(routes(&format!("{two}{db}{core}"))).await.unwrap();
     h.until(200).await;
     assert_eq!(h.sent(), [(10, Firing, names(&["api"]))]);
@@ -1028,22 +970,19 @@ async fn a_log_stored_under_route_positions_still_suppresses_a_repeat() {
         sends: Mutex::new(vec![sent]),
         ..Memory::default()
     });
-    // Back half an hour later: the alert is open and was told, so nothing
-    // is sent until its repeat is due, half an hour after that.
+    // The alert is open and was told, so nothing is sent until its repeat.
     let origin = later(origin(), Duration::from_secs(30 * 60 + 10));
     let h = Harness::start(tree, Arc::clone(&store), origin);
     h.until(29 * 60).await;
     assert_eq!(h.sent(), []);
     h.until(30 * 60 + 1).await;
     assert_eq!(h.sent(), [(30 * 60, Firing, names(&["api"]))]);
-    // The repeat is logged under the key the route has now.
     let sends = store.sends.lock().unwrap();
     assert_eq!(sends.len(), 2);
     assert_eq!(sends[1].group_key.as_str(), ">pager:{alertname=\"MonitorDown\",monitor=\"api\"}");
 }
 
-/// The latest instant reachable from now in whole seconds: one second more
-/// is past what the platform's `Instant` can hold.
+/// One second more is past what the platform's `Instant` can hold.
 fn latest_instant() -> Instant {
     let now = Instant::now();
     let (mut fits, mut overflows) = (0_u64, u64::MAX);
@@ -1069,7 +1008,6 @@ fn deadline_within_range_is_now_plus_ahead() {
 
 #[test]
 fn deadline_past_the_latest_instant_is_a_year_ahead() {
-    // Two years short of the edge: three years ahead overflows, one does not.
     let near_edge =
         latest_instant().checked_sub(Duration::from_hours(2 * 24 * 365)).expect("two years back");
     let ahead = Duration::from_hours(3 * 24 * 365);
@@ -1086,12 +1024,11 @@ fn deadline_with_no_year_left_is_now() {
 
 #[tokio::test(start_paused = true)]
 async fn a_muted_alert_is_logged_as_muted_once_not_at_every_recheck() {
-    // The test's runtime is single-threaded, so the dispatcher logs here.
+    // Single-threaded runtime, so the dispatcher logs on this thread.
     let (_guard, logs) = capture_logs();
     let (windows, maintenance) = watch::channel(db_window(600));
     let h = Harness::muting(route(r#"group_wait = "10s""#), Arc::default(), origin(), maintenance);
     h.down(&monitor("db", "db")).await;
-    // Five rechecks find the alert still covered by the window.
     h.until(330).await;
     assert_eq!(h.sent(), []);
     assert_eq!(logs.count("alert muted by a maintenance window"), 1);

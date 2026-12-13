@@ -1,15 +1,10 @@
-//! Rollup maths: the aggregates that summarise a span of beats, and how
-//! spans merge (minute into hour into day). The rules are on [`Rollup`] and
-//! the p95 strategy on [`LatencyHistogram`].
+//! Rollup maths: span aggregates, and how minute, hour and day spans merge.
 
 use std::time::Duration;
 
 use crate::{Beat, Health, Verdict};
 
-/// Upper bounds of the latency buckets, in microseconds: `1000 * 2^(i/4)`,
-/// rounded. A latency falls into the first bucket whose bound it does not
-/// exceed, or into the overflow bucket after the last. Bounds are compared
-/// in nanoseconds, so a latency just past a bound lands in the next bucket.
+/// Latency bucket upper bounds in µs, `1000 * 2^(i/4)` rounded.
 const BOUNDS_US: [u64; 65] = [
     1_000, 1_189, 1_414, 1_682, 2_000, 2_378, 2_828, 3_364, 4_000, 4_757, 5_657, 6_727, 8_000,
     9_514, 11_314, 13_454, 16_000, 19_027, 22_627, 26_909, 32_000, 38_055, 45_255, 53_817, 64_000,
@@ -20,21 +15,10 @@ const BOUNDS_US: [u64; 65] = [
     32_768_000, 38_967_939, 46_340_950, 55_108_987, 65_536_000,
 ];
 
-/// The number of latency buckets: one per bound plus the overflow bucket.
 const BUCKETS: usize = BOUNDS_US.len() + 1;
 
 /// Counts of latencies in fixed buckets, for percentiles of merged spans.
-///
-/// A p95 cannot be averaged or otherwise combined from per-span p95s, so
-/// every [`Rollup`] keeps one of these instead: counts in fixed buckets whose
-/// bounds grow by a factor of 2^(1/4) (about 19%) from 1 ms to about 65.5 s,
-/// plus an overflow bucket. Merging adds the counts bucket by bucket, which is
-/// exact, associative and commutative, and the p95 of any merged span is read
-/// from its histogram. The reported value is the upper bound of the bucket
-/// holding the 95th-percentile sample, so within 1 ms to 65.536 s it
-/// overstates the true p95 by at most 19% and never understates it. Outside
-/// that range the value is clamped: latencies under 1 ms report 1 ms, and
-/// latencies beyond 65.536 s report 65.536 s, which understates them.
+/// Per-span p95s cannot merge; bucket counts can. p95 is a bucket bound, <=19% high in 1ms..65.5s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LatencyHistogram {
     counts: [u32; BUCKETS],
@@ -76,8 +60,7 @@ impl LatencyHistogram {
         self.counts.iter().all(|&count| count == 0)
     }
 
-    /// The 95th percentile, as the upper bound of its bucket; `None` when
-    /// empty.
+    /// The 95th percentile, as the upper bound of its bucket; `None` when empty.
     #[must_use = "computing the percentile does not record it"]
     pub fn p95(&self) -> Option<Duration> {
         let rank = self.len().saturating_mul(95).div_ceil(100);
@@ -93,8 +76,7 @@ impl LatencyHistogram {
         Some(Duration::from_micros(*bound))
     }
 
-    /// The count in each bucket, lowest bound first, overflow last; for
-    /// storage.
+    /// The count in each bucket, lowest bound first, overflow last; for storage.
     #[must_use = "reading the bucket counts has no effect on its own"]
     pub const fn counts(&self) -> &[u32; BUCKETS] {
         &self.counts
@@ -109,20 +91,8 @@ impl LatencyHistogram {
 
 /// The aggregate of a span of beats: a minute, an hour or a day.
 ///
-/// - **Uptime** counts checks, not health: a beat whose check passed is up
-///   and one whose check failed is down, including the failures a
-///   [`Health::Pending`] monitor is still retrying. Beats taken while the
-///   monitor is in [`Health::Maintenance`] or [`Health::Paused`] are
-///   *excluded*: counted, but in neither the numerator nor the denominator.
-///   Uptime % is `up / (up + down)`, and there is none for a span with no
-///   counted beats.
-/// - **Response time** averages and percentiles cover the up beats that
-///   measured a latency; a failed check's latency (often a timeout) says
-///   nothing about how fast the service answers.
-/// - **p95** is read from a [`LatencyHistogram`], which documents its error.
-///
-/// Spans combine with [`Rollup::merge`]. Every count saturates instead of
-/// overflowing, which keeps merging associative even at the limits.
+/// Uptime is `up / (up + down)` over check results; maintenance and paused beats are
+/// `excluded`. Counts saturate, keeping [`Rollup::merge`] associative.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Rollup {
     /// Beats whose check passed, outside maintenance and pauses.
@@ -179,8 +149,7 @@ impl Rollup {
         Some(Duration::from_nanos_u128(nanos))
     }
 
-    /// The 95th-percentile latency of the up beats; see
-    /// [`LatencyHistogram::p95`].
+    /// The 95th-percentile latency of the up beats; see [`LatencyHistogram::p95`].
     #[must_use = "computing the percentile latency does not record it"]
     pub fn p95_latency(&self) -> Option<Duration> {
         self.latency.p95()
@@ -277,10 +246,8 @@ mod tests {
         for _ in 0..5 {
             histogram.record(Duration::from_secs(2));
         }
-        // 10 ms falls in the bucket bounded by 11.314 ms.
         assert_eq!(histogram.p95(), Some(Duration::from_micros(11_314)));
         histogram.record(Duration::from_secs(2));
-        // 2 s is exactly a bound (2.048 s is the next).
         assert_eq!(histogram.p95(), Some(Duration::from_millis(2_048)));
     }
 
@@ -302,7 +269,6 @@ mod tests {
         counts[4] = u32::MAX;
         let samples = 2 * u64::from(u32::MAX);
         let rollup = Rollup {
-            // Half the samples at 1 ms and half at 2 ms.
             latency_total: Duration::from_micros(1_500).saturating_mul(u32::MAX) * 2,
             latency: LatencyHistogram::from_counts(counts),
             ..Rollup::default()

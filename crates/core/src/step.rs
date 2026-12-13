@@ -6,16 +6,9 @@ use jiff::Timestamp;
 
 use crate::{Health, Outcome, Verdict};
 
-/// A change in the kind of a monitor's health, such as Up to Pending or
-/// Pending to Down.
+/// A change in the kind of a monitor's health, such as Up to Pending.
 ///
-/// [`step`] emits one whenever the health moves between [`Health::Up`],
-/// [`Health::Pending`] and [`Health::Down`]; a retry that only raises the
-/// pending attempt count is not a transition. A beat that carries a
-/// transition is an important beat. Transitions are the only notification
-/// trigger: an alert fires on a transition to [`Health::Down`] and resolves
-/// on one from it, so a monitor that recovers while still pending notifies
-/// nobody.
+/// Transitions are the only notification trigger, so recovering while pending notifies nobody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Transition {
     /// The health before the beat.
@@ -29,18 +22,9 @@ pub struct Transition {
 /// The health that follows `prev` once `outcome` is in, and the transition,
 /// if any, that the move makes.
 ///
-/// `retries` is how many consecutive failures the monitor tolerates as
-/// [`Health::Pending`]: with `retries = n` the monitor is down on the
-/// `n + 1`th consecutive failure, and with `retries = 0` on the first. One
-/// passing check brings it back up from pending or down. `at` is when the
-/// check ran and stamps the transition.
-///
-/// [`Health::Maintenance`] and [`Health::Paused`] ignore outcomes: the
-/// health stays as it is and no transition is emitted, so neither state can
-/// alert. Entering and leaving them is the caller's decision, not an outcome's:
-/// it sets the health directly, and a monitor leaving either state (like a new
-/// one) starts again from [`Health::Up`], so its first failing check is a
-/// transition like any other.
+/// With `retries = n` the monitor is down on the `n + 1`th consecutive failure.
+/// [`Health::Maintenance`] and [`Health::Paused`] ignore outcomes, so neither
+/// can alert; a monitor leaving either starts again from [`Health::Up`].
 #[must_use = "the new health and the transition are lost if the result is dropped"]
 pub fn step(
     prev: Health,
@@ -65,7 +49,6 @@ fn next_health(prev: Health, verdict: &Verdict, retries: u8) -> Health {
     }
 }
 
-/// The health after `failures` consecutive failed checks.
 fn after_failures(failures: u16, retries: u8) -> Health {
     match u8::try_from(failures) {
         Ok(attempt) if attempt <= retries => Health::Pending { attempt },
@@ -94,8 +77,6 @@ mod tests {
         Health::Pending { attempt }
     }
 
-    /// Runs `outcomes` from `start`, returning each health and whether the
-    /// beat emitted a transition.
     fn run(start: Health, outcomes: &[Outcome], retries: u8) -> Vec<(Health, bool)> {
         let mut health = start;
         outcomes
@@ -222,9 +203,7 @@ mod tests {
             retries in any::<u8>(),
         ) {
             let (next, transition) = step(prev, &outcome, retries, AT);
-            // The kind changes `Transition` documents, spelled out pair by
-            // pair: Up, Pending and Down to each other, Pending{n} to
-            // Pending{m} not among them, Maintenance and Paused never.
+            // The kind changes `Transition` documents, spelled out pair by pair.
             let moves_kind = matches!(
                 (prev, next),
                 (Health::Up, Health::Pending { .. } | Health::Down)

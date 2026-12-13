@@ -1,13 +1,11 @@
-//! What the scheduler publishes while it checks monitors, for live views and
-//! notifications.
+//! What the scheduler publishes while it checks monitors.
 
 use crate::{Beat, Health, MonitorId, Transition};
 
 /// One thing that happened to a monitor, as the scheduler broadcasts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A monitor task started with this health (restored, or Up when new),
-    /// or the monitor entered or left a maintenance window.
+    /// A monitor task started with this health, or entered or left maintenance.
     State {
         /// The monitor.
         monitor: MonitorId,

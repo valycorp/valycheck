@@ -1,9 +1,6 @@
 //! The public status page: a heading, the overall state, and one row per
 //! selected monitor with its health, 24-hour uptime and hourly uptime bars.
-//!
-//! It has its own layout, without the dashboard's navigation and without
-//! htmx: the theme script is its only JavaScript. It refreshes itself every
-//! minute with `<meta http-equiv>`.
+//! Its own layout, with no navigation and no htmx; it refreshes itself with `<meta http-equiv>`.
 
 use axum::http::StatusCode;
 use maud::{DOCTYPE, Markup, html};
@@ -14,20 +11,15 @@ use super::layout;
 use super::monitors::{Row, format_percent};
 use crate::status::StatusPage;
 
-/// How often the page reloads itself, in seconds.
 const REFRESH_S: u32 = 60;
 
 /// One monitor as a status page shows it: nothing that says how or where
 /// it is checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// The monitor's name.
     pub name: String,
-    /// Its current health; `None` before its first check.
     pub health: Option<Health>,
-    /// Its uptime over the last 24 hours, as a percentage.
     pub uptime: Option<f64>,
-    /// One bucket per hour of the last 24, oldest first.
     pub hours: Vec<Bucket>,
 }
 
@@ -40,30 +32,23 @@ impl From<Row> for Entry {
 /// What the page says about its monitors as a whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overall {
-    /// Every checked monitor is up.
     Operational,
-    /// Some monitor is failing checks but not yet down.
     Degraded,
-    /// Some, not all, of the checked monitors are down.
     PartialOutage,
-    /// Every checked monitor is down.
     MajorOutage,
     /// Nothing is down or failing, and some monitor is in maintenance.
     Maintenance,
-    /// No monitor has been checked (or every one is paused).
     NoData,
 }
 
 impl Overall {
-    /// The state of `entries` together. Paused and never-checked monitors
-    /// do not count.
+    /// The state of `entries` together; paused and never-checked monitors do not count.
     #[must_use]
     pub fn of(entries: &[Entry]) -> Self {
         Self::of_healths(entries.iter().map(|entry| entry.health))
     }
 
-    /// The state of monitors with these healths together (`None`: never
-    /// checked). Paused and never-checked monitors do not count.
+    /// The state of these healths together (`None`: never checked).
     #[must_use]
     pub fn of_healths(healths: impl IntoIterator<Item = Option<Health>>) -> Self {
         let healths: Vec<Health> =
@@ -170,7 +155,6 @@ fn error(status: StatusCode, message: &str) -> (StatusCode, Markup) {
     (status, public_layout(reason, None, &content))
 }
 
-/// The public layout: the theme and the stylesheets, no navigation, no htmx.
 fn public_layout(title: &str, refresh: Option<u32>, content: &Markup) -> Markup {
     html! {
         (DOCTYPE)

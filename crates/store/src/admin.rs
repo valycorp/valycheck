@@ -10,7 +10,6 @@ use crate::{
 /// The one admin account.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Admin {
-    /// The name the admin logs in with.
     pub username: String,
     /// The password as an argon2id PHC string (`$argon2id$v=19$…`).
     pub password_hash: String,
@@ -26,9 +25,7 @@ impl fmt::Debug for Admin {
     }
 }
 
-/// `admin`'s username or password hash breaking a rule the `admin` checks
-/// enforce. Checked before the query, as a violated check cannot say which
-/// value it was about; the checks still refuse what slips past.
+/// Checks `admin` before the query, as a violated check cannot say which value failed.
 fn check_rules(admin: &Admin) -> Result<()> {
     if blank(&admin.username) {
         Err(Error::Invalid { what: "admin username", reason: "is blank" })
@@ -57,13 +54,11 @@ impl Store {
         }).await
     }
 
-    /// Stores `admin` as the admin account unless one exists already; true
-    /// when it was stored.
+    /// Stores `admin` unless an admin exists already; true when it was stored.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when the username is blank or the hash is not
-    /// argon2id; otherwise when the query fails.
+    /// [`Error::Invalid`] for a blank username or non-argon2id hash; or a query failure.
     pub async fn create_admin(&self, admin: &Admin) -> Result<bool> {
         self.bounded(async {
             check_rules(admin)?;
@@ -82,14 +77,11 @@ impl Store {
         .await
     }
 
-    /// Makes `admin` the admin account, replacing the one there is, and
-    /// deletes every login session, so nobody stays logged in on the old
-    /// password.
+    /// Replaces the admin account and deletes every login session.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when the username is blank or the hash is not
-    /// argon2id; then nothing changes. Otherwise when a query fails.
+    /// [`Error::Invalid`] (nothing changes) for a blank username or non-argon2id hash; or a query failure.
     pub async fn replace_admin(&self, admin: &Admin) -> Result<()> {
         self.bounded(async {
             check_rules(admin)?;
@@ -136,7 +128,6 @@ pub(crate) mod tests {
         Admin { username: username.to_owned(), password_hash: HASH.to_owned() }
     }
 
-    /// A session record expiring `after` from now.
     fn record(after: Duration) -> Record {
         Record {
             id: Id::default(),

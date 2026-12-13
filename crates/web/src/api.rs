@@ -1,26 +1,10 @@
-//! The read-only JSON API, for scripts and dashboards:
+//! The read-only JSON API under `/api/v1` (monitors, one monitor, firing
+//! alerts), for scripts and dashboards.
 //!
-//! - `GET /api/v1/monitors`: `{"monitors": [<monitor>, ...]}`, by name.
-//! - `GET /api/v1/monitors/{id}`: one `<monitor>`.
-//! - `GET /api/v1/alerts`: `{"alerts": [<alert>, ...]}`, the firing alerts,
-//!   oldest first.
-//!
-//! Each request needs `Authorization: Bearer <token>` with an API token
-//! holding the `read` scope (see the tokens module); the admin's session is
-//! not enough. Errors are `{"error": "<message>"}` with `401` (no or an
-//! unknown token), `403` (the token lacks the scope), `404`, `405` or `500`.
-//! An unknown path under `/api/` or a wrong method checks the token first,
-//! like every other endpoint, so without one it reveals nothing.
-//!
-//! A `<monitor>` has `id`, `name`, `kind`, `source` (`file` or `ui`),
-//! `interval` (such as `"30s"`), `labels`, `health` (`up`, `pending`,
-//! `down`, `maintenance`, `paused`, or `null` before the first check),
-//! `last_beat` (`null` or `{at, up, reason, latency_ms, cert_expires_at}`)
-//! and `uptime_24h` (a percentage from the rollups, or `null`). The check
-//! itself is never included: its URL may hold a password. An `<alert>` has
-//! `monitor`, `fingerprint` (16 hex digits, as Alertmanager computes it),
-//! `state` (`firing`), `labels`, `annotations`, `started_at` and
-//! `ended_at`. Times are RFC 3339 in UTC. Fields are only ever added.
+//! Each request needs a bearer API token with the `read` scope; the admin's
+//! session is not enough. Unknown paths and wrong methods check the token
+//! first, so without one they reveal nothing. A monitor's check is never
+//! included, as its URL may hold a password. Fields are only ever added.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +22,6 @@ use valycheck_store::{ChartRange, Scope, Store, StoredAlert};
 use crate::tokens::{self, Denied};
 use crate::{AppState, list};
 
-/// The API routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/monitors", get(monitors))
@@ -187,8 +170,7 @@ struct AlertList {
     alerts: Vec<AlertBody>,
 }
 
-/// One health of each kind, in the order `/metrics/monitors` lists the
-/// states.
+/// One health of each kind, in `/metrics/monitors` order.
 pub(crate) const HEALTHS: [Health; 5] =
     [Health::Up, Health::Pending { attempt: 1 }, Health::Down, Health::Maintenance, Health::Paused];
 
@@ -225,7 +207,6 @@ fn beat_body(beat: Beat) -> BeatBody {
     }
 }
 
-/// `monitor` as the API shows it, with its state as stored at `now`.
 async fn monitor_body(
     store: &Store,
     monitor: Monitor,
@@ -247,7 +228,6 @@ async fn monitor_body(
     })
 }
 
-/// `GET /api/v1/monitors`.
 async fn monitors(_: ReadAccess, State(state): State<AppState>) -> Result<Response, ApiError> {
     let now = Timestamp::now();
     let store = &state.store;
@@ -256,7 +236,6 @@ async fn monitors(_: ReadAccess, State(state): State<AppState>) -> Result<Respon
     Ok(Json(MonitorList { monitors }).into_response())
 }
 
-/// `GET /api/v1/monitors/{id}`.
 async fn monitor(
     _: ReadAccess,
     State(state): State<AppState>,
@@ -278,18 +257,16 @@ fn alert_body(alert: StoredAlert) -> AlertBody {
     }
 }
 
-/// `GET /api/v1/alerts`: the firing alerts.
 async fn alerts(_: ReadAccess, State(state): State<AppState>) -> Result<Response, ApiError> {
     let alerts = state.store.open_alerts().await?.into_iter().map(alert_body).collect();
     Ok(Json(AlertList { alerts }).into_response())
 }
 
-/// Any path under `/api/` that no endpoint matches.
 async fn unknown(_: ReadAccess) -> ApiError {
     ApiError::NoEndpoint
 }
 
-/// An endpoint asked with a method it does not answer; axum adds `Allow`.
+/// A wrong method; axum adds `Allow`.
 async fn wrong_method(_: ReadAccess) -> ApiError {
     ApiError::WrongMethod
 }

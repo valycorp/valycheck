@@ -35,10 +35,8 @@ use valycheck_store::Store;
 
 use crate::harness::{beats, get};
 
-/// How long the slow fixtures take to answer.
 pub const SLOW: Duration = Duration::from_millis(300);
 
-/// The address every DNS fixture answer carries.
 pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 /// Every other call to a flapping fixture fails, the first passes.
@@ -86,21 +84,16 @@ async fn answer_http(mut stream: TcpStream, calls: Arc<AtomicUsize>) {
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-/// A port that takes connections: a listener nobody accepts from, so each
-/// connection completes in its backlog. Keep it alive for as long as it is
-/// to stay open.
+/// A port that takes connections: a listener nobody accepts from, so each connection completes in its backlog.
 pub async fn open_port() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").await.unwrap()
 }
 
-/// A local port nothing listens on, so connections are refused.
 pub async fn closed_port() -> u16 {
     open_port().await.local_addr().unwrap().port()
 }
 
-/// Opens and closes `port` (open at first, as `listener`) after each beat
-/// of `monitor`: closed after an up beat, open after a down one, so the
-/// monitor's TCP check flaps.
+/// Toggles `port` after each beat of `monitor` (closed after up, open after down), so its TCP check flaps.
 pub fn flap_with_beats(
     store: Store,
     monitor: &'static str,
@@ -125,9 +118,8 @@ pub fn flap_with_beats(
     })
 }
 
-/// A DNS server over UDP: `up.test.` has an A record ([`ADDRESS`]),
-/// `flap.test.` has it on every other query, `slow.test.` has it after
-/// [`SLOW`], and every other name is NXDOMAIN.
+/// A DNS server over UDP: `up.test.` has an A record ([`ADDRESS`]), `flap.test.` on every other
+/// query, `slow.test.` after [`SLOW`]; every other name is NXDOMAIN.
 pub async fn dns_server() -> SocketAddr {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let addr = socket.local_addr().unwrap();
@@ -170,8 +162,7 @@ async fn answer_dns(
     let _ = socket.send_to(&reply.to_vec().unwrap(), peer).await;
 }
 
-/// Calls `/push/{token}` on `addr` every 300 ms until the test ends, with
-/// the query `query(n)` for the push after `n` were accepted.
+/// Pushes to `/push/{token}` every 300 ms, with the query `query(n)` after `n` were accepted.
 pub fn pusher(
     addr: SocketAddr,
     token: &'static str,
@@ -190,18 +181,14 @@ pub fn pusher(
     })
 }
 
-/// How a [`redis_server`] answers `PING`.
 #[derive(Clone, Copy)]
 pub enum Redis {
-    /// `+PONG`.
     Up,
     /// `+PONG` and an error in turn.
     Flapping,
-    /// `+PONG` after [`SLOW`].
     Slow,
 }
 
-/// A Redis server that answers each `PING` as `mode` says.
 pub async fn redis_server(mode: Redis) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -233,9 +220,7 @@ async fn answer_redis(mut stream: TcpStream, mode: Redis, calls: Arc<AtomicUsize
     }
 }
 
-/// A Redis server behind TLS that answers each `PING` with `+PONG`, with the
-/// self-signed certificate of [`smtp_tls_server`] (expiring at
-/// [`SMTP_CERT_EXPIRY`]).
+/// A Redis server behind TLS that answers each `PING` with `+PONG`.
 pub async fn redis_tls_server() -> SocketAddr {
     let acceptor = tls_acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -258,20 +243,16 @@ pub async fn redis_tls_server() -> SocketAddr {
     addr
 }
 
-/// How an [`mqtt_server`] answers `CONNECT`.
 #[derive(Clone, Copy)]
 pub enum Mqtt {
-    /// Accepted.
     Up,
     /// Accepted and refused (server unavailable) in turn.
     Flapping,
-    /// Accepted after [`SLOW`].
     Slow,
 }
 
-/// An MQTT broker speaking just enough MQTT 3.1.1: it answers `CONNECT` as
-/// `mode` says and every `SUBSCRIBE` with a `SUBACK` and one message,
-/// `online`, on the topic subscribed to.
+/// An MQTT 3.1.1 broker: answers `CONNECT` as `mode` says, and each `SUBSCRIBE` with a
+/// `SUBACK` and one `online` message on the topic subscribed to.
 pub async fn mqtt_server(mode: Mqtt) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -285,8 +266,7 @@ pub async fn mqtt_server(mode: Mqtt) -> SocketAddr {
     addr
 }
 
-/// An [`mqtt_server`] that always accepts, behind TLS with the
-/// [`tls_acceptor`]'s certificate.
+/// An [`mqtt_server`] that always accepts, behind TLS.
 pub async fn mqtts_server() -> SocketAddr {
     let acceptor = tls_acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -353,8 +333,7 @@ async fn answer_mqtt<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// One MQTT packet: its first byte and its body; `None` once the client
-/// has gone.
+/// One MQTT packet: its first byte and its body; `None` once the client has gone.
 async fn read_mqtt<S: AsyncRead + Unpin>(stream: &mut S) -> Option<(u8, Vec<u8>)> {
     let first = stream.read_u8().await.ok()?;
     let mut len = 0_usize;
@@ -370,10 +349,8 @@ async fn read_mqtt<S: AsyncRead + Unpin>(stream: &mut S) -> Option<(u8, Vec<u8>)
     Some((first, body))
 }
 
-/// A mock Docker Engine API on a Unix socket in a new temporary directory,
-/// returned with the check's `host`. Container `up` is running and healthy,
-/// `down` has exited, `flap` is healthy and unhealthy in turn, `slow` is
-/// healthy after [`SLOW`]; any other name is not found.
+/// A mock Docker Engine API on a Unix socket in a new temporary directory, with the check's `host`.
+/// Container `up` is healthy, `down` exited, `flap` alternates, `slow` is late; others are not found.
 pub fn docker_server() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("docker.sock");
@@ -420,21 +397,15 @@ async fn answer_docker(mut stream: UnixStream, calls: Arc<AtomicUsize>) {
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-/// How an [`smtp_server`] greets.
 #[derive(Clone, Copy)]
 pub enum Smtp {
-    /// `220`.
     Up,
-    /// `554`.
     Down,
-    /// `220` and `554` in turn.
     Flapping,
-    /// `220` after [`SLOW`].
     Slow,
 }
 
-/// A plain-text SMTP server that greets each connection as `mode` says,
-/// answers `EHLO` with `250` and `QUIT` with `221`.
+/// A plain-text SMTP server greeting as `mode` says; `EHLO` gets `250` and `QUIT` `221`.
 pub async fn smtp_server(mode: Smtp) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -478,13 +449,11 @@ async fn answer_smtp(stream: TcpStream, mode: Smtp, calls: Arc<AtomicUsize>) {
     }
 }
 
-/// When the self-signed certificate of the [`smtp_tls_server`] and the
-/// [`mqtts_server`] expires.
+/// When the fixtures' self-signed certificate expires.
 pub const SMTP_CERT_EXPIRY: &str = "2100-01-02T00:00:00Z";
 
-/// An SMTP server behind TLS, with a self-signed certificate for 127.0.0.1
-/// that expires at [`SMTP_CERT_EXPIRY`]: TLS starts at once when `implicit`
-/// (SMTPS), otherwise after `STARTTLS`.
+/// An SMTP server behind TLS with a self-signed certificate: TLS starts at once when
+/// `implicit` (SMTPS), otherwise after `STARTTLS`.
 pub async fn smtp_tls_server(implicit: bool) -> SocketAddr {
     let acceptor = tls_acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -509,8 +478,7 @@ pub async fn smtp_tls_server(implicit: bool) -> SocketAddr {
     addr
 }
 
-/// A TLS acceptor with a self-signed certificate for 127.0.0.1 that expires
-/// at [`SMTP_CERT_EXPIRY`].
+/// A TLS acceptor with a self-signed certificate for 127.0.0.1 expiring at [`SMTP_CERT_EXPIRY`].
 fn tls_acceptor() -> TlsAcceptor {
     let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
     params.not_after = rcgen::date_time_ymd(2100, 1, 2);
@@ -528,9 +496,8 @@ fn tls_acceptor() -> TlsAcceptor {
     TlsAcceptor::from(Arc::new(config))
 }
 
-/// Talks SMTP on `stream`, greeting first when `greet`. With
-/// `offer_starttls`, `EHLO` offers it and `STARTTLS` yields the stream for
-/// the handshake.
+/// Talks SMTP on `stream`, greeting first when `greet`; with `offer_starttls`, `STARTTLS`
+/// yields the stream for the handshake.
 async fn smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     greet: bool,
@@ -561,13 +528,11 @@ async fn smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
     None
 }
 
-/// The OID prefix the [`snmp_agent`] serves, followed by one arc that
-/// picks the answer.
+/// The OID prefix the [`snmp_agent`] serves; one more arc picks the answer.
 pub const SNMP_PREFIX: &str = "1.3.6.1.4.1.99999";
 
-/// An SNMP v2c agent over UDP. Under [`SNMP_PREFIX`], arc `1` is the
-/// INTEGER 1, `2` is 2, `3` is 1 and 2 in turn, `4` is 1 after [`SLOW`];
-/// any other object is `noSuchObject`.
+/// An SNMP v2c agent over UDP. Under [`SNMP_PREFIX`], arc `1` is 1, `2` is 2, `3` is 1 and 2
+/// in turn, `4` is 1 after [`SLOW`]; any other object is `noSuchObject`.
 pub async fn snmp_agent() -> SocketAddr {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let addr = socket.local_addr().unwrap();
@@ -629,9 +594,8 @@ async fn answer_snmp(
     let _ = socket.send_to(&ber(0x30, &message), peer).await;
 }
 
-/// A WebSocket server: `/up` upgrades and echoes text, `/flap` upgrades
-/// and answers 503 in turn, `/slow` upgrades after [`SLOW`]; any other
-/// path is a 404.
+/// A WebSocket server: `/up` upgrades and echoes text, `/flap` upgrades and answers 503 in
+/// turn, `/slow` upgrades after [`SLOW`]; any other path is a 404.
 pub async fn websocket_server() -> SocketAddr {
     let calls = Arc::new(AtomicUsize::new(0));
     let app = Router::new()

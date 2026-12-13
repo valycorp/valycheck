@@ -8,14 +8,7 @@ use crate::{Interval, RuleError};
 /// A passive check: the service calls the push URL carrying `token`, and the
 /// monitor is down when no call arrives within the interval plus `grace`.
 ///
-/// The token is the push URL's only credential, so [`fmt::Debug`] shows it
-/// as `***`. It is set only through [`PushCheck::new`], deserializing
-/// included, so it is always at least [`PushCheck::MIN_TOKEN_LEN`]
-/// characters.
-///
-/// [`Serialize`] writes the token in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`](crate::redact_url)).
+/// [`fmt::Debug`] hides the token, the URL's only credential; [`Serialize`] keeps it for the store.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "PushDef", into = "PushDef")]
 pub struct PushCheck {
@@ -25,17 +18,14 @@ pub struct PushCheck {
 }
 
 impl PushCheck {
-    /// The shortest token a push check accepts, in characters. The token is
-    /// the push URL's only credential, so a short one could be guessed; the
-    /// tokens the web UI makes are 64 hex digits.
+    /// The shortest token accepted, in characters, so a token cannot be guessed.
     pub const MIN_TOKEN_LEN: usize = 16;
 
     /// A push check identified by `token`, with no grace period.
     ///
     /// # Errors
     ///
-    /// `token` is shorter than [`Self::MIN_TOKEN_LEN`] characters. The error
-    /// never shows the token.
+    /// `token` is shorter than [`Self::MIN_TOKEN_LEN`]; the error never shows it.
     pub fn new(token: String) -> Result<Self, RuleError> {
         if token.chars().count() < Self::MIN_TOKEN_LEN {
             return Err(RuleError::new(format!(
@@ -52,19 +42,13 @@ impl PushCheck {
         &self.token
     }
 
-    /// Whether `token` is this monitor's token.
-    ///
-    /// Tokens of the same length are compared with `subtle`'s
-    /// [`ConstantTimeEq`], which is written so that the time taken does not
-    /// depend on where they differ. A length mismatch returns early, and the
-    /// length is no secret.
+    /// Whether `token` is this monitor's token, compared in constant time ([`ConstantTimeEq`]).
     #[must_use = "a push whose token is never compared is never refused"]
     pub fn accepts(&self, token: &str) -> bool {
         self.token.as_bytes().ct_eq(token.as_bytes()).into()
     }
 
-    /// How long the monitor waits for a push before counting a failure: the
-    /// monitor's `interval` plus the grace period.
+    /// How long the monitor waits for a push: its `interval` plus the grace period.
     #[must_use = "the widened window is returned; the check is not changed"]
     pub fn window(&self, interval: Interval) -> Interval {
         let grace = self.grace.map_or(Duration::ZERO, Interval::as_duration);
@@ -72,7 +56,6 @@ impl PushCheck {
     }
 }
 
-/// A push check as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PushDef {

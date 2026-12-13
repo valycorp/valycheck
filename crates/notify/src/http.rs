@@ -1,10 +1,5 @@
 //! Posting to receivers over HTTP: one shared client, a timeout per request
-//! and a bounded number of retries.
-//!
-//! reqwest runs on rustls with the ring provider, installed as the process
-//! default when none is, as in the HTTP check. Redirects are not followed: a
-//! receiver that answers with one is misconfigured, and the 3xx is reported
-//! as a failed send like any other non-2xx status.
+//! and a bounded number of retries. Redirects are not followed: a 3xx is a failed send.
 
 use std::{error::Error, fmt, sync::LazyLock, time::Duration};
 
@@ -22,12 +17,9 @@ pub(crate) const BACKOFF: Duration = Duration::from_secs(1);
 /// How much of an error response's body the error message keeps.
 const ERROR_BODY_CHARS: usize = 256;
 
-/// How much of an error response's body is read at most: enough for
-/// [`ERROR_BODY_CHARS`] characters of up to four bytes each. The rest is
-/// never read, however much the receiver sends.
+/// Body bytes read at most: [`ERROR_BODY_CHARS`] of up to four bytes each.
 const ERROR_BODY_BYTES: usize = ERROR_BODY_CHARS * 4;
 
-/// The client every receiver shares, built on first use.
 static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(client);
 
 fn client() -> Result<Client, String> {
@@ -36,11 +28,8 @@ fn client() -> Result<Client, String> {
     Client::builder().redirect(redirect::Policy::none()).build().map_err(describe)
 }
 
-/// How many times a failed send is tried again before it counts as failed:
-/// 2 by default, at most [`Retries::MAX`].
-///
-/// Only a failure that may pass is retried: no response at all, a 5xx or a
-/// 429. A dispatcher keeps few sends running at once, so retries are kept few.
+/// Retries after a transient failure (no response, 5xx or 429): 2 by default, at most
+/// [`Retries::MAX`]. Kept few since the dispatcher runs few sends at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "u8")]
 pub struct Retries(u8);
@@ -91,17 +80,12 @@ impl fmt::Display for TooManyRetries {
 
 impl Error for TooManyRetries {}
 
-/// Sends the request `request` builds, trying again up to `retries` times
-/// after a transient failure, waiting `backoff` and then twice as long
-/// each time.
+/// Sends the request `request` builds, retrying transient failures up to `retries`
+/// times with doubling backoff.
 ///
 /// # Errors
 ///
-/// The last attempt's failure: [`SendError::Rejected`] for a non-2xx
-/// answer, such as `HTTP 500 Internal Server Error` and the start of the
-/// response body, [`SendError::Timeout`] or [`SendError::Transport`] for
-/// none, with the number of attempts when there were several.
-/// [`SendError::Setup`] when the HTTP client cannot be set up.
+/// The last attempt's failure, noting the attempt count when there were several.
 pub(crate) async fn post(
     request: impl Fn(&Client) -> RequestBuilder,
     retries: Retries,
@@ -129,7 +113,6 @@ pub(crate) async fn post(
     }
 }
 
-/// `failure`, its message noting the `attempts` when there were several.
 fn after_attempts(failure: SendError, attempts: u8) -> SendError {
     if attempts <= 1 {
         return failure;
@@ -145,8 +128,7 @@ fn after_attempts(failure: SendError, attempts: u8) -> SendError {
     }
 }
 
-/// Success for a 2xx response, otherwise a rejection with its status and
-/// the start of its body; transient for a 5xx or a 429.
+/// Rejects a non-2xx response; transient for a 5xx or a 429.
 async fn judge(response: Response) -> Result<(), SendError> {
     let status = response.status();
     if status.is_success() {
@@ -159,10 +141,8 @@ async fn judge(response: Response) -> Result<(), SendError> {
     Err(SendError::Rejected { message, transient })
 }
 
-/// The first [`ERROR_BODY_CHARS`] characters of `response`'s body,
-/// trimmed. At most [`ERROR_BODY_BYTES`] are read: a receiver that answers
-/// with a huge or endless body costs no more than that. A body that breaks
-/// off is cut where it broke.
+/// The trimmed start of `response`'s body, reading at most [`ERROR_BODY_BYTES`] so a
+/// huge or endless body costs no more.
 async fn error_body(mut response: Response) -> String {
     let mut bytes = Vec::with_capacity(ERROR_BODY_BYTES);
     while bytes.len() < ERROR_BODY_BYTES {
@@ -170,12 +150,9 @@ async fn error_body(mut response: Response) -> String {
         let room = ERROR_BODY_BYTES.saturating_sub(bytes.len());
         bytes.extend_from_slice(chunk.get(..room).unwrap_or_else(|| chunk.as_ref()));
     }
-    // A character cut at the byte cap shows as U+FFFD past the characters
-    // kept, which are at least ERROR_BODY_CHARS before it.
     String::from_utf8_lossy(&bytes).trim().chars().take(ERROR_BODY_CHARS).collect()
 }
 
-/// A request that got no answer: timed out, or failed on the way.
 fn unanswered(err: reqwest::Error) -> SendError {
     if err.is_timeout() {
         SendError::Timeout("request timed out".to_owned())
@@ -184,14 +161,12 @@ fn unanswered(err: reqwest::Error) -> SendError {
     }
 }
 
-/// `err` and its sources, outermost first: reqwest's own message rarely
-/// says what went wrong. The URL is left out, as it may hold a secret.
+/// `err` and its sources; the URL is left out, as it may hold a secret.
 fn describe(err: reqwest::Error) -> String {
     crate::error::chain(&err.without_url())
 }
 
-/// A local HTTP server for receiver tests: it records every request and
-/// answers each with the next status it was given (200 once they run out).
+/// A local HTTP server answering with given statuses (200 once out); `/hang` never answers.
 #[cfg(test)]
 pub(crate) mod fixture {
     use std::collections::VecDeque;
@@ -202,7 +177,6 @@ pub(crate) mod fixture {
     use axum::http::{HeaderMap, StatusCode, Uri};
     use tokio::net::TcpListener;
 
-    /// One request the fixture received.
     #[derive(Debug, Clone)]
     pub(crate) struct Recorded {
         pub path: String,
@@ -211,12 +185,10 @@ pub(crate) mod fixture {
     }
 
     impl Recorded {
-        /// The header `name` as text; empty when absent.
         pub fn header(&self, name: &str) -> &str {
             self.headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default()
         }
 
-        /// The body as JSON.
         pub fn json(&self) -> serde_json::Value {
             serde_json::from_str(&self.body).unwrap()
         }
@@ -229,19 +201,15 @@ pub(crate) mod fixture {
     }
 
     impl Fixture {
-        /// `http://{addr}{path}`.
         pub fn url(&self, path: &str) -> String {
             format!("http://{}{path}", self.addr)
         }
 
-        /// Every request received so far.
         pub fn requests(&self) -> Vec<Recorded> {
             self.requests.lock().unwrap().clone()
         }
     }
 
-    /// Serves on a free local port, answering with `statuses` in order. A
-    /// request to `/hang` never gets an answer.
     pub(crate) async fn serve(statuses: &[u16]) -> Fixture {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let statuses: Arc<Mutex<VecDeque<u16>>> =
@@ -330,7 +298,6 @@ mod tests {
     #[tokio::test]
     async fn an_endless_error_body_is_read_only_up_to_the_cap() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // Answers 500 and then sends its body for as long as anyone reads.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -346,8 +313,6 @@ mod tests {
             }
             sent
         });
-        // Read to the end, the body would outlast this timeout and the
-        // message would say so.
         let err = post(
             |client| client.post(&url).timeout(Duration::from_secs(5)),
             Retries::try_from(0).unwrap(),
@@ -358,7 +323,6 @@ mod tests {
         let body = "x".repeat(ERROR_BODY_CHARS);
         let message = format!("HTTP 500 Internal Server Error: {body}");
         assert_eq!(err, SendError::Rejected { message, transient: true });
-        // The client hung up long before the server ran out of body.
         let sent = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
         assert!(sent < 67_108_864, "{sent} bytes sent");
     }

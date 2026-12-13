@@ -1,9 +1,7 @@
-//! The Postgres and MySQL checks: a connection that runs the check's query
-//! within its timeout.
+//! The Postgres and MySQL checks: a connection that runs the check's query.
 //!
-//! Dropping the connection when the probe times out does not cancel the query
-//! on the server, so the server must stop it itself: each session first sets
-//! the check's timeout as the server's own statement limit.
+//! Dropping a timed-out connection does not cancel the query, so each session
+//! first sets the timeout as the server's own limit.
 
 use std::{
     fmt,
@@ -20,18 +18,13 @@ use valycheck_core::{DatabaseCheck, DatabaseKind, MysqlCheck, Outcome, PostgresC
 
 use crate::{down, up, within};
 
-/// Statements a session runs before the check's query, so that the server
-/// stops a statement that outlives the check's timeout.
 struct Setup {
-    /// Tried in order until the server accepts one.
     statements: Vec<String>,
-    /// Whether a server that accepts none of them is down. When not, the
-    /// query runs with no server-side limit.
+    /// When not, the query runs with no server-side limit.
     required: bool,
 }
 
-/// Why a database session failed; its `Display` is the reason the check is
-/// down. It never holds the URL, which may hold a password.
+/// Why a database session failed; it never holds the URL, which may hold a password.
 #[derive(Debug)]
 enum Error {
     Connect(sqlx::Error),
@@ -51,11 +44,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Connects to the check's Postgres server and runs its query.
-///
-/// The check always sets its own timeout as the session's
-/// `statement_timeout` before the query, which overrides any
-/// `statement_timeout` the URL sets.
+/// Connects to the check's Postgres server and runs its query. The check's
+/// `statement_timeout` overrides any the URL sets.
 pub(crate) async fn postgres(check: &PostgresCheck) -> Outcome {
     match PgConnectOptions::from_str(check.url()) {
         Ok(options) => {
@@ -66,18 +56,13 @@ pub(crate) async fn postgres(check: &PostgresCheck) -> Outcome {
     }
 }
 
-/// The statement that sets a Postgres session's `statement_timeout` to
-/// `timeout` (at least 1ms, as 0 would turn it off).
+/// At least 1ms, as 0 would turn the limit off.
 fn statement_timeout_sql(timeout: Duration) -> String {
     format!("SET statement_timeout = {}", timeout.as_millis().max(1))
 }
 
-/// Connects to the check's MySQL or MariaDB server and runs its query.
-///
-/// The session first bounds its statements to the check's timeout with
-/// MySQL's `max_execution_time` (which covers `SELECT` statements only) or,
-/// when the server rejects that, MariaDB's `max_statement_time`. A server
-/// that accepts neither still runs the query, with no server-side limit.
+/// Connects to the check's MySQL or MariaDB server and runs its query; a
+/// server that accepts no timeout setting runs it with no server-side limit.
 pub(crate) async fn mysql(check: &MysqlCheck) -> Outcome {
     match MySqlConnectOptions::from_str(check.url()) {
         Ok(options) => {
@@ -88,9 +73,8 @@ pub(crate) async fn mysql(check: &MysqlCheck) -> Outcome {
     }
 }
 
-/// The statements that bound a MySQL session's statements to `timeout` (at
-/// least 1ms, as 0 turns the limit off): MySQL's `max_execution_time` in
-/// milliseconds, then MariaDB's `max_statement_time` in seconds.
+/// MySQL's `max_execution_time` (`SELECT` only), then MariaDB's
+/// `max_statement_time`.
 fn mysql_timeout_sql(timeout: Duration) -> Vec<String> {
     let timeout = timeout.max(Duration::from_millis(1));
     vec![
@@ -99,14 +83,8 @@ fn mysql_timeout_sql(timeout: Duration) -> Vec<String> {
     ]
 }
 
-/// Connects with `options`, runs `setup` and then the check's query as
-/// simple (unprepared) statements, then closes the connection. Up when the
-/// query ends within the timeout; any error before then is the down reason.
-///
-/// The close is attempted in what is left of the timeout, but its outcome
-/// does not count: the server has already run the query, so a farewell that
-/// fails or is slow must not turn a passed check down, as with the SMTP,
-/// MQTT and WebSocket checks.
+/// Runs `setup` and the query as simple statements, then closes. The close does
+/// not count: the query already ran, so a failed farewell must not fail the check.
 async fn probe<K, O>(check: &DatabaseCheck<K>, options: O, setup: Setup) -> Outcome
 where
     K: DatabaseKind,
@@ -176,8 +154,6 @@ mod tests {
         }
     }
 
-    /// A server that takes the connection but never speaks: the timeout
-    /// covers the whole handshake.
     #[tokio::test]
     async fn a_silent_server_times_out() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -274,9 +250,7 @@ mod tests {
         assert!(!reason(&denied).contains(PASSWORD), "{denied:?}");
     }
 
-    /// MariaDB has no `max_execution_time`: the check falls back to
-    /// `max_statement_time`, and the rejected statement does not make the
-    /// server down.
+    /// MariaDB has no `max_execution_time`; rejecting it must not make the server down.
     #[tokio::test]
     #[ignore = "starts a MariaDB container: needs Docker (ops qa runs it)"]
     async fn mariadb_container() {

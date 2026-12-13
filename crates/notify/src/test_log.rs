@@ -1,12 +1,6 @@
-//! Thread-local capture of log lines over one global tracing subscriber, for
-//! this crate's tests and, through the `test-util` feature, its dependants'.
+//! Thread-local log capture over one global tracing subscriber, for tests (also via `test-util`).
 //!
-//! A scoped `tracing::subscriber::set_default` is not enough to capture a
-//! test's logs: while it is the only dispatcher, tracing caches each
-//! callsite's interest as computed on whichever thread registers the callsite
-//! first, so another test thread reaching the same log line leaves it disabled
-//! for this one. One global subscriber gives every thread the same interest;
-//! its writer hands each line to the emitting thread's capture.
+//! Global because tracing caches callsite interest from the first registering thread.
 
 use std::cell::RefCell;
 use std::io;
@@ -42,12 +36,9 @@ impl io::Write for Logs {
 }
 
 thread_local! {
-    /// Where the log lines emitted on this thread go, while a test captures them.
     static CAPTURE: RefCell<Option<Logs>> = const { RefCell::new(None) };
 }
 
-/// The writer of the global test subscriber: the calling thread's capture,
-/// or nowhere when its test is not capturing.
 struct ThreadLogs;
 
 impl io::Write for ThreadLogs {
@@ -74,14 +65,11 @@ impl Drop for CaptureGuard {
     }
 }
 
-/// Captures every event at `DEBUG` and above logged on this thread (a
-/// `#[tokio::test]` on the current-thread runtime runs its tasks on it) while
-/// the guard lives.
+/// Captures every event at `DEBUG` and above logged on this thread while the guard lives.
 ///
 /// # Panics
 ///
-/// On the first call in a process that already has a global subscriber: the
-/// capture could never see a line.
+/// On the first call in a process that already has a global subscriber.
 pub fn capture_logs() -> (CaptureGuard, Logs) {
     static GLOBAL: Once = Once::new();
     GLOBAL.call_once(|| {
@@ -97,8 +85,7 @@ pub fn capture_logs() -> (CaptureGuard, Logs) {
         tracing::subscriber::set_global_default(subscriber)
             .expect("nothing else in this test binary sets a global subscriber");
     });
-    // A callsite registered while the global subscriber was being set may have
-    // cached a stale `never`; recompute every interest against it.
+    // Callsites registered while the subscriber was being set may cache a stale `never`.
     tracing::callsite::rebuild_interest_cache();
     let logs = Logs::default();
     CAPTURE.set(Some(logs.clone()));

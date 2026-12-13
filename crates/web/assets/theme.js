@@ -1,12 +1,9 @@
-// The theme: dark or light. Runs before the stylesheets, so the page never
-// flashes the other one. The visitor's choice is kept where Basecoat's own
-// theme switcher keeps it (`themeMode`), and the dark theme is the `dark`
-// class on <html>, as in Basecoat.
+// Runs before the stylesheets so the page never flashes the other theme.
+// Uses Basecoat's `themeMode` storage key and `dark` class on <html>.
 (() => {
     const root = document.documentElement;
     const system = window.matchMedia("(prefers-color-scheme: dark)");
 
-    // The visitor's choice, or null when storage is blocked or none is saved.
     const stored = () => {
         try {
             return window.localStorage.getItem("themeMode");

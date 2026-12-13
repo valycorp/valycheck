@@ -1,9 +1,6 @@
 use std::fmt;
 
 /// Text that does not parse into one of the core value types.
-///
-/// The message names what was being parsed, repeats the input and says what
-/// was expected, so a config error points at the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     what: &'static str,
@@ -25,9 +22,8 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Implements, for each type, the `TryFrom<String>` and `From<T> for String`
-/// pair that `#[serde(try_from = "String", into = "String")]` needs, through
-/// the type's `FromStr` (with [`ParseError`] as its error) and `Display`.
+/// Implements the `TryFrom<String>` and `From<T> for String` pair that
+/// `#[serde(try_from = "String", into = "String")]` needs, via `FromStr` and `Display`.
 macro_rules! serde_via_string {
     ($($ty:ty),+ $(,)?) => {$(
         impl TryFrom<String> for $ty {

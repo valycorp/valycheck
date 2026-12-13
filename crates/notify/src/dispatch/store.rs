@@ -7,19 +7,14 @@ use valycheck_store::{SendRecord, Store, StoredAlert};
 
 use crate::{Alert, Fingerprint, GroupKey, SendLog};
 
-/// What the dispatcher stores: alerts and the notification log.
-///
-/// The dispatcher never retries a failed store call and never stops on one:
-/// it logs the error and carries on with what it holds in memory, as each
-/// method's `# Errors` section says.
+/// What the dispatcher stores: alerts and the notification log. Store errors are
+/// logged and never retried; the dispatcher carries on with its in-memory state.
 pub trait AlertStore: Send + Sync + 'static {
     /// Stores `alert` of `monitor`, a new one or the end of a stored one.
     ///
     /// # Errors
     ///
-    /// The store's error when the write fails. The dispatcher logs it and
-    /// keeps the alert's new state in memory only, grouped and notified as
-    /// usual; it is not retried, so a restart loses that state.
+    /// The store's error; the new state is then kept in memory only.
     fn save_alert(
         &self,
         monitor: &MonitorId,
@@ -29,10 +24,7 @@ pub trait AlertStore: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// The store's error when the read fails. The dispatcher reads this once
-    /// at start; on an error it logs it and starts with no open alerts: the
-    /// alerts the store holds as firing are not grouped or notified by this
-    /// run of the dispatcher.
+    /// The store's error; read once at start, which then begins with no open alerts.
     fn open_alerts(
         &self,
     ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Alert)>>> + Send;
@@ -40,10 +32,7 @@ pub trait AlertStore: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// The store's error when the read fails. The dispatcher reads this once
-    /// at start, for alerts resolved since a receiver was last told they
-    /// fired; on an error it logs it and those receivers are not told of the
-    /// resolution.
+    /// The store's error; resolutions of alerts restored this way are then not told.
     fn latest_alerts(
         &self,
         fingerprints: &[Fingerprint],
@@ -52,22 +41,16 @@ pub trait AlertStore: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// The store's error when the write fails. The dispatcher logs it and
-    /// still keeps a successful send in memory, so the group is not notified
-    /// again before its next interval, but a restart does not see the send.
-    /// It is not retried.
+    /// The store's error; a successful send is still kept in memory, but a restart misses it.
     fn record_send(
         &self,
         send: &SendLog,
     ) -> impl Future<Output = valycheck_store::Result<()>> + Send;
-    /// The latest successful send of each receiver and group that still
-    /// reported something firing.
+    /// The latest successful send of each receiver and group still reporting something firing.
     ///
     /// # Errors
     ///
-    /// The store's error when the read fails. The dispatcher reads this once
-    /// at start; on an error it logs it and starts with an empty log, so
-    /// every group with firing alerts is notified again.
+    /// The store's error; the log then starts empty, so firing groups are notified again.
     fn last_sends(&self) -> impl Future<Output = valycheck_store::Result<Vec<SendLog>>> + Send;
 }
 

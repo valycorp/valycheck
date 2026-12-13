@@ -1,16 +1,8 @@
 //! Login rate limiting: a fixed window of failed attempts per client address.
 //!
-//! A client that fails [`MAX_FAILURES`] times within [`WINDOW`] of its first
-//! failure is refused until that window ends; a successful login clears its
-//! count. At most [`MAX_TRACKED`] addresses are tracked: past that, new
-//! addresses share one window, so a flood of addresses costs bounded memory
-//! (and can at worst slow logins down for everyone, never let a guess through).
-//!
-//! An attempt is counted as a failure *before* it is verified
-//! ([`Limiter::attempt`]), and the count is taken back only once the outcome
-//! is known ([`Attempt::succeed`], [`Attempt::release`]). Checking first and
-//! counting afterwards would let every guess already in flight through, so a
-//! client opening many connections at once would get as many guesses.
+//! Past [`MAX_TRACKED`] addresses, new ones share one window, bounding memory. An
+//! attempt counts as a failure *before* it is verified, so guesses in flight at
+//! once cannot all pass before the first failures land.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -21,11 +13,9 @@ use std::time::{Duration, Instant};
 pub const MAX_FAILURES: u32 = 5;
 /// How long a window lasts, from its first failure.
 pub const WINDOW: Duration = Duration::from_mins(15);
-/// Addresses tracked before new ones share a window.
 const MAX_TRACKED: usize = 10_000;
 
-/// A client: its address, or `None` for requests without one (and for the
-/// shared overflow window).
+/// A client's address; `None` also keys the shared overflow window.
 type Client = Option<IpAddr>;
 
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +25,6 @@ struct Window {
 }
 
 impl Window {
-    /// The time left in this window at `now`, or `None` once it is over.
     fn remaining(&self, now: Instant) -> Option<Duration> {
         WINDOW.checked_sub(now.saturating_duration_since(self.started)).filter(|d| !d.is_zero())
     }
@@ -47,23 +36,19 @@ pub struct Limiter {
     windows: Mutex<HashMap<Client, Window>>,
 }
 
-/// One attempt by a client, already counted as a failure.
-///
-/// Dropping it keeps the failure, so an attempt that ends early (an error, a
-/// dropped request) still counts.
+/// One attempt, already counted as a failure. Dropping it keeps the failure,
+/// so an attempt that ends early still counts.
 #[derive(Debug)]
 #[must_use = "an attempt counts as a failure until it is succeeded or released"]
 pub struct Attempt<'a> {
     limiter: &'a Limiter,
     client: Client,
-    /// The window the failure was counted in.
     key: Client,
     started: Instant,
 }
 
 impl Limiter {
-    /// Counts an attempt by `client` at `now` as a failure, or, when it has
-    /// failed too often, how long it must wait (and nothing is counted).
+    /// Counts an attempt as a failure, or returns how long `client` must wait.
     pub fn attempt(&self, client: Client, now: Instant) -> Result<Attempt<'_>, Duration> {
         let mut windows = self.lock();
         if windows.len() >= MAX_TRACKED {
@@ -83,8 +68,7 @@ impl Limiter {
         Ok(Attempt { limiter: self, client, key, started })
     }
 
-    /// The map. A panic while it was held leaves it poisoned, and then this
-    /// panics too rather than decide logins on a half-updated count.
+    /// Panics on a poisoned map rather than decide logins on a half-updated count.
     fn lock(&self) -> MutexGuard<'_, HashMap<Client, Window>> {
         #[expect(clippy::expect_used, reason = "a poisoned limiter must not decide logins")]
         self.windows.lock().expect("login limiter mutex poisoned")
@@ -97,8 +81,7 @@ impl Attempt<'_> {
         let Self { .. } = self;
     }
 
-    /// The client logged in: its failures are cleared. A client counted in
-    /// the shared overflow window only takes its own attempt back.
+    /// Clears the client's failures; in the shared overflow window, only its own attempt.
     pub fn succeed(self) {
         if self.key == self.client {
             self.limiter.lock().remove(&self.client);
@@ -107,8 +90,7 @@ impl Attempt<'_> {
         }
     }
 
-    /// The attempt was right but is not a login yet (the second factor is
-    /// still to come): it is taken back, and earlier failures stay.
+    /// Right password, second factor pending: takes this attempt back; earlier failures stay.
     pub fn release(self) {
         let mut windows = self.limiter.lock();
         // A window started since belongs to later attempts.
@@ -123,8 +105,6 @@ impl Attempt<'_> {
     }
 }
 
-/// The window `client` counts against: its own, or the shared one once the
-/// map is full and it has none yet.
 fn key(windows: &HashMap<Client, Window>, client: Client) -> Client {
     if windows.len() < MAX_TRACKED || windows.contains_key(&client) { client } else { None }
 }
@@ -149,7 +129,6 @@ mod tests {
         }
     }
 
-    /// Whether `client` may try at `at`, taking the probe back.
     fn allowed(limiter: &Limiter, client: Option<IpAddr>, at: Instant) -> Result<(), Duration> {
         limiter.attempt(client, at).map(Attempt::release)
     }

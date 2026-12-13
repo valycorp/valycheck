@@ -1,8 +1,4 @@
-//! The SNMP check: an SNMP v2c `GET` of one OID over UDP, the value the agent
-//! answers compared with the check's expectation.
-//!
-//! The messages are BER, encoded and decoded here: the `GET` request and the
-//! value types of RFC 3416. The check uses no SNMP crate.
+//! The SNMP check: an SNMP v2c `GET` of one OID over UDP.
 
 use std::{
     fmt::{self, Write as _},
@@ -20,7 +16,6 @@ use valycheck_core::{Oid, Outcome, SnmpCheck};
 
 use crate::{down, quote, up};
 
-/// The BER tags an SNMP v2c `GET` uses.
 mod tag {
     pub(super) const INTEGER: u8 = 0x02;
     pub(super) const OCTET_STRING: u8 = 0x04;
@@ -40,17 +35,13 @@ mod tag {
     pub(super) const RESPONSE: u8 = 0xa2;
 }
 
-/// The `version` field of an SNMP v2c message.
 const VERSION_2C: i64 = 1;
 
-/// The largest datagram read.
 const MAX_DATAGRAM: usize = 65_535;
 
-/// The most arcs of an agent's OID a down reason quotes: a datagram can hold
-/// an OID of tens of thousands of arcs.
+/// The most OID arcs a down reason quotes; a datagram can hold tens of thousands.
 const MAX_SHOWN_ARCS: usize = 32;
 
-/// The error-status names of RFC 3416, by value.
 const ERROR_STATUS: [&str; 19] = [
     "noError",
     "tooBig",
@@ -73,10 +64,7 @@ const ERROR_STATUS: [&str; 19] = [
     "inconsistentName",
 ];
 
-/// Asks the agent at the check's `host:port` for its OID, once. Up when
-/// it answers within `timeout` with a value that meets the check's
-/// expectation, if it has one. A lost datagram is not sent again: the
-/// monitor's retries cover it.
+/// Asks once: a lost datagram is not resent, as the monitor's retries cover it.
 pub(crate) async fn run(check: &SnmpCheck, timeout: Duration) -> Outcome {
     let target = quote::address(check.host.as_str(), check.port);
     let oid = &check.oid;
@@ -101,21 +89,15 @@ pub(crate) async fn run(check: &SnmpCheck, timeout: Duration) -> Outcome {
 /// Why the agent's value could not be read.
 #[derive(Debug)]
 enum Error {
-    /// Resolving, sending or receiving failed.
     Io(std::io::Error),
-    /// The host name resolved to no address.
     NoAddress,
     /// The datagram is not an SNMP v2c response.
     Malformed,
     /// A response to another request, which is ignored.
     OtherRequest,
-    /// The agent answered with a non-zero error-status.
     Agent(i64),
-    /// The response is for another object than the one asked for.
     OtherObject(String),
-    /// The agent has no such object, no such instance or no more MIB.
     Exception(&'static str),
-    /// A value type outside RFC 3416.
     UnknownType(u8),
 }
 
@@ -146,8 +128,7 @@ impl From<std::io::Error> for Error {
     }
 }
 
-/// Sends one `GetRequest` and waits for its response, ignoring answers to
-/// other requests.
+/// Sends one `GetRequest` and waits for its response, ignoring other answers.
 async fn get(check: &SnmpCheck) -> Result<Value, Error> {
     let addr =
         lookup_host((check.host.as_str(), check.port)).await?.next().ok_or(Error::NoAddress)?;
@@ -172,14 +153,12 @@ async fn get(check: &SnmpCheck) -> Result<Value, Error> {
     }
 }
 
-/// A request-id not used before by this process (until it wraps), never
-/// negative.
+/// Unique in this process until it wraps; never negative.
 fn request_id() -> i32 {
     static NEXT: AtomicI32 = AtomicI32::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed) & i32::MAX
 }
 
-/// An SNMP v2c `GetRequest` for `oid`.
 fn request(id: i32, community: &str, oid: &Oid) -> Vec<u8> {
     let varbind =
         tlv(tag::SEQUENCE, &[tlv(tag::OID, &encode_oid(oid.arcs())), tlv(tag::NULL, &[])].concat());
@@ -193,7 +172,6 @@ fn request(id: i32, community: &str, oid: &Oid) -> Vec<u8> {
     tlv(tag::SEQUENCE, &message)
 }
 
-/// The value of the response in `datagram` to request `id` for `oid`.
 fn response(datagram: &[u8], id: i32, oid: &Oid) -> Result<Value, Error> {
     let mut message = Reader(Reader(datagram).expect(tag::SEQUENCE)?);
     if decode_integer(message.expect(tag::INTEGER)?)? != VERSION_2C {
@@ -219,8 +197,6 @@ fn response(datagram: &[u8], id: i32, oid: &Oid) -> Result<Value, Error> {
     value(tag, bytes)
 }
 
-/// A varbind's value as the check compares it: numbers for the integer
-/// types, text for the rest.
 fn value(tag: u8, bytes: &[u8]) -> Result<Value, Error> {
     Ok(match tag {
         tag::INTEGER => decode_integer(bytes)?.into(),
@@ -245,7 +221,6 @@ fn value(tag: u8, bytes: &[u8]) -> Result<Value, Error> {
     })
 }
 
-/// A BER type-length-value.
 fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len().saturating_add(10));
     out.push(tag);
@@ -262,7 +237,6 @@ fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A BER INTEGER, in the fewest bytes.
 fn integer(value: i64) -> Vec<u8> {
     let bytes = value.to_be_bytes();
     // A leading byte that only repeats the sign of the next one is dropped.
@@ -276,13 +250,8 @@ fn integer(value: i64) -> Vec<u8> {
     tlv(tag::INTEGER, bytes.get(redundant..).unwrap_or_default())
 }
 
-/// The content of a BER OBJECT IDENTIFIER: the first two arcs as one
-/// subidentifier, then the rest, each in base 128.
-///
-/// BER packs the first two arcs into one subidentifier (X.690, 8.19.4):
-/// `40 * a + b` when the first arc is 0 or 1, and `80 + b` when it is 2. The
-/// multiplication gives both, since `40 * 2` is 80. The numbers are the wire
-/// format's own: another value is an OID no agent understands.
+/// BER packs the first two arcs into one subidentifier, `40 * a + b` (X.690,
+/// 8.19.4), which gives `80 + b` for a first arc of 2.
 fn encode_oid(arcs: &[u32]) -> Vec<u8> {
     let (first, rest) = match arcs {
         [a, b, rest @ ..] => (u64::from(*a).saturating_mul(40).saturating_add(u64::from(*b)), rest),
@@ -308,13 +277,8 @@ fn encode_oid(arcs: &[u32]) -> Vec<u8> {
     out
 }
 
-/// The arcs of a BER OBJECT IDENTIFIER's content.
-///
-/// The first subidentifier holds two arcs (see [`encode_oid`]): below 40 it
-/// is root arc 0, from 40 to 80 root arc 1 less 40, and from 80 up root arc
-/// 2 less 80. A subidentifier is therefore allowed up to `2 * u32::MAX`,
-/// twice an arc's maximum: the first must decode before the split, and the
-/// `u32::try_from` after it then rejects every arc that does not fit.
+/// The first subidentifier holds two arcs (see [`encode_oid`]), so it may reach
+/// `2 * u32::MAX`; `u32::try_from` after the split rejects arcs that do not fit.
 fn decode_oid(bytes: &[u8]) -> Result<Vec<u32>, Error> {
     let mut subids = Vec::new();
     let mut current: u64 = 0;
@@ -344,7 +308,6 @@ fn decode_oid(bytes: &[u8]) -> Result<Vec<u32>, Error> {
         .collect()
 }
 
-/// A BER INTEGER's content, at most eight bytes, two's complement.
 fn decode_integer(bytes: &[u8]) -> Result<i64, Error> {
     let first = bytes.first().ok_or(Error::Malformed)?;
     let fill = if first & 0x80 == 0 { 0x00 } else { 0xff };
@@ -354,9 +317,7 @@ fn decode_integer(bytes: &[u8]) -> Result<i64, Error> {
     Ok(i64::from_be_bytes(buf))
 }
 
-/// An unsigned type's content (`Counter32`, `Gauge32`, `TimeTicks`, `Counter64`).
-/// Its leading zero bytes are skipped, and a value without the zero byte a
-/// set high bit needs is read as unsigned, as agents send that too.
+/// Also reads a value lacking the zero byte a set high bit needs, as agents send it.
 fn decode_unsigned(bytes: &[u8]) -> Result<u64, Error> {
     if bytes.is_empty() {
         return Err(Error::Malformed);
@@ -372,7 +333,6 @@ fn dotted(arcs: &[u32]) -> String {
     arcs.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
-/// `arcs` dotted, cut to [`MAX_SHOWN_ARCS`] and marked with `…` when cut.
 fn shown(arcs: &[u32]) -> String {
     match arcs.get(..MAX_SHOWN_ARCS) {
         Some(head) if head.len() < arcs.len() => format!("{}…", dotted(head)),
@@ -380,7 +340,6 @@ fn shown(arcs: &[u32]) -> String {
     }
 }
 
-/// `bytes` as `0x` and two lower-case hex digits each.
 fn hex(bytes: &[u8]) -> String {
     let mut text = String::from("0x");
     for byte in bytes {
@@ -389,12 +348,10 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// Reads BER type-length-values off the front of a slice.
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    /// The next tag and value. Lengths may be short or long form (up to four
-    /// bytes); the indefinite form is not allowed in SNMP.
+    /// The next tag and value; long-form lengths up to four bytes, never indefinite.
     fn read(&mut self) -> Result<(u8, &'a [u8]), Error> {
         let (&tag, rest) = self.0.split_first().ok_or(Error::Malformed)?;
         let (&first, rest) = rest.split_first().ok_or(Error::Malformed)?;
@@ -417,7 +374,6 @@ impl<'a> Reader<'a> {
         Ok((tag, value))
     }
 
-    /// The next value, which must have `tag`.
     fn expect(&mut self, tag: u8) -> Result<&'a [u8], Error> {
         match self.read()? {
             (found, value) if found == tag => Ok(value),
@@ -442,13 +398,10 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// A response to request `id` with `status`, binding `oid` to the
-    /// encoded `value`.
     fn answer(id: i32, status: i64, oid: &Oid, value: &[u8]) -> Vec<u8> {
         answer_arcs(id, status, oid.arcs(), value)
     }
 
-    /// [`answer`] for any arcs, even more than an [`Oid`] allows.
     fn answer_arcs(id: i32, status: i64, arcs: &[u32], value: &[u8]) -> Vec<u8> {
         let varbind =
             tlv(tag::SEQUENCE, &[tlv(tag::OID, &encode_oid(arcs)), value.to_vec()].concat());
@@ -496,7 +449,6 @@ mod tests {
         assert_eq!(long.get(..4), Some(&[0x04, 0x82, 0x01, 0x2c][..]));
         let (found, value) = Reader(&long).read().unwrap();
         assert_eq!((found, value.len()), (tag::OCTET_STRING, 300));
-        // A long-form length where the short one would do is accepted too.
         assert_eq!(
             Reader(&[0x04, 0x81, 0x01, 0x61]).read().unwrap(),
             (tag::OCTET_STRING, &b"a"[..])
@@ -606,8 +558,7 @@ mod tests {
         assert!(text.ends_with(".4294967295…"), "{text}");
     }
 
-    /// An agent on a local port that answers each request with `value` (an
-    /// encoded value), first sending an answer to some other request.
+    /// A local agent answering each request with `value`, after answering another.
     async fn agent(value: Vec<u8>) -> SocketAddr {
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let addr = socket.local_addr().unwrap();
@@ -683,13 +634,11 @@ mod tests {
     #[tokio::test]
     async fn a_closed_port_is_down() {
         let addr = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
-        // The socket is dropped: nothing listens on `addr` any more.
         let outcome = run(&check(addr, None), Duration::from_secs(5)).await;
         assert!(reason(&outcome).contains("failed"), "{outcome:?}");
     }
 
-    /// The arcs of any OID BER can encode: a first arc of 0 or 1 takes a
-    /// second below 40, a first arc of 2 any second.
+    /// Any OID BER can encode: a first arc of 0 or 1 takes a second below 40.
     fn any_arcs() -> impl Strategy<Value = Vec<u32>> {
         let head = prop_oneof![(0_u32..=1, 0_u32..40), (Just(2_u32), any::<u32>())];
         (head, vec(any::<u32>(), 0..16)).prop_map(|((a, b), rest)| [vec![a, b], rest].concat())
@@ -709,8 +658,7 @@ mod tests {
             prop_assert!(reader.0.is_empty());
         }
 
-        /// Up to 70 000 bytes, so short, one-, two- and three-byte long-form
-        /// lengths all occur; what follows the value is left to read.
+        /// Up to 70 000 bytes, so short and one- to three-byte long-form lengths occur.
         #[test]
         fn any_tlv_round_trips(
             found in any::<u8>(),
@@ -728,8 +676,7 @@ mod tests {
             let _ = response(&datagram, 7, &oid("1.3.6.1.2.1.1.3.0"));
         }
 
-        /// A valid response with some bytes changed explores deeper than
-        /// random bytes, which rarely get past the first tag.
+        /// A mutated valid response explores deeper than random bytes.
         #[test]
         fn any_corrupted_response_is_read_without_panicking(
             changes in vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),

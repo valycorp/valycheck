@@ -1,7 +1,5 @@
-//! The alert and notification-log repositories.
-//!
-//! The store keeps alerts as plain data: the alerting crate owns what an
-//! alert means (its labels, its fingerprint) and converts to and from these.
+//! The alert and notification-log repositories, holding plain data: the alerting
+//! crate owns what an alert means.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,22 +13,17 @@ use crate::{
     error::is_unique_violation,
 };
 
-/// How many fingerprints one [`Store::latest_alerts`] query asks for, well
-/// under either backend's limit on bound parameters.
+/// Fingerprints per [`Store::latest_alerts`] query, under either backend's bound-parameter limit.
 const LATEST_CHUNK: usize = 500;
 
 /// One alert episode: a monitor down from `started_at` until `ended_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAlert {
-    /// The monitor the alert is about.
     pub monitor: MonitorId,
     /// The hash of `labels`, as the alerting crate computes it.
     pub fingerprint: u64,
-    /// The alert's labels.
     pub labels: Labels,
-    /// Free-form text about the alert.
     pub annotations: BTreeMap<String, String>,
-    /// When the monitor went down.
     pub started_at: Timestamp,
     /// When it came back; `None` while firing.
     pub ended_at: Option<Timestamp>,
@@ -39,23 +32,16 @@ pub struct StoredAlert {
 /// One notification attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendRecord {
-    /// The receiver it went to.
     pub receiver: String,
-    /// The alert group it was about.
     pub group_key: String,
-    /// When it was attempted.
     pub at: Timestamp,
-    /// The fingerprints reported firing.
     pub firing: Vec<u64>,
-    /// The fingerprints reported resolved.
     pub resolved: Vec<u64>,
     /// Why it failed; `None` when it was sent.
     pub error: Option<String>,
 }
 
-/// `SELECT <the columns decode_alert reads> FROM alerts ` followed by
-/// `$rest`, as one string literal: the column list is written once, here,
-/// beside the decoder that reads the columns by name.
+/// `SELECT <the columns decode_alert reads> FROM alerts ` followed by `$rest`.
 macro_rules! select_alerts {
     ($rest:literal) => {
         concat!(
@@ -65,8 +51,7 @@ macro_rules! select_alerts {
     };
 }
 
-/// `SELECT <the columns decode_send reads> FROM notifications ` followed by
-/// `$rest`, as one string literal, as [`select_alerts!`] does for alerts.
+/// As [`select_alerts!`], for the notification log.
 macro_rules! select_sends {
     ($rest:literal) => {
         concat!(
@@ -125,12 +110,8 @@ fn fingerprints_to_db(what: &'static str, fingerprints: &[u64]) -> Result<String
     json_to_db(what, &signed)
 }
 
-/// `e` as what it says about `alert`, when the database refused it: its
-/// monitor is not there, or another episode of its fingerprint is open; `e`
-/// itself otherwise. A unique violation can only be the partial unique index
-/// `alerts_open`: the statement's `ON CONFLICT` already answers the one on
-/// `(fingerprint, started_at)`, and SQLite's message names the index by its
-/// column alone.
+/// `e` as what it says about `alert` when refused. A unique violation can only be the
+/// partial index `alerts_open`: `ON CONFLICT` covers `(fingerprint, started_at)`.
 fn refused(alert: &StoredAlert, e: sqlx::Error) -> Error {
     if is_unique_violation(&e) {
         Error::EpisodeOpen(alert.fingerprint)
@@ -140,14 +121,10 @@ fn refused(alert: &StoredAlert, e: sqlx::Error) -> Error {
 }
 
 impl Store {
-    /// Stores `alert`: a new episode, or the end of the stored one with the
-    /// same fingerprint and start. An episode keeps its first end time.
-    ///
+    /// Stores `alert`: a new episode, or the end of the stored one; the first end time wins.
     /// # Errors
-    ///
-    /// [`Error::NoMonitor`] when the monitor does not exist,
-    /// [`Error::EpisodeOpen`] when another episode of the fingerprint is
-    /// open, or when the query fails.
+    /// [`Error::NoMonitor`] when the monitor does not exist, [`Error::EpisodeOpen`] when
+    /// another episode of the fingerprint is open, or when the query fails.
     pub async fn save_alert(&self, alert: &StoredAlert) -> Result<()> {
         self.bounded(async {
             let labels = json_to_db("labels", &alert.labels)?;
@@ -176,9 +153,7 @@ impl Store {
     }
 
     /// Every alert still firing, oldest first.
-    ///
     /// # Errors
-    ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn open_alerts(&self) -> Result<Vec<StoredAlert>> {
         self.bounded(async {
@@ -190,16 +165,12 @@ impl Store {
         .await
     }
 
-    /// The latest episode of each of `fingerprints` that has one, in the
-    /// order given.
-    ///
+    /// The latest episode of each of `fingerprints` that has one, in the order given.
     /// # Errors
-    ///
     /// When a query fails or a stored alert no longer decodes.
     pub async fn latest_alerts(&self, fingerprints: &[u64]) -> Result<Vec<StoredAlert>> {
         self.bounded(async {
-            // An episode is unique by (fingerprint, started_at), so the latest
-            // start of each fingerprint names exactly one row.
+            // (fingerprint, started_at) is unique, so the latest start names one row.
             let head = select_alerts!(
                 "WHERE (fingerprint, started_at) IN (SELECT fingerprint, max(started_at) \
              FROM alerts WHERE fingerprint IN ("
@@ -229,9 +200,7 @@ impl Store {
     }
 
     /// Appends `send` to the notification log.
-    ///
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn record_send(&self, send: &SendRecord) -> Result<()> {
         self.bounded(async {
@@ -254,19 +223,12 @@ impl Store {
         }).await
     }
 
-    /// The latest successful send of each receiver and group, where that
-    /// send still reported something firing: what a restarted dispatcher
-    /// compares its next notifications with. A group whose last send
-    /// reported nothing firing is as good as never notified, so it is left
-    /// out.
-    ///
+    /// The latest successful send per receiver and group still reporting something firing.
     /// # Errors
-    ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn last_sends(&self) -> Result<Vec<SendRecord>> {
         self.bounded(async {
-            // `firing` is always written by `fingerprints_to_db`, so an empty list
-            // is exactly `[]` on either backend.
+            // `fingerprints_to_db` writes an empty list as exactly `[]` on either backend.
             let sql = select_sends!(
                 "WHERE id IN (SELECT max(id) FROM notifications WHERE error IS NULL \
              GROUP BY receiver, group_key) AND firing <> '[]' ORDER BY id"
@@ -277,11 +239,8 @@ impl Store {
         })
         .await
     }
-    /// The latest `limit` alert episodes, firing or resolved, the latest
-    /// started first: the alert history.
-    ///
+    /// The latest `limit` alert episodes, firing or resolved, latest started first.
     /// # Errors
-    ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn alert_history(&self, limit: u32) -> Result<Vec<StoredAlert>> {
         self.bounded(async {
@@ -299,11 +258,8 @@ impl Store {
         .await
     }
 
-    /// The latest `limit` resolved alert episodes, the latest resolved
-    /// first.
-    ///
+    /// The latest `limit` resolved alert episodes, latest resolved first.
     /// # Errors
-    ///
     /// When the query fails or a stored alert no longer decodes.
     pub async fn resolved_alerts(&self, limit: u32) -> Result<Vec<StoredAlert>> {
         self.bounded(async {
@@ -323,11 +279,8 @@ impl Store {
         .await
     }
 
-    /// The latest `limit` send attempts to `receiver`, successful or not,
-    /// the latest first: its send history.
-    ///
+    /// The latest `limit` send attempts to `receiver`, successful or not, latest first.
     /// # Errors
-    ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn sends_to(&self, receiver: &str, limit: u32) -> Result<Vec<SendRecord>> {
         self.bounded(async {
@@ -419,15 +372,12 @@ pub(crate) mod tests {
 
         async fn latest_alerts_ask_for_more_fingerprints_than_one_chunk(db) {
             let store = with_monitor(db).await;
-            // One episode each, the first chunk's worth and more.
             for fp in 1..=300_u64 {
                 store.save_alert(&alert(fp, fp.cast_signed())).await.unwrap();
             }
             store.save_alert(&alert(777, 700)).await.unwrap();
 
-            // One chunk's worth of fingerprints, most without an episode,
-            // and `asked[250]` asking for `7` again in place of `250`; then
-            // one more, which lies in the second chunk.
+            // A chunk of fingerprints, `7` again at index 250, then one in the second chunk.
             let mut asked: Vec<u64> = (0..u64::try_from(LATEST_CHUNK).unwrap()).collect();
             asked[250] = 7;
             asked.push(777);

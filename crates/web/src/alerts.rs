@@ -1,15 +1,9 @@
-//! The alerting pages: `GET /alerts` (firing, resolved and the history,
-//! live over `GET /alerts/events`) and `GET /receivers` (the receivers
-//! from `valycheck.toml`, read-only, with their send history and a "send
-//! test" button posting to `POST /receivers/test`). The receivers are
-//! whatever [`AppState`] holds, and a config reload replaces them after the
-//! server has started: a receiver left out loses its card and no test is
-//! sent to it, and one whose target changed is shown with the new one.
+//! The alerting pages: `GET /alerts`, live over `GET /alerts/events`, and
+//! `GET /receivers` with a "send test" button. The receivers are whatever
+//! [`AppState`] holds, so a config reload replaces them.
 //!
-//! The web cannot name the dispatcher, so two handles in [`AppState`]
-//! reach it: an [`AlertChanged`] broadcast, sent after each change to the
-//! stored alerts, and a [`TestSender`], which the binary implements over
-//! its receivers.
+//! The web cannot name the dispatcher, so it is reached through an
+//! [`AlertChanged`] broadcast and a [`TestSender`] the binary implements.
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -36,35 +30,28 @@ use crate::{AppState, ControlError, views};
 
 /// Where the alerts page streams from.
 pub(crate) const EVENTS_URL: &str = "/alerts/events";
-/// How many resolved alerts the page shows.
 const RESOLVED_SHOWN: u32 = 20;
-/// How many alert episodes the history shows.
 const HISTORY_SHOWN: u32 = 100;
-/// How many sends each receiver's history shows.
 const SENDS_SHOWN: u32 = 10;
 
-/// Some stored alert changed: one fired or one resolved. The alerts page
-/// re-reads the store on each, so the change is stored before it is sent.
+/// Some stored alert changed; sent after the change is stored, as the page
+/// re-reads the store on each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertChanged {
     /// The monitor whose alert changed.
     pub monitor: MonitorId,
 }
 
-/// What [`TestSender::send_test`] returns: boxed, so the trait can be used
-/// as `dyn TestSender`.
+/// Boxed, so [`TestSender`] can be used as `dyn TestSender`.
 pub type TestFuture<'a> = Pin<Box<dyn Future<Output = Result<(), ControlError>> + Send + 'a>>;
 
-/// Sends a test notification to one receiver, as the receivers page's
-/// "send test" button asks. The binary implements it over the same
-/// notifiers the dispatcher uses.
+/// Sends a test notification to one receiver, for the receivers page.
 pub trait TestSender: fmt::Debug + Send + Sync + 'static {
-    /// Sends a test notification to the receiver called `receiver`.
+    /// Sends a test notification to `receiver`.
     ///
     /// # Errors
     ///
-    /// Why it was not sent; the page shows its `Display` and the
-    /// receiver's send history keeps it.
+    /// Why it was not sent; the page and the send history show it.
     fn send_test<'a>(&'a self, receiver: &'a str) -> TestFuture<'a>;
 }
 
@@ -72,7 +59,6 @@ pub trait TestSender: fmt::Debug + Send + Sync + 'static {
 /// to its scheme and host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReceiverInfo {
-    /// The name routes refer to.
     pub name: String,
     /// `email`, `webhook` or `alertmanager`.
     pub kind: &'static str,
@@ -93,7 +79,6 @@ impl ReceiverInfo {
         Self { name: name.to_owned(), kind, target }
     }
 
-    /// Every receiver, by name.
     pub(crate) fn all(receivers: &BTreeMap<String, Receiver>) -> Vec<Self> {
         receivers.iter().map(|(name, receiver)| Self::new(name, receiver)).collect()
     }
@@ -110,7 +95,6 @@ pub(crate) fn routes() -> Router<AppState> {
 
 type Answer = Result<Markup, (StatusCode, Markup)>;
 
-/// Firing, recently resolved and the history, as stored.
 async fn read_alerts(store: &Store) -> valycheck_store::Result<Alerts> {
     Ok(Alerts {
         firing: store.open_alerts().await?,
@@ -119,7 +103,6 @@ async fn read_alerts(store: &Store) -> valycheck_store::Result<Alerts> {
     })
 }
 
-/// `GET /alerts`: firing, resolved and the history.
 async fn alerts(State(state): State<AppState>) -> Answer {
     let alerts = read_alerts(&state.store)
         .await
@@ -127,8 +110,7 @@ async fn alerts(State(state): State<AppState>) -> Answer {
     Ok(view::page(&alerts, Timestamp::now()))
 }
 
-/// `GET /alerts/events`: the alerts page's three sections afresh after
-/// each change, kept open with SSE comments.
+/// `GET /alerts/events`: the page's sections afresh after each change.
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -138,16 +120,13 @@ async fn events(
     Sse::new(feed).keep_alive(KeepAlive::default())
 }
 
-/// One subscriber's position in the alert broadcast.
 struct Feed {
     store: Store,
     changes: broadcast::Receiver<AlertChanged>,
-    /// Events still to send.
     pending: VecDeque<SseEvent>,
 }
 
 impl Feed {
-    /// The next event to send, or `None` once the broadcast has closed.
     async fn next(mut self) -> Option<(Result<SseEvent, Infallible>, Self)> {
         loop {
             if let Some(event) = self.pending.pop_front() {
@@ -180,7 +159,6 @@ impl Feed {
     }
 }
 
-/// `receiver`'s card: its configuration and its latest sends.
 async fn card(
     store: &Store,
     receiver: &ReceiverInfo,
@@ -190,7 +168,6 @@ async fn card(
     Ok(view::receiver_card(&ReceiverCard { receiver, sends: &sends, result }))
 }
 
-/// `GET /receivers`: every receiver, with its send history.
 async fn receivers(State(state): State<AppState>) -> Answer {
     let receivers = state.receivers.get();
     let mut cards = Vec::with_capacity(receivers.len());
@@ -203,15 +180,11 @@ async fn receivers(State(state): State<AppState>) -> Answer {
     Ok(view::receivers_page(&cards))
 }
 
-/// The test send form: which receiver.
 #[derive(Debug, Deserialize)]
 struct TestForm {
     receiver: String,
 }
 
-/// `POST /receivers/test`: sends a test notification to one receiver,
-/// logs it in the receiver's send history and answers with its card
-/// afresh, the outcome on top.
 async fn send_test(State(state): State<AppState>, Form(form): Form<TestForm>) -> Answer {
     let receivers = state.receivers.get();
     let Some(receiver) = receivers.iter().find(|r| r.name == form.receiver) else {

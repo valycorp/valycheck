@@ -1,12 +1,6 @@
-//! The monitor form: its fields as typed, read from a submitted form or from
-//! a stored monitor, and parsed into a [`Monitor`] with the same rules as
-//! `valycheck.toml`.
-//!
-//! Each field is kept as the text the admin typed, so a form that fails to
-//! parse is shown again as it was sent. Parsing goes through the core types
-//! themselves ([`Interval`], [`StatusRange`], [`NonZero<u8>`], the serde names of
-//! the enums) and their constructors, then [`Monitor::new`], so the form accepts
-//! what the file accepts.
+//! The monitor form: fields kept as typed, so a form that fails to parse is
+//! shown again as sent, and parsed through the core types and
+//! [`Monitor::new`] so the form accepts what `valycheck.toml` accepts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -30,37 +24,23 @@ use valycheck_core::{
 /// A check kind: which form is shown and which check it parses into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// [`Check::Http`].
     #[default]
     Http,
-    /// [`Check::Tcp`].
     Tcp,
-    /// [`Check::Dns`].
     Dns,
-    /// [`Check::Ping`].
     Ping,
-    /// [`Check::Push`].
     Push,
-    /// [`Check::Postgres`].
     Postgres,
-    /// [`Check::Mysql`].
     Mysql,
-    /// [`Check::Redis`].
     Redis,
-    /// [`Check::Docker`].
     Docker,
-    /// [`Check::Smtp`].
     Smtp,
-    /// [`Check::Snmp`].
     Snmp,
-    /// [`Check::Mqtt`].
     Mqtt,
-    /// [`Check::WebSocket`].
     WebSocket,
 }
 
 impl Kind {
-    /// Every kind, in the order the form offers them.
     pub(crate) const ALL: [Self; 13] = [
         Self::Http,
         Self::Tcp,
@@ -77,7 +57,7 @@ impl Kind {
         Self::WebSocket,
     ];
 
-    /// The name in URLs and forms, as in `valycheck.toml` (`http`).
+    /// The name in URLs, forms and `valycheck.toml` (`http`).
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
@@ -96,7 +76,6 @@ impl Kind {
         }
     }
 
-    /// The name shown to people.
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Http => "HTTP",
@@ -115,12 +94,10 @@ impl Kind {
         }
     }
 
-    /// The kind named `name`, if any.
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == name)
     }
 
-    /// The kind of `check`.
     pub(crate) const fn of(check: &Check) -> Self {
         match check {
             Check::Http(_) => Self::Http,
@@ -150,8 +127,7 @@ pub(crate) const ASSERTION_KINDS: [(&str, &str); 6] = [
     ("cert_expires_after", "Certificate valid for (days)"),
 ];
 
-/// One row of the assertions editor. A row with no kind is ignored, which
-/// is how a row is removed.
+/// One row of the assertions editor; a row with no kind is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AssertionRow {
     /// A key of [`ASSERTION_KINDS`], or empty.
@@ -164,8 +140,7 @@ pub(crate) struct AssertionRow {
     pub value: String,
 }
 
-/// The monitor form's fields, as typed. Only the fields of [`Self::kind`]
-/// are read when parsing.
+/// The monitor form's fields, as typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MonitorForm {
     pub kind: Kind,
@@ -194,9 +169,7 @@ pub(crate) struct MonitorForm {
     /// One expected record per line.
     pub expected: String,
     pub grace: String,
-    /// The SQL a database check runs.
     pub query: String,
-    /// A Docker container name or id.
     pub container: String,
     /// A Docker host; blank for the default socket.
     pub docker_host: String,
@@ -204,7 +177,6 @@ pub(crate) struct MonitorForm {
     pub smtp_tls: String,
     /// The fewest days an SMTP server's certificate must be valid for.
     pub min_cert_days: String,
-    /// An SNMP community string.
     pub community: String,
     /// An SNMP object identifier, dotted.
     pub oid: String,
@@ -239,8 +211,7 @@ fn error<T>(message: impl Into<String>) -> Parsed<T> {
 }
 
 impl MonitorForm {
-    /// An empty form for a new monitor of `kind`, with the file's defaults
-    /// filled in.
+    /// An empty form for `kind`, with the file's defaults.
     pub(crate) fn new(kind: Kind) -> Self {
         Self {
             kind,
@@ -260,9 +231,7 @@ impl MonitorForm {
         }
     }
 
-    /// The form as submitted, in field order. Each `assert_kind` starts an
-    /// assertion row that the `assert_*` fields after it fill; unknown fields
-    /// are ignored.
+    /// The form as submitted; each `assert_kind` starts an assertion row.
     ///
     /// # Errors
     ///
@@ -295,7 +264,6 @@ impl MonitorForm {
         Ok(form)
     }
 
-    /// Sets the text field named `key`; an unknown key is ignored.
     fn set(&mut self, key: &str, value: String) {
         let field = match key {
             "name" => &mut self.name,
@@ -349,7 +317,6 @@ impl MonitorForm {
         form
     }
 
-    /// Fills the fields of an HTTP check from it.
     fn show_http(&mut self, http: &HttpCheck) {
         http.url().clone_into(&mut self.url);
         self.method = variant_name(&http.method);
@@ -360,7 +327,6 @@ impl MonitorForm {
         self.assertions = http.assertions.iter().map(row_of).collect();
     }
 
-    /// Fills the fields of `check`'s kind from it.
     fn show_check(&mut self, check: &Check) {
         match check {
             Check::Http(http) => self.show_http(http),
@@ -444,8 +410,7 @@ impl MonitorForm {
         self.timeout = smtp.timeout.to_string();
     }
 
-    /// The UI monitor `id` this form describes. A push check gets
-    /// `push_token`, which the form never carries.
+    /// The UI monitor `id`; a push check gets `push_token`.
     ///
     /// # Errors
     ///
@@ -646,7 +611,6 @@ impl MonitorForm {
     }
 }
 
-/// The row showing `assertion`.
 fn row_of(assertion: &Assertion) -> AssertionRow {
     let row = |kind: &str, value: String| AssertionRow {
         kind: kind.to_owned(),
@@ -667,7 +631,6 @@ fn row_of(assertion: &Assertion) -> AssertionRow {
     }
 }
 
-/// Assertion `n` (counted from one, as the editor shows it) from `row`.
 fn parse_row(n: usize, row: &AssertionRow) -> Parsed<Assertion> {
     let label = format!("Assertion {n}");
     let value = row.value.trim();
@@ -698,7 +661,6 @@ fn json_or_text(value: &str) -> serde_json::Value {
     serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::String(value.to_owned()))
 }
 
-/// `value` trimmed, or an error naming `label` when it is blank.
 fn required<'a>(label: &str, value: &'a str) -> Parsed<&'a str> {
     match value.trim() {
         "" => error(format!("{label} is required.")),
@@ -706,12 +668,10 @@ fn required<'a>(label: &str, value: &'a str) -> Parsed<&'a str> {
     }
 }
 
-/// `value` trimmed, or `None` when blank.
 fn optional(value: &str) -> Option<&str> {
     Some(value.trim()).filter(|v| !v.is_empty())
 }
 
-/// `value` as typed, spaces included, unless it is blank.
 fn verbatim(value: &str) -> Option<String> {
     Some(value).filter(|v| !v.trim().is_empty()).map(str::to_owned)
 }
@@ -720,7 +680,6 @@ fn duration(label: &str, value: &str) -> Parsed<Interval> {
     value.trim().parse().map_err(|e| FormError(format!("{label}: {e}")))
 }
 
-/// `value` parsed by `T`'s own `FromStr`, whose error says what is wrong.
 fn parsed<T: FromStr<Err: fmt::Display>>(label: &str, value: &str) -> Parsed<T> {
     value.trim().parse().map_err(|e| FormError(format!("{label}: {e}")))
 }
@@ -730,7 +689,6 @@ fn number<T: FromStr>(label: &str, value: &str, expected: &str) -> Parsed<T> {
     value.parse().or_else(|_| error(format!("{label}: `{value}` is not {expected}.")))
 }
 
-/// The enum variant spelt `name` in `valycheck.toml`.
 fn variant<T: DeserializeOwned>(label: &str, name: &str) -> Parsed<T> {
     let name = name.trim();
     serde_json::from_value(serde_json::Value::String(name.to_owned()))
@@ -753,7 +711,6 @@ fn lines(items: impl Iterator<Item = String>) -> String {
     items.collect::<Vec<_>>().join("\n")
 }
 
-/// `headers` as the form shows them: one `Name: value` per line.
 fn header_lines(headers: &BTreeMap<String, String>) -> String {
     lines(headers.iter().map(|(k, v)| format!("{k}: {v}")))
 }
@@ -776,12 +733,10 @@ fn pairs(label: &str, text: &str, separator: char) -> Parsed<BTreeMap<String, St
     Ok(map)
 }
 
-/// The form error for a rule the monitor breaks, as a sentence.
 fn rule_error(rule: &RuleError) -> FormError {
     FormError(sentence(&rule.to_string()))
 }
 
-/// `text` as a sentence: a capital first letter and a full stop.
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let first = chars.next().map_or_default(|c| c.to_uppercase().collect::<String>());
@@ -818,7 +773,6 @@ mod tests {
         toml::from_str(toml).unwrap()
     }
 
-    /// An HTTP check with every optional field set.
     fn full_http() -> Check {
         check(
             r#"
@@ -842,7 +796,6 @@ assert = [
         )
     }
 
-    /// One monitor of every kind, every optional field set.
     fn every_kind() -> Vec<Monitor> {
         let checks = [
             full_http(),

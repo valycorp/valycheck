@@ -1,8 +1,4 @@
 //! `GET /`: the monitor list, and the rows it and the live stream render.
-//!
-//! The query picks the [`ListView`]: each `label` is a filter in matcher
-//! syntax (`env=prod`, `team!=core`; an empty one is ignored), and `group`
-//! names the label to group by (empty or absent: by label set).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -23,22 +19,17 @@ use crate::views::monitors::{self, EVENTS_URL, Grouping, ListView, Row};
 use crate::views::{Flash, FlashKind};
 use crate::{AppState, sse, views};
 
-/// Seconds in an hour, the width of one uptime bar on the list.
 const HOUR_S: i64 = 3600;
-/// Uptime bars per row: one per hour of the last day.
 const HOURS: i64 = 24;
 
-/// How many monitors' reads a page runs at once. The reads of one monitor
-/// are independent of another's, so they overlap; the bound leaves most of
-/// the store's connections (ten in SQLite's pool) to the scheduler's writes.
+/// Bound on concurrent per-monitor reads, leaving most pool connections to the scheduler's writes.
 const READ_FANOUT: usize = 4;
 
-/// `read` applied to each of `items`, up to [`READ_FANOUT`] at once, with
-/// the results in the order of `items`.
+/// `read` applied to each of `items`, up to [`READ_FANOUT`] at once, in order.
 ///
 /// # Errors
 ///
-/// The first error a read returns; the reads still running are dropped.
+/// The first error a read returns.
 pub(crate) async fn per_monitor<I, T, F, Fut>(items: I, read: F) -> valycheck_store::Result<Vec<T>>
 where
     I: IntoIterator,
@@ -57,13 +48,11 @@ pub(crate) fn merged(buckets: &[valycheck_store::Bucket]) -> Rollup {
     total
 }
 
-/// The list page and its live stream.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/", get(list)).route(EVENTS_URL, get(sse::events))
 }
 
-/// `GET /[?label=<matcher>...][&group=<label>]`: the monitors the filters
-/// select, grouped.
+/// `GET /[?label=<matcher>...][&group=<label>]`: the monitors the filters select, grouped.
 async fn list(
     State(state): State<AppState>,
     Query(query): Query<Vec<(String, String)>>,
@@ -80,10 +69,7 @@ async fn list(
     Ok(monitors::list(&rows, &view, &names, unloadable_flash(&unloadable).as_ref(), &deletable))
 }
 
-/// The error flash naming each stored monitor that no longer loads, and so
-/// is not on the list and does not run, such as one an older version stored
-/// under rules that have since been tightened: without it the monitor would
-/// vanish with only a log line. `None` when every monitor loads.
+/// The error flash naming each stored monitor that no longer loads, which would otherwise vanish silently.
 fn unloadable_flash(unloadable: &[UnloadableMonitor]) -> Option<Flash> {
     if unloadable.is_empty() {
         return None;
@@ -168,15 +154,12 @@ pub(crate) async fn row(
     })
 }
 
-/// Minutely buckets merged into the 24 hours ending with the current one,
-/// oldest first; an hour with no buckets is a gap.
 fn hours(buckets: &[valycheck_store::Bucket], now: Timestamp) -> Vec<Bucket> {
     spans(buckets, now, HOUR_S, HOURS)
 }
 
-/// Rollup buckets merged into `count` UTC-aligned spans of `width_s`
-/// seconds ending with the span holding `now`, oldest first; a span with no
-/// buckets is a gap. Buckets outside the spans are dropped.
+/// Rollup buckets merged into `count` UTC-aligned spans of `width_s` seconds ending with the span
+/// holding `now`, oldest first; empty spans are gaps, buckets outside are dropped.
 pub(crate) fn spans(
     buckets: &[valycheck_store::Bucket],
     now: Timestamp,
@@ -245,7 +228,6 @@ mod tests {
 
     #[test]
     fn hours_merge_minutes_and_keep_gaps() {
-        // 2026-01-01T12:30:00Z.
         let now = Timestamp::from_second(1_767_270_600).unwrap();
         let at = |s: i64| Timestamp::from_second(1_767_270_600 + s).unwrap();
         let up = Rollup { up: 1, ..Rollup::default() };
@@ -322,7 +304,6 @@ mod tests {
         assert!(html.contains(r#"hx-ext="sse" sse-connect="/monitors/events""#), "{html}");
     }
 
-    /// The list page at `uri`, over monitors with these labels and healths.
     async fn page(uri: &str, monitors: Fleet<'_>) -> (StatusCode, String) {
         let (state, _dir) = state().await;
         for &(name, labels, health) in monitors {

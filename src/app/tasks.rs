@@ -6,10 +6,8 @@ use std::{collections::HashMap, time::Duration};
 
 use tokio::task::{Id, JoinError, JoinSet};
 
-/// How long the tasks get to stop after shutdown before they are aborted.
-/// Under Docker's default 10 s stop timeout, and well under Kubernetes'
-/// 30 s grace period, so the store is closed before the SIGKILL that
-/// follows either.
+/// How long tasks get to stop before they are aborted: under Docker's 10 s
+/// stop timeout and Kubernetes' 30 s grace period, so the store closes first.
 pub const DRAIN_DEADLINE: Duration = Duration::from_secs(8);
 
 /// What a task ended with: `Err` with why it failed.
@@ -45,8 +43,7 @@ impl Tasks {
         });
     }
 
-    /// Waits for the first task to end, which before shutdown none should,
-    /// and says how it did. Never resolves when there are no tasks.
+    /// Never resolves when there are no tasks.
     pub async fn first_ended(&mut self) -> String {
         let Some((name, joined)) = self.join_next().await else {
             return std::future::pending().await;
@@ -54,8 +51,7 @@ impl Tasks {
         outcome(name, joined).err().unwrap_or_else(|| format!("{name} stopped before shutdown"))
     }
 
-    /// Joins every task, logging each one that failed, and returns the
-    /// first failure: one failing does not stop the others being joined.
+    /// Returns the first failure; one failing does not stop the others being joined.
     pub async fn drain(&mut self) -> Outcome {
         let mut first = Ok(());
         while let Some((name, joined)) = self.join_next().await {
@@ -74,7 +70,6 @@ impl Tasks {
         self.names.clear();
     }
 
-    /// The next task to end, by name, with what it ended with.
     async fn join_next(&mut self) -> Option<(&'static str, Result<Outcome, JoinError>)> {
         let joined = self.set.join_next_with_id().await?;
         let id = match &joined {

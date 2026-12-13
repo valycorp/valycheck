@@ -10,18 +10,7 @@ use crate::{Assertion, Interval, RuleError};
 
 /// An HTTP(S) request whose response must meet every assertion.
 ///
-/// The URL may carry a credential, so [`fmt::Debug`] shows it as
-/// [`redact_url`] does. Header values often carry one too (`Authorization`),
-/// so [`fmt::Debug`] shows only their names.
-///
-/// The URL is set only through [`HttpCheck::new`] and the headers only
-/// through [`HttpCheck::set_headers`], deserializing included, so the URL
-/// is always `http://` or `https://` with a host, and every header can be
-/// sent.
-///
-/// [`Serialize`] writes the URL and the headers in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`]).
+/// [`fmt::Debug`] redacts the URL like [`redact_url`] and hides header values; [`Serialize`] not.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "HttpDef", into = "HttpDef")]
 pub struct HttpCheck {
@@ -43,14 +32,11 @@ impl HttpCheck {
     /// The timeout of a check that does not set one: 10 seconds.
     pub const DEFAULT_TIMEOUT: Interval = super::DEFAULT_TIMEOUT;
 
-    /// A `GET` of `url` with no extra headers and no assertions, the default
-    /// timeout, a verified certificate and redirects followed on the URL's
-    /// own host.
+    /// A `GET` of `url` with every other setting at its default.
     ///
     /// # Errors
     ///
-    /// `url` is not `http://` or `https://`, or names no host (shown as
-    /// [`redact_url`] does).
+    /// `url` is not `http://` or `https://`, or names no host; the error shows it redacted.
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, &["http", "https"])?;
         url_host(&url)?;
@@ -77,13 +63,11 @@ impl HttpCheck {
         &self.headers
     }
 
-    /// Replaces the extra request headers with `headers`.
+    /// Replaces the extra request headers; on error they are left as they were.
     ///
     /// # Errors
     ///
-    /// A header name is not an RFC 9110 token, or a value holds a control
-    /// character other than tab (CR, LF and NUL among them). The error names
-    /// the header, never its value. The headers are left as they were.
+    /// A name is not an RFC 9110 token, or a value holds a non-tab control character.
     pub fn set_headers(&mut self, headers: BTreeMap<String, String>) -> Result<(), RuleError> {
         header_rules(&headers)?;
         self.headers = headers;
@@ -91,7 +75,6 @@ impl HttpCheck {
     }
 }
 
-/// An HTTP check as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HttpDef {
@@ -144,18 +127,14 @@ impl fmt::Debug for HttpCheck {
     }
 }
 
-/// Which redirects an HTTP check follows, at most 10 of them and never from
-/// `https` to `http`. A redirect it does not follow is the response the
-/// assertions judge.
+/// Which redirects an HTTP check follows: at most 10, never `https` to `http`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FollowRedirects {
-    /// Only redirects to the host the check's URL names, on any port: the
-    /// monitored server cannot steer the check, or its headers, elsewhere.
+    /// Only redirects to the URL's host, any port, so the server cannot steer the check elsewhere.
     #[default]
     SameHost,
-    /// Redirects to any host too. The check's own headers are sent only
-    /// while every hop stays on the URL's host.
+    /// Redirects to any host too; the check's headers go only while hops stay on the URL's host.
     AnyHost,
 }
 

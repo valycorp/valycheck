@@ -57,7 +57,6 @@ webhook = { url = "https://user:secret@hooks.example.com:8443/T0KEN?key=s3cret" 
     Alerting::new(file.receiver, Vec::new()).unwrap().receivers().clone()
 }
 
-/// A test sender that records what it was asked and answers `result`.
 #[derive(Debug)]
 struct FakeSender {
     result: Result<(), String>,

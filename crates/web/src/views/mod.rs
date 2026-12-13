@@ -22,21 +22,16 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 pub(crate) use layout::{Flash, FlashKind, no_store, page};
 
-/// What [`encode`] escapes: every byte but RFC 3986's unreserved ones
-/// (ASCII letters, digits and `-._~`).
+/// Every byte but RFC 3986's unreserved ones (ASCII letters, digits and `-._~`).
 const NOT_UNRESERVED: &AsciiSet =
     &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
-/// `text` percent-encoded as one URL path segment or query value: its
-/// UTF-8 bytes, every one but the unreserved ones as `%XX`.
+/// `text` percent-encoded as one URL path segment or query value.
 pub(crate) fn encode(text: &str) -> String {
     utf8_percent_encode(text, NOT_UNRESERVED).to_string()
 }
 
 /// An error page: the status, a sentence for the reader, in the base layout.
-///
-/// Answered with `status` and an HTML body, so a browser shows a page instead
-/// of a bare status line.
 #[must_use]
 pub(crate) fn error_page(status: StatusCode, message: &str) -> (StatusCode, Markup) {
     let reason = status.canonical_reason().unwrap_or("Error");
@@ -51,9 +46,8 @@ pub(crate) fn error_page(status: StatusCode, message: &str) -> (StatusCode, Mark
     (status, page(reason, None, &content))
 }
 
-/// A handler's store or system failure: `context` says which failed. The
-/// cause is logged here, once, and never shown, as it may name database
-/// internals; the answer is the `500` page.
+/// A handler's store or system failure as the `500` page; the cause is logged once and
+/// never shown, as it may name database internals.
 pub(crate) fn internal(context: &str, cause: impl fmt::Display) -> (StatusCode, Markup) {
     tracing::error!(error = %cause, "{context}");
     error_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.")
@@ -86,8 +80,6 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_route_is_an_html_error_page() {
-        // `/push/` is public, so a path under it that no route takes reaches
-        // the fallback without a login.
         let (state, _dir) = state().await;
         let request = Request::get("/push/nope/nope").body(Body::empty()).unwrap();
         let response = router(state).oneshot(request).await.unwrap();

@@ -14,9 +14,7 @@ use valycheck_core::Interval;
 use crate::http::{self, BACKOFF, DEFAULT_TIMEOUT};
 use crate::{Context, Notification, Notifier, Secret, SendError, WebhookReceiver};
 
-/// Extra request headers, such as a token, checked when the config loads.
-///
-/// Values are marked sensitive and never printed by `Debug`.
+/// Extra request headers, such as a token; values are sensitive and never printed.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "BTreeMap<String, String>")]
 pub struct Headers(HeaderMap);
@@ -56,9 +54,7 @@ impl TryFrom<BTreeMap<String, String>> for Headers {
     }
 }
 
-/// Why a header map is not valid [`Headers`]. The message names the header
-/// and never quotes its value, which may be a token; the http crate's error
-/// is the source.
+/// Why a header map is not valid [`Headers`]; never quotes the value, which may be a token.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum HeaderError {
@@ -96,8 +92,7 @@ impl std::error::Error for HeaderError {
     }
 }
 
-/// HTTP basic authentication. Set with an `Authorization` header too, it
-/// replaces that header.
+/// HTTP basic authentication; replaces any `Authorization` header.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BasicAuth {
@@ -127,8 +122,7 @@ impl BasicAuth {
 
 impl fmt::Debug for BasicAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Destructured, so a field added later is a compile error here
-        // until someone decides whether it may be printed.
+        // Destructured, so a new field fails to compile until its printing is decided.
         let Self { username, password } = self;
         f.debug_struct("BasicAuth").field("username", username).field("password", password).finish()
     }
@@ -151,8 +145,7 @@ pub struct WebhookNotifier {
 }
 
 impl WebhookNotifier {
-    /// A notifier posting to `receiver`, its bodies linking to
-    /// `external_url` (`VALYCHECK_BASE_URL`, empty when unset).
+    /// A notifier posting to `receiver`, its bodies linking to `external_url`.
     #[must_use]
     pub fn new(receiver: WebhookReceiver, external_url: impl Into<String>) -> Self {
         Self { receiver, external_url: external_url.into(), backoff: BACKOFF }
@@ -160,8 +153,6 @@ impl WebhookNotifier {
 }
 
 impl Notifier for WebhookNotifier {
-    /// Posts the rendered body as `application/json`, with the receiver's
-    /// headers and basic auth.
     async fn notify(&self, notification: &Notification) -> Result<(), SendError> {
         let hook = &self.receiver;
         let body = hook.render(&Context::new(notification, &self.external_url))?;
@@ -199,7 +190,6 @@ mod tests {
         RouteDef,
     };
 
-    /// One alert for `api`, resolved when `resolved`.
     fn notification(resolved: bool) -> Notification {
         let labels = Labels::from([
             ("alertname".into(), "MonitorDown".into()),
@@ -279,7 +269,6 @@ mod tests {
         assert_eq!(request.header("x-token"), "s3cret");
         assert_eq!(request.header("content-type"), "application/vnd.custom+json");
         assert_eq!(request.header("authorization"), "Basic dXNlcjpwYXNz");
-        // Neither the password nor the header value is printed.
         let debug = format!("{hook:?}");
         assert!(!debug.contains("\"pass\"") && !debug.contains("s3cret"), "{debug}");
     }

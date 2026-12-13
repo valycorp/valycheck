@@ -6,14 +6,8 @@ use super::Host;
 use crate::{Cmp, ParseError};
 
 /// An SNMP v2c `GET` of `oid` from the agent at `host:port`: up when the
-/// agent answers with a value for it that meets `expect`, if set.
-///
-/// The community string is SNMP v2c's password, so [`fmt::Debug`] shows it
-/// as `***`.
-///
-/// [`Serialize`] writes the community in clear: that is the form the store keeps, and
-/// it is the one use a check's serialization is for (see the decision on
-/// [`redact_url`](crate::redact_url)).
+/// agent answers with a value meeting `expect`, if set. `Debug` hides the
+/// community; `Serialize` keeps it, for the store only.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnmpCheck {
@@ -60,12 +54,8 @@ impl fmt::Debug for SnmpCheck {
     }
 }
 
-/// The condition an SNMP value must meet: it compares to `value` with `op`,
-/// as a JSON pointer assertion's value does.
-///
-/// Integers, counters, gauges and time ticks read as numbers, an octet
-/// string as text (as `0x` and hex digits when it is not UTF-8), an object
-/// identifier or IP address in its dotted form.
+/// The condition an SNMP value must meet, compared like a JSON pointer assertion.
+/// Numeric types read as numbers, octet strings as text (`0x` hex when not UTF-8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnmpExpect {
@@ -76,18 +66,14 @@ pub struct SnmpExpect {
     pub value: serde_json::Value,
 }
 
-/// An SNMP object identifier, written dotted: `1.3.6.1.2.1.1.3.0` (a
-/// leading `.` is accepted and dropped).
-///
-/// It has two to [`Oid::MAX_ARCS`] arcs, the first 0, 1 or 2 and, under 0 or 1, the
-/// second below 40, as BER can encode it.
+/// A dotted SNMP object identifier, such as `1.3.6.1.2.1.1.3.0`, constrained to what
+/// BER can encode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Oid(Vec<u32>);
 
 impl Oid {
-    /// The most arcs an OID may have in SNMP (RFC 3416), so an agent could
-    /// not answer for a longer one.
+    /// The most arcs an OID may have in SNMP (RFC 3416).
     pub const MAX_ARCS: usize = 128;
 
     /// The arcs, in order.

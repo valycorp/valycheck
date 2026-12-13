@@ -1,13 +1,4 @@
-//! The route tree: which receivers an alert goes to, and how it is grouped
-//! and timed there.
-//!
-//! Matching follows Alertmanager. The top-level routes are tried in order;
-//! a route matches when all its matchers do. A matching route hands the
-//! alert to its child routes the same way, and handles it itself when none
-//! of them matches. The first matching sibling wins, unless it sets
-//! `continue = true`, in which case the next siblings are tried too. A route
-//! with no matchers matches everything, so a last such route is the default.
-//! An alert no route matches goes to no receiver and shows in the web UI only.
+//! The route tree: which receivers an alert goes to, and how it is grouped and timed there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -19,20 +10,14 @@ use valycheck_core::{Interval, Labels, is_label_name};
 
 use crate::matcher::{LabelNameError, MatchOp, Matcher};
 
-/// How long a new group waits for more alerts before its first notification.
 const DEFAULT_GROUP_WAIT: Duration = Duration::from_secs(30);
-/// How long a group waits before notifying about a change.
 const DEFAULT_GROUP_INTERVAL: Duration = Duration::from_mins(5);
-/// How long a still-firing group waits before notifying again.
 const DEFAULT_REPEAT: Duration = Duration::from_hours(4);
 /// The shortest timing a route may set; less is a typo, not a policy.
 const MIN_TIMING: Duration = Duration::from_secs(1);
-/// The labels alerts are grouped by when no route says otherwise: one
-/// notification thread per monitor and alert.
 const DEFAULT_GROUP_BY: [&str; 2] = ["alertname", "monitor"];
 
-/// Why [`RouteTree::new`] or [`Alerting::new`](crate::Alerting::new)
-/// rejected the configuration. Routes are named by [`Route::path`].
+/// Why the alerting configuration was rejected; routes are named by [`Route::path`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AlertingError {
@@ -77,8 +62,7 @@ pub enum AlertingError {
         /// Its `group_interval`.
         group_interval: Duration,
     },
-    /// The route's `repeat` is not shorter than the `ends_after` of the
-    /// Alertmanager receiver it reaches.
+    /// The route's `repeat` is not shorter than its Alertmanager receiver's `ends_after`.
     RepeatNotBelowEndsAfter {
         /// The route.
         route: String,
@@ -129,14 +113,11 @@ impl Error for AlertingError {}
 /// When a route's notifications go out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Timing {
-    /// How long a new group waits for more alerts before its first
-    /// notification; 30s by default.
+    /// Wait for more alerts before a new group's first notification; 30s by default.
     pub group_wait: Duration,
-    /// How long a group waits before notifying about a change; 5m by
-    /// default.
+    /// Wait before notifying about a change; 5m by default.
     pub group_interval: Duration,
-    /// How long a group that is still firing waits before notifying again;
-    /// 4h by default. Never shorter than `group_interval`.
+    /// Wait before re-notifying a still-firing group; 4h by default, >= `group_interval`.
     pub repeat: Duration,
 }
 
@@ -150,13 +131,7 @@ impl Default for Timing {
     }
 }
 
-/// A `[[route]]` table as written; [`RouteTree::new`] validates it.
-///
-/// `match` is a table of label equalities (`match = { env = "prod" }`) and
-/// `matchers` a list of [`Matcher`] strings (`matchers = ["team != core"]`);
-/// a route needs all of both. `receiver`, `group_by`, `group_wait`,
-/// `group_interval` and `repeat` are inherited from the parent route when
-/// unset. Child routes are `[[route.routes]]` tables.
+/// A `[[route]]` table as written; unset settings inherit from the parent.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteDef {
@@ -179,7 +154,6 @@ pub struct RouteDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     path: String,
-    /// What identifies the route in group keys: see [`Route::id`].
     id: String,
     matchers: Vec<Matcher>,
     receiver: String,
@@ -190,22 +164,13 @@ pub struct Route {
 }
 
 impl Route {
-    /// Where the route sits: its 1-based position among its siblings,
-    /// prefixed by its parent's, such as `2` or `2.1`. It names the route in
-    /// errors; it moves when the file's routes are reordered, so nothing
-    /// stored is keyed by it.
+    /// Parent-prefixed 1-based position (`2.1`) for errors; moves on reorder, so is never stored.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// What the route matches and where it sends, all the way down: the
-    /// [`Matcher`]s of each ancestor and its own, sorted, from the root to
-    /// the route and joined with `/`, then `>` and the receiver; a route
-    /// under none with matchers reads `>receiver`. It stays the same when
-    /// routes are inserted or reordered around this one, and changes when
-    /// the route's matchers or receiver do, so it, not [`Route::path`],
-    /// identifies a route's groups and their notification log.
+    /// Sorted matchers root to here, then `>receiver`: reorder-stable, so it keys groups and logs.
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
@@ -251,32 +216,25 @@ impl Route {
     }
 }
 
-/// The settings a route passes down to its children.
 struct Inherited<'a> {
     receiver: Option<&'a str>,
     group_by: Vec<String>,
     timing: Timing,
-    /// The matchers of every ancestor so far, as [`Route::id`] joins them
-    /// after its own.
     matchers: String,
 }
 
-/// The validated routes, under an implicit root that matches everything and
-/// has no receiver.
+/// The validated routes, under an implicit root that matches all and has no receiver.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RouteTree {
     routes: Vec<Route>,
 }
 
 impl RouteTree {
-    /// Validates `defs` against the receiver `names` and resolves what each
-    /// route inherits.
+    /// Validates `defs` against the receiver `names` and resolves inheritance.
     ///
     /// # Errors
     ///
-    /// The [`AlertingError`] of the first route that has no receiver, names
-    /// one that does not exist, uses an invalid label name, or sets a timing
-    /// under 1s or a `repeat` shorter than its `group_interval`.
+    /// The [`AlertingError`] of the first invalid route.
     pub fn new(defs: Vec<RouteDef>, names: &BTreeSet<&str>) -> Result<Self, AlertingError> {
         let root = Inherited {
             receiver: None,
@@ -293,8 +251,7 @@ impl RouteTree {
         &self.routes
     }
 
-    /// The routes that handle an alert with `labels`, in tree order; empty
-    /// when none matches.
+    /// The routes that handle an alert with `labels`, in tree order.
     #[must_use]
     pub fn matches(&self, labels: &Labels) -> Vec<&Route> {
         let mut out = Vec::new();
@@ -302,13 +259,11 @@ impl RouteTree {
         out
     }
 
-    /// The route whose [`Route::path`] is `path`, at any depth.
     pub(crate) fn by_path(&self, path: &str) -> Option<&Route> {
         find(&self.routes, path)
     }
 }
 
-/// [`RouteTree::by_path`] over `routes`.
 fn find<'a>(routes: &'a [Route], path: &str) -> Option<&'a Route> {
     for route in routes {
         if route.path() == path {
@@ -321,8 +276,7 @@ fn find<'a>(routes: &'a [Route], path: &str) -> Option<&'a Route> {
     None
 }
 
-/// Adds the routes under `routes` that handle `labels` to `out`; whether
-/// any of `routes` matched.
+/// Pushes the routes under `routes` that handle `labels`; whether any matched.
 fn walk<'a>(routes: &'a [Route], labels: &Labels, out: &mut Vec<&'a Route>) -> bool {
     let mut matched = false;
     for route in routes {
@@ -401,10 +355,7 @@ fn build_one(
     Ok(Route { path, id, matchers, receiver, group_by, timing, continues: def.continues, routes })
 }
 
-/// The matchers that identify a route: `ancestors`, the chain so far, then
-/// `own` sorted and without repeats, joined with `/`; empty when there are
-/// none. A route thus reads the same however its matchers are written or
-/// ordered.
+/// `ancestors`, then `own` sorted and deduplicated, joined with `/`.
 fn chain(ancestors: &str, own: &[Matcher]) -> String {
     let mut own: Vec<&Matcher> = own.iter().collect();
     own.sort();
@@ -463,7 +414,6 @@ mod tests {
         RouteTree::new(file.route, &RECEIVERS.into_iter().collect()).map_err(|e| e.to_string())
     }
 
-    /// A tree exercising nesting, `continue`, `!=` and a default route.
     const TREE: &str = r#"
 [[route]]
 match = { env = "prod" }
@@ -487,19 +437,12 @@ receiver = "default"
         let tree = tree(TREE).unwrap();
         type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
         let cases: [Case<'_>; 7] = [
-            // prod continues into the next routes; core handles it itself
-            // because its child excludes prod.
             (&[("env", "prod"), ("team", "core"), ("kind", "tcp")], &["1", "2"]),
-            // prod, not core: continues past 1 and 2 to the default.
             (&[("env", "prod"), ("team", "web")], &["1", "3"]),
-            // core over tcp outside prod: the child wins over its parent.
             (&[("env", "dev"), ("team", "core"), ("kind", "tcp")], &["2.1"]),
-            // a missing env is "", which is not "prod".
             (&[("team", "core"), ("kind", "tcp")], &["2.1"]),
             (&[("team", "core"), ("kind", "http")], &["2"]),
-            // first match wins: core stops before the default.
             (&[("team", "core")], &["2"]),
-            // nothing else matches: the default route.
             (&[], &["3"]),
         ];
         for (alert, expected) in cases {
@@ -533,8 +476,6 @@ receiver = \"pager\"",
             ids(&tree.routes, &mut out);
             out
         };
-        // In tree order: 1, 2, 2.1, 3. A child's own matchers come sorted
-        // after its parent's.
         assert_eq!(
             ids(&tree(TREE).unwrap()),
             [
@@ -544,8 +485,6 @@ receiver = \"pager\"",
                 ">default",
             ]
         );
-        // The same routes below one inserted above them, and with the two
-        // top ones swapped, keep their identities.
         let above = TREE.replace("[[route]]\nmatch = { env = \"prod\" }", "[[route]]\nmatch = { env = \"staging\" }\nreceiver = \"default\"\ncontinue = true\n\n[[route]]\nmatch = { env = \"prod\" }");
         assert_eq!(
             ids(&tree(&above).unwrap())[1..],
@@ -556,7 +495,6 @@ receiver = \"pager\"",
                 ">default",
             ]
         );
-        // However its matchers are written or ordered.
         let table =
             tree("[[route]]\nmatch = { a = \"1\", b = \"2\" }\nreceiver = \"pager\"").unwrap();
         let list = tree(
@@ -564,7 +502,6 @@ receiver = \"pager\"",
         )
         .unwrap();
         assert_eq!(table.routes()[0].id(), list.routes()[0].id());
-        // But not when it matches or sends differently.
         let elsewhere =
             tree("[[route]]\nmatch = { a = \"1\", b = \"2\" }\nreceiver = \"db\"").unwrap();
         assert_ne!(table.routes()[0].id(), elsewhere.routes()[0].id());

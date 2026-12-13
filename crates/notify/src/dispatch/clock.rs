@@ -9,16 +9,8 @@ use crate::group::later;
 
 /// The dispatcher's wall-clock time.
 ///
-/// [`Clock::system`] reads the system's wall clock on every call, so it
-/// follows NTP steps and time lost while the host was suspended.
-/// [`Clock::starting_at`] reads a fixed origin plus however far tokio's
-/// clock has moved since, so under a paused tokio clock it moves only when
-/// tokio's does; it is meant for tests.
-///
-/// Deadlines are tokio (monotonic) instants, computed from the wall-clock
-/// distance at the moment they are set. A wall-clock step while the
-/// dispatcher sleeps towards one moves the wake-up by the step; the next
-/// wake-up reads the clock again, so the error does not accumulate.
+/// Deadlines are tokio instants set from the wall-clock distance, so a clock
+/// step moves one wake-up but the error does not accumulate.
 #[derive(Debug, Clone, Copy)]
 pub struct Clock(Source);
 
@@ -50,16 +42,14 @@ impl Clock {
         }
     }
 
-    /// The tokio instant at which the clock reads `at`; now for a time in
-    /// the past.
+    /// The tokio instant at which the clock reads `at`; now for a past time.
     pub(super) fn instant(&self, at: Timestamp) -> Instant {
         let ahead = Duration::try_from(at.duration_since(self.now())).unwrap_or_default();
         deadline(Instant::now(), ahead)
     }
 }
 
-/// The instant `ahead` of `now`; a year ahead when that is past the latest
-/// instant the platform can hold, and `now` when even that is.
+/// `now + ahead`, capped at a year past `now`, or `now` when even that overflows.
 pub(super) fn deadline(now: Instant, ahead: Duration) -> Instant {
     now.checked_add(ahead)
         .or_else(|| now.checked_add(Duration::from_hours(24 * 365)))

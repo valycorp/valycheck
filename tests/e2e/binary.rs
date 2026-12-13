@@ -11,7 +11,6 @@ use crate::{
     harness::{PASSWORD, Sandbox, Valycheck, beats, eventually, get, login, monitor, set_password},
 };
 
-/// The example `valycheck.toml` committed at `examples/`.
 fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/valycheck.toml")
 }
@@ -28,21 +27,18 @@ fn the_example_config_passes_check_config() {
     assert!(stdout.contains("receivers = chat, oncall-mail\n"), "{stdout}");
 }
 
-/// The table at `key` in `table`.
 fn table<'a>(parent: &'a mut toml::Table, key: &str) -> &'a mut toml::Table {
     parent.get_mut(key).expect(key).as_table_mut().expect("a table")
 }
 
-/// `url` addressed to `authority` instead: the scheme and the path with its
-/// query kept, the host, the port and any user info dropped.
+/// `url` with its host, port and user info replaced by `authority`.
 fn readdressed(url: &str, authority: &str) -> String {
     let (scheme, rest) = url.split_once("://").expect("an absolute url");
     let path = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len())).1;
     format!("{scheme}://{authority}{path}")
 }
 
-/// The check `kind`'s options connected to the loopback port `refused`, which
-/// nothing listens on, or, for Docker, to the socket `docker_host`.
+/// The check `kind`'s options pointed at the refused port, or for Docker at `docker_host`.
 fn sandboxed_check(kind: &str, check: &mut toml::Table, refused: u16, docker_host: &str) {
     let local = format!("127.0.0.1:{refused}");
     match kind {
@@ -69,7 +65,6 @@ fn sandboxed_check(kind: &str, check: &mut toml::Table, refused: u16, docker_hos
     }
 }
 
-/// Every `url` directly under a table of `parent` addressed to `local`.
 fn local_urls(parent: &mut toml::Table, local: &str) {
     let urls: Vec<(String, String)> = parent
         .iter()
@@ -83,11 +78,8 @@ fn local_urls(parent: &mut toml::Table, local: &str) {
     }
 }
 
-/// The example config for the sandbox: as shipped, with every host a
-/// loopback one, so nothing leaves the machine whatever the network and
-/// whatever else runs on the host. The checks, the SMTP server and the
-/// receivers' webhooks connect to `refused`, a port nothing listens on; the
-/// Docker check asks the temporary socket `docker_host`.
+/// The example config with every host loopback, so nothing leaves the machine: connections
+/// go to `refused`, a port nothing listens on, and Docker to `docker_host`.
 fn sandboxed_example(refused: u16, docker_host: &str) -> String {
     let local = format!("127.0.0.1:{refused}");
     let text = fs::read_to_string(example()).unwrap();

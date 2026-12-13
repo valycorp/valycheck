@@ -1,5 +1,4 @@
-//! Handler tests for the TOTP second factor: enrolment, the login code
-//! step, wrong codes, replays, recovery codes and rate limiting.
+//! Handler tests for the TOTP second factor.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,14 +36,12 @@ fn wrong_code(secret: &Secret) -> String {
 }
 
 impl App {
-    /// An admin with TOTP on (no step used yet) and one recovery code.
     async fn with_totp() -> Self {
         let app = Self::with_admin(AuthConfig::default()).await;
         assert!(app.store.enable_totp(KEY, 0, &[recovery_hash(RECOVERY)]).await.unwrap());
         app
     }
 
-    /// The right password: the session cookie awaiting a code.
     async fn password_step(&self) -> String {
         let response = self.login(PASSWORD).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -61,7 +58,6 @@ impl App {
 async fn a_right_password_then_a_right_code_logs_in() {
     let app = App::with_totp().await;
     let pending = app.password_step().await;
-    // The password alone is not a login.
     let response = app.get("/", Some(&pending)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/login");
@@ -168,7 +164,6 @@ async fn a_code_is_checked_against_the_clock_at_a_step_boundary() {
     let app = App::with_totp().await;
     let ahead = code(&key(), STEP + 1);
 
-    // A second before the boundary the code is two steps ahead.
     app.clock.set(before);
     let pending = app.password_step().await;
     let response = app.submit_code(&pending, &ahead).await;
@@ -193,7 +188,6 @@ async fn the_code_step_needs_the_password_first() {
     assert_eq!(app.store.totp().await.unwrap().unwrap().last_step, 0, "the code was not used");
 }
 
-/// The value of `secret=` in the page's setup URI.
 fn enrolled_key(page: &str) -> Secret {
     let encoded = page.split("secret=").nth(1).unwrap().split('&').next().unwrap();
     Secret::from_base32(encoded).unwrap()
@@ -242,11 +236,9 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     let stored = app.store.totp().await.unwrap().unwrap();
     assert_eq!(stored.secret.expose(), secret.as_bytes());
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 10);
-    // Still logged in, and the page says it is on.
     let page = body(app.get("/account", Some(&cookie)).await).await;
     assert!(page.contains("10 recovery codes left"), "{page}");
 
-    // The confirming code cannot log in again.
     let response = app.post("/account/totp/disable", &right, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let recovery = format!("code={}", codes.first().unwrap());
@@ -255,7 +247,6 @@ async fn enrol_confirm_and_disable_from_the_account_page() {
     assert!(app.store.totp().await.unwrap().is_none());
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 0);
 
-    // Off again: the password alone logs in.
     assert_eq!(location(&app.login(PASSWORD).await), "/");
 }
 
@@ -283,7 +274,6 @@ async fn regenerating_recovery_codes_replaces_the_old_ones() {
     assert_eq!(app.store.recovery_codes_left().await.unwrap(), 10);
     assert_eq!(app.store.totp().await.unwrap().unwrap().secret.expose(), KEY, "still on, same key");
 
-    // The old code no longer logs in; a new one does.
     let pending = app.password_step().await;
     let response = app.submit_code(&pending, RECOVERY).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

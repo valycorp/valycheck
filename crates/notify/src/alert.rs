@@ -9,8 +9,7 @@ use valycheck_core::{Health, Labels, Monitor, Transition};
 /// The `alertname` of a monitor that is down.
 pub const ALERTNAME_DOWN: &str = "MonitorDown";
 
-/// Free-form text about an alert, such as its `summary`; not part of its
-/// identity.
+/// Free-form text about an alert, such as its `summary`; not part of its identity.
 pub type Annotations = BTreeMap<String, String>;
 
 /// Whether an alert is still going on.
@@ -32,11 +31,7 @@ pub enum Change {
 }
 
 impl Change {
-    /// The change `transition` makes, if any.
-    ///
-    /// Only down matters: a transition to [`Health::Down`] fires and one
-    /// from it resolves. Up to pending and pending back to up change nothing,
-    /// so a monitor that recovers while retrying notifies nobody.
+    /// The change `transition` makes: into [`Health::Down`] fires, out of it resolves.
     #[must_use]
     pub const fn of(transition: &Transition) -> Option<Self> {
         match (transition.from, transition.to) {
@@ -48,19 +43,9 @@ impl Change {
     }
 }
 
-/// An alert's identity: a hash of its labels, stable across restarts and
-/// releases.
+/// An alert's identity: a hash of its labels, stable across restarts and releases.
 ///
-/// It is Prometheus' and Alertmanager's label-set fingerprint: 64-bit
-/// FNV-1a over each label in name order, as the name, a `0xff` byte, the
-/// value and another `0xff`. FNV-1a is fixed by its spec (no random keys,
-/// unlike std's `SipHash` behind `DefaultHasher`, whose output may change
-/// between Rust releases), needs no dependency, and is fast for a few short
-/// strings; `0xff` never occurs in UTF-8, so no two label sets share an
-/// input. Collisions are possible in principle but irrelevant at the scale
-/// of one instance's monitors. Matching Alertmanager means an alert sent to
-/// it, or to a webhook consumer, shows the fingerprint those tools compute.
-/// Printed as 16 hex digits, as Alertmanager prints it.
+/// Prometheus' and Alertmanager's FNV-1a label-set fingerprint, so tools fed these alerts agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint(u64);
 
@@ -95,7 +80,6 @@ impl Fingerprint {
         self.0
     }
 
-    /// A fingerprint read back from storage.
     pub(crate) const fn from_stored(hash: u64) -> Self {
         Self(hash)
     }
@@ -107,11 +91,7 @@ impl fmt::Display for Fingerprint {
     }
 }
 
-/// The labels of `monitor`'s alerts: its own labels plus `alertname`,
-/// `monitor` (its name) and `kind` (its check kind, as in the config).
-///
-/// The reserved names win over a monitor label of the same name; the config
-/// rejects such labels anyway ([`valycheck_core::RESERVED_LABELS`]).
+/// The labels of `monitor`'s alerts: its own plus the reserved `alertname`, `monitor` and `kind`.
 #[must_use]
 pub fn alert_labels(monitor: &Monitor) -> Labels {
     let mut labels = monitor.labels().clone();
@@ -123,12 +103,7 @@ pub fn alert_labels(monitor: &Monitor) -> Labels {
     labels
 }
 
-/// One alert: a monitor down from `started_at`, until `ended_at` once
-/// resolved.
-///
-/// The fingerprint is computed from the labels when the alert is built, and
-/// the state and end time change together in [`Alert::resolve`], so neither
-/// can drift from the other.
+/// One alert: a monitor down from `started_at`, until `ended_at` once resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alert {
     labels: Labels,
@@ -139,8 +114,7 @@ pub struct Alert {
 }
 
 impl Alert {
-    /// A firing alert for `monitor`, down since `at`, with a `summary`
-    /// annotation.
+    /// A firing alert for `monitor`, down since `at`, with a `summary` annotation.
     #[must_use]
     pub fn firing(monitor: &Monitor, at: Timestamp) -> Self {
         let labels = alert_labels(monitor);
@@ -154,8 +128,7 @@ impl Alert {
         }
     }
 
-    /// An alert read back from storage. The fingerprint is computed from
-    /// the labels again, never trusted from the row.
+    /// An alert read back from storage; the fingerprint is recomputed, never trusted.
     pub(crate) fn restore(
         labels: Labels,
         annotations: Annotations,
@@ -171,12 +144,7 @@ impl Alert {
         }
     }
 
-    /// Ends the alert at `at` (or at its start, if `at` is earlier). A
-    /// resolved alert keeps its first end time.
-    ///
-    /// Besides a transition out of down, the caller resolves an open alert
-    /// when its monitor enters maintenance, is paused or is removed, since
-    /// none of those emits a transition.
+    /// Ends the alert at `at` (not before its start); a resolved alert keeps its first end.
     pub fn resolve(&mut self, at: Timestamp) {
         if self.ended_at.is_none() {
             self.ended_at = Some(at.max(self.started_at));
@@ -231,11 +199,6 @@ impl Alert {
 }
 
 /// The alert `transition` produces for `monitor`, given its `open` alert.
-///
-/// - A transition to down fires a new alert, unless one is already firing.
-/// - A transition from down resolves the open alert; with none open there
-///   is nothing to resolve.
-/// - Any other transition produces nothing.
 #[must_use]
 pub fn on_transition(
     monitor: &Monitor,
@@ -282,9 +245,7 @@ check = { tcp = { host = "api", port = 443 } }
 
     #[test]
     fn fingerprint_is_stable_across_restarts() {
-        // A constant, not a value computed in this process: a change to the
-        // hash, the label set or their order fails here, not in production
-        // as a flood of duplicate notifications after an upgrade.
+        // A constant: a hash change fails here, not as duplicate notifications after an upgrade.
         let alert = Alert::firing(&monitor(), at(0));
         assert_eq!(alert.fingerprint().to_string(), "05c5f7a45da7a9a5");
         assert_eq!(alert.fingerprint(), Fingerprint::of(alert.labels()));
@@ -380,7 +341,6 @@ check = { tcp = { host = "api", port = 443 } }
 
     #[test]
     fn a_recovery_while_pending_never_notifies() {
-        // Drive the real state machine: up, one failure (pending), pass.
         let m = monitor();
         let fail = Outcome {
             verdict: Verdict::Down { reason: "refused".to_owned() },

@@ -1,14 +1,4 @@
-//! Alert groups: which alerts are notified together, and when.
-//!
-//! This is the clock-free half of the dispatcher, following Alertmanager's
-//! aggregation groups. Every route that handles an alert puts it into the
-//! group named by the route and the alert's values of the route's
-//! `group_by` labels. A new group is first flushed `group_wait` after it
-//! starts, and then every `group_interval`. At each flush [`needs_update`]
-//! compares the group with the last notification its receiver got and says
-//! whether to send: when an alert started firing or resolved since, or when
-//! nothing changed but `repeat` has passed. After a successful flush the
-//! resolved alerts leave the group, and a group with no alert left is gone.
+//! Alert groups: which alerts are notified together and when (Alertmanager's aggregation groups).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,32 +10,19 @@ use valycheck_core::Labels;
 use crate::matcher::write_quoted;
 use crate::{Alert, AlertState, Annotations, Fingerprint, Route, RouteTree};
 
-/// The group key of a test notification ([`Notification::test`]).
-///
-/// It is sent and logged under it. A real group key ends in `:{...}`, so
-/// it never reads `test`, and a log row with nothing firing never counts as
-/// a group's last send.
+/// The group key of a test notification; real keys end in `:{...}`, so never match it.
 pub const TEST_GROUP_KEY: &str = "test";
 
 /// The `alertname` of a test notification's one alert.
 pub const TEST_ALERTNAME: &str = "TestNotification";
 
-/// Which group an alert is in: its route and the alert's values of the
-/// route's `group_by` labels.
+/// Which group an alert is in: its route and the alert's `group_by` label values.
 ///
-/// The route's part is what it matches (its matchers and each ancestor's,
-/// joined with `/`) then `>` and its receiver, so the key reads
-/// `team="core">pager:{alertname="MonitorDown"}`, or `>pager:{...}` for a
-/// route with no matchers above it. It stays the same across restarts and
-/// reloads and when routes are inserted or reordered, since it depends on
-/// no route's position. Values are quoted by the crate's own escaping
-/// (`matcher::write_quoted`), never by `{:?}`, whose output follows the
-/// toolchain's Unicode tables.
+/// Independent of route position, and quoted by `write_quoted`, not toolchain-dependent `{:?}`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupKey(String);
 
 impl GroupKey {
-    /// The key of `labels`' group under `route`, and the group labels.
     fn of(route: &Route, labels: &Labels) -> (Self, Labels) {
         let grouped: Labels = route
             .group_by()
@@ -66,7 +43,6 @@ impl GroupKey {
         (Self(key), grouped)
     }
 
-    /// A key read back from storage.
     pub(crate) const fn from_stored(key: String) -> Self {
         Self(key)
     }
@@ -98,10 +74,7 @@ pub struct Notification {
 }
 
 impl Notification {
-    /// A test notification for `receiver`, as the receivers page's "send
-    /// test" button sends it: one firing alert named [`TEST_ALERTNAME`],
-    /// started `at`, alone in the group [`TEST_GROUP_KEY`]. It belongs to
-    /// no monitor, so it is never stored as an alert.
+    /// A test notification for `receiver`: one firing [`TEST_ALERTNAME`] alert, never stored.
     #[must_use]
     pub fn test(receiver: impl Into<String>, at: Timestamp) -> Self {
         let labels = Labels::from([("alertname".to_owned(), TEST_ALERTNAME.to_owned())]);
@@ -143,15 +116,7 @@ pub struct SendLog {
     pub error: Option<String>,
 }
 
-/// Whether a group whose alerts are `firing` and `resolved` now should be
-/// notified, given the receiver's `last` successful notification about it.
-///
-/// Alertmanager's rule: a group never notified is notified once something
-/// fires; one with a new firing alert is notified; one with nothing firing
-/// is notified only when the last notification still said firing (alerts
-/// that fired and resolved in between are news to nobody); one with a newly
-/// resolved alert is notified; otherwise only once `repeat` has passed since
-/// the last notification.
+/// Whether a group should be notified, given the receiver's `last` successful notification.
 #[must_use]
 pub fn needs_update(
     last: Option<&SendLog>,
@@ -175,7 +140,6 @@ pub fn needs_update(
     later(last.at, repeat) <= now
 }
 
-/// The receiver and key of every group `routes` put `alert` in.
 pub(crate) fn group_keys(routes: &RouteTree, alert: &Alert) -> Vec<(String, GroupKey)> {
     let labels = alert.labels();
     routes
@@ -190,23 +154,17 @@ pub(crate) fn later(at: Timestamp, by: Duration) -> Timestamp {
     at.checked_add(by).unwrap_or(Timestamp::MAX)
 }
 
-/// One group's state.
 #[derive(Debug, Clone)]
 struct Group {
     receiver: String,
     labels: Labels,
-    /// Its route's `group_interval`.
     interval: Duration,
     repeat: Duration,
     alerts: BTreeMap<Fingerprint, Alert>,
-    /// When it is flushed next.
     next: Timestamp,
-    /// Whether it was flushed at least once.
     flushed: bool,
 }
 
-/// A group ready to flush: the notification it would send and what that
-/// is compared with the log by.
 #[derive(Debug, Clone)]
 pub(crate) struct Batch {
     pub notification: Notification,
@@ -222,11 +180,7 @@ pub(crate) struct Groups {
 }
 
 impl Groups {
-    /// Adds `alert`, or its new state, to the group of every route that
-    /// handles it; an alert no route handles goes nowhere.
-    ///
-    /// A new group waits `group_wait` from the alert's start, so an alert
-    /// older than that (one restored after a restart) flushes at once.
+    /// Adds `alert` to every handling route's group; a new group waits `group_wait` from its start.
     pub fn insert(&mut self, routes: &RouteTree, alert: &Alert, now: Timestamp) {
         for route in routes.matches(alert.labels()) {
             let (key, labels) = GroupKey::of(route, alert.labels());
@@ -259,8 +213,7 @@ impl Groups {
         all.map(|(fp, alert)| (*fp, alert.clone())).collect()
     }
 
-    /// When the next group due is due among those of the receivers that are
-    /// not `busy` with a send, if any is.
+    /// When the next group of a receiver not `busy` sending is due.
     pub fn next_due(&self, busy: &BTreeSet<String>) -> Option<Timestamp> {
         self.groups.values().filter(|g| !busy.contains(&g.receiver)).map(|g| g.next).min()
     }
@@ -295,11 +248,7 @@ impl Groups {
         })
     }
 
-    /// Records that the group `key` was flushed at `now`: `done` when its
-    /// receiver has what it needs (sent, or nothing to send), and then the
-    /// resolved alerts among `told` leave it. Not done, the same alerts go
-    /// again next time. The next flush is `group_interval` away; a group
-    /// left empty is gone.
+    /// Records that group `key` was flushed at `now`; when `done`, its resolved `told` alerts go.
     pub fn flushed(
         &mut self,
         key: &GroupKey,
@@ -365,20 +314,14 @@ mod tests {
         let hour = Duration::from_hours(1);
         let now = at(600);
         let cases = [
-            // Never notified: only when something fires.
             (None, &[1][..], &[][..], true),
             (None, &[], &[1], false),
-            // A new firing alert.
             (Some(log(&[1], &[], 0)), &[1, 2], &[], true),
-            // Nothing changed, repeat not yet due.
             (Some(log(&[1], &[], 0)), &[1], &[], false),
-            // All resolved, and the receiver was told firing.
             (Some(log(&[1], &[], 0)), &[], &[1], true),
             // Fired and resolved in between: nobody was told.
             (Some(log(&[], &[1], 0)), &[], &[2], false),
-            // One of several resolved.
             (Some(log(&[1, 2], &[], 0)), &[1], &[2], true),
-            // Already told about that resolution.
             (Some(log(&[1], &[2], 0)), &[1], &[2], false),
         ];
         for (last, firing, resolved, expected) in cases {
@@ -482,8 +425,7 @@ mod tests {
         api.resolve(at(400));
         groups.insert(&tree, &api, at(400));
         let batch = groups.batch(&key).unwrap();
-        // Resolved after that batch was taken, as while its send ran: the
-        // receiver is not told about it, so it stays for the next flush.
+        // Resolved while its send ran: not told yet, so it stays for the next flush.
         web.resolve(at(450));
         groups.insert(&tree, &web, at(450));
         groups.flushed(&key, true, at(630), &batch.resolved);

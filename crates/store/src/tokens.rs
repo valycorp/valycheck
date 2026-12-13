@@ -1,8 +1,4 @@
-//! The API token repository.
-//!
-//! Tokens are stored by hash: the web crate makes the token, shows it once
-//! and hands the store only its SHA-256 (lowercase hex), which is also how a
-//! presented token is looked up.
+//! The API token repository; it holds only each token's SHA-256 (lowercase hex).
 
 use std::fmt;
 use std::str::FromStr;
@@ -68,14 +64,11 @@ impl FromStr for Scope {
 /// A token to store.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NewToken {
-    /// What the token is for, as the admin named it.
     pub name: String,
     /// The SHA-256 of the token, as 64 lowercase hex digits.
     pub hash: String,
-    /// What it may be used for; at least one, which
-    /// [`Store::insert_token`] checks.
+    /// What it may be used for; at least one.
     pub scopes: Vec<Scope>,
-    /// When it was made.
     pub created_at: Timestamp,
 }
 
@@ -94,11 +87,8 @@ impl fmt::Debug for NewToken {
 /// A stored token, without its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiToken {
-    /// Its id, which revoking names.
     pub id: i64,
-    /// What it is for.
     pub name: String,
-    /// What it may be used for.
     pub scopes: Vec<Scope>,
     /// When it was made.
     pub created_at: Timestamp,
@@ -119,9 +109,7 @@ fn scopes_to_db(scopes: &[Scope]) -> Result<String> {
     json_to_db("scopes", &names)
 }
 
-/// A token's name or hash breaking a rule the `api_tokens` checks enforce.
-/// Checked before the insert, as a violated check cannot say which value it
-/// was about; the checks still refuse what slips past.
+/// Checked first, as a violated `api_tokens` check cannot name the value.
 fn check_rules(token: &NewToken) -> Result<()> {
     if blank(&token.name) {
         Err(Error::Invalid { what: "token name", reason: "is blank" })
@@ -132,19 +120,14 @@ fn check_rules(token: &NewToken) -> Result<()> {
     }
 }
 
-/// Whether `hash` is 64 lowercase hex digits, the shape of a SHA-256.
 fn is_sha256_hex(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The scope names in a stored `scopes` column.
 fn scope_names(scopes: &str) -> Result<Vec<String>> {
     json_from_db("scopes", scopes)
 }
 
-/// `SELECT <the columns decode reads> FROM api_tokens ` followed by `$rest`,
-/// as one string literal: the column list is written once, here, beside the
-/// decoder that reads the columns by name.
 macro_rules! select_tokens {
     ($rest:literal) => {
         concat!("SELECT id, name, scopes, created_at, last_used_at FROM api_tokens ", $rest)
@@ -179,13 +162,9 @@ fn decode(row: &impl Columns) -> Result<ApiToken> {
 
 impl Store {
     /// Stores `token` and returns its id.
-    ///
     /// # Errors
-    ///
-    /// [`Error::NoScopes`] when `scopes` is empty, [`Error::Invalid`] when
-    /// the name is blank or the hash is not 64 lowercase hex digits,
-    /// [`Error::HashTaken`] when another token is stored with the hash;
-    /// otherwise when the insert fails.
+    /// [`Error::NoScopes`], [`Error::Invalid`] for a blank name or malformed
+    /// hash, [`Error::HashTaken`] for a duplicate hash, or when the insert fails.
     pub async fn insert_token(&self, token: &NewToken) -> Result<i64> {
         self.bounded(async {
             if token.scopes.is_empty() {
@@ -216,9 +195,7 @@ impl Store {
     }
 
     /// Every token, the newest first.
-    ///
     /// # Errors
-    ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn tokens(&self) -> Result<Vec<ApiToken>> {
         self.bounded(async {
@@ -228,9 +205,7 @@ impl Store {
     }
 
     /// The token whose hash is `hash`, if any.
-    ///
     /// # Errors
-    ///
     /// When the query fails or the row no longer decodes.
     pub async fn token_by_hash(&self, hash: &str) -> Result<Option<ApiToken>> {
         self.bounded(async {
@@ -241,12 +216,9 @@ impl Store {
         }).await
     }
 
-    /// Records that the token `id` authenticated a request `at`, unless a
-    /// later use is recorded already: concurrent requests may finish out of
-    /// order.
-    ///
+    /// Records that token `id` authenticated a request `at`, unless a later
+    /// use is recorded already: concurrent requests may finish out of order.
     /// # Errors
-    ///
     /// When the update fails.
     pub async fn touch_token(&self, id: i64, at: Timestamp) -> Result<()> {
         self.bounded(async {
@@ -261,14 +233,11 @@ impl Store {
     }
 
     /// Whether any token may be used for `scope`.
-    ///
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn any_token_allows(&self, scope: Scope) -> Result<bool> {
         self.bounded(async {
-            // Read in Rust: the two backends take a JSON array apart differently,
-            // and the table holds a handful of rows.
+            // Filtered in Rust: the backends split JSON arrays differently; few rows.
             let sql = "SELECT id, scopes FROM api_tokens";
             with_pool!(self, pool => {
                 for row in &sqlx::query(sql).fetch_all(pool).await? {
@@ -285,11 +254,8 @@ impl Store {
         .await
     }
 
-    /// Deletes the token `id`, so it no longer authenticates; whether there
-    /// was one.
-    ///
+    /// Deletes the token `id`; whether there was one.
     /// # Errors
-    ///
     /// When the delete fails.
     pub async fn delete_token(&self, id: i64) -> Result<bool> {
         self.bounded(async {

@@ -32,7 +32,6 @@ const ORIGIN: &str = "http://valycheck.test";
 const USERNAME: &str = "admin";
 const PASSWORD: &str = "correct horse battery";
 
-/// A clock that follows the system's until a test pins it.
 #[derive(Debug, Default)]
 struct TestClock(Mutex<Option<SystemTime>>);
 
@@ -60,7 +59,6 @@ impl App {
         Self::build(config, |state| state).await
     }
 
-    /// An app over the state `setup` makes of the default one.
     async fn build(config: AuthConfig, setup: impl FnOnce(AppState) -> AppState) -> Self {
         let (state, dir) = state().await;
         let store = state.store;
@@ -70,13 +68,11 @@ impl App {
         Self { router: router(state), store, clock, _dir: dir }
     }
 
-    /// An app whose admin's hash uses the cheapest argon2id parameters, so
-    /// tests that log in stay fast in debug builds.
+    /// Cheapest argon2id parameters, so tests that log in stay fast in debug builds.
     async fn with_admin(config: AuthConfig) -> Self {
         Self::with_admin_in(Self::new(config).await).await
     }
 
-    /// `app` with the admin of [`App::with_admin`].
     async fn with_admin_in(app: Self) -> Self {
         let params = Params::new(Params::MIN_M_COST, 1, 1, None).unwrap();
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -94,12 +90,10 @@ impl App {
         self.send(with_cookie(Request::get(uri), cookie).body(Body::empty()).unwrap()).await
     }
 
-    /// A form post from one of valycheck's own pages: `Origin` matches `Host`.
     async fn post(&self, uri: &str, form: &str, cookie: Option<&str>) -> Response {
         self.send(form_post(uri, form, cookie)).await
     }
 
-    /// Sends every request at once and returns the statuses.
     async fn send_all(&self, requests: impl Iterator<Item = Request<Body>>) -> Vec<StatusCode> {
         let mut set = JoinSet::new();
         for request in requests {
@@ -112,7 +106,6 @@ impl App {
         self.post("/login", &format!("username={USERNAME}&password={password}"), None).await
     }
 
-    /// Logs in and returns the session cookie, as a `Cookie` header value.
     async fn session(&self) -> String {
         let response = self.login(PASSWORD).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -129,7 +122,6 @@ fn form_post(uri: &str, form: &str, cookie: Option<&str>) -> Request<Body> {
         .unwrap()
 }
 
-/// How many of `statuses` are `401`s, checking the rest are `429`s.
 fn refused_after_checking(statuses: &[StatusCode]) -> usize {
     for status in statuses {
         assert!(
@@ -186,11 +178,9 @@ async fn public_paths_need_no_login() {
         ("/healthz", StatusCode::OK),
         ("/assets/app.css", StatusCode::OK),
         ("/login", StatusCode::OK),
-        // Not routed yet: the fallback answers, not the guard.
         ("/push/token", StatusCode::NOT_FOUND),
         ("/metrics", StatusCode::OK),
         ("/metrics/monitors", StatusCode::OK),
-        // The admin exists, so the setup page is gone.
         ("/setup", StatusCode::NOT_FOUND),
     ] {
         assert_eq!(app.get(uri, None).await.status(), status, "{uri}");
@@ -210,7 +200,6 @@ async fn login_ok_sets_a_strict_secure_cookie_that_lets_requests_through() {
     }
 
     let cookie = session_cookie(response.headers());
-    // Past the guard: the monitor list, not a redirect.
     assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::OK);
     let again = app.get("/login", Some(&cookie)).await;
     assert_eq!(again.status(), StatusCode::SEE_OTHER);
@@ -312,7 +301,6 @@ fn the_client_is_the_peer_unless_the_peer_is_a_trusted_proxy() {
 
     // Off by default: the header is ignored, the peer is the client.
     assert_eq!(client_ip(Some(proxy), &forwarded("203.0.113.7"), &[]), Some(proxy));
-    // A trusted proxy names the client.
     assert_eq!(client_ip(Some(proxy), &forwarded("203.0.113.7"), &trusted), Some(client));
     assert_eq!(
         client_ip(Some(ip("::ffff:10.0.0.1")), &forwarded("203.0.113.7"), &trusted),
@@ -330,7 +318,6 @@ fn the_client_is_the_peer_unless_the_peer_is_a_trusted_proxy() {
         client_ip(Some(proxy), &forwarded("198.51.100.9, 203.0.113.7"), &trusted),
         Some(forged)
     );
-    // Nothing usable forwarded: the proxy itself.
     assert_eq!(client_ip(Some(proxy), &forwarded("unknown"), &trusted), Some(proxy));
     assert_eq!(client_ip(Some(proxy), &HeaderMap::new(), &trusted), Some(proxy));
     assert_eq!(client_ip(None, &forwarded("203.0.113.7"), &trusted), None);
@@ -390,7 +377,6 @@ async fn mutating_request_without_htmx_or_same_origin_is_rejected() {
         let response = app.send(request.body(Body::empty()).unwrap()).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin:?}");
     }
-    // The session survived every refused logout.
     assert_eq!(app.get("/", Some(&cookie)).await.status(), StatusCode::OK);
 
     let login = Request::post("/login")
@@ -399,7 +385,7 @@ async fn mutating_request_without_htmx_or_same_origin_is_rejected() {
         .unwrap();
     assert_eq!(app.send(login).await.status(), StatusCode::FORBIDDEN);
 
-    // Push clients are scripts: no CSRF check (the fallback answers).
+    // Push clients are scripts: no CSRF check.
     let push = Request::post("/push/token").body(Body::empty()).unwrap();
     assert_eq!(app.send(push).await.status(), StatusCode::NOT_FOUND);
 }
@@ -544,11 +530,8 @@ fn credentials_report_which_rule_they_break() {
     );
 }
 
-/// Moves time forward by `passed` for the session `cookie` names. The
-/// clock the session extension reads is the test's, so it is moved; the
-/// session's stored expiry is compared with the real clock by
-/// tower-sessions' store, which cannot be moved, so it is pulled back by as
-/// much instead.
+/// Moves time forward by `passed`: the test clock moves, and the session's stored
+/// expiry, compared with the real clock by the store, is pulled back as much.
 async fn pass_time(app: &App, cookie: &str, passed: Duration) {
     app.clock.set(app.clock.now().checked_add(passed).unwrap());
     let sessions = app.store.sessions();
@@ -564,10 +547,8 @@ async fn requests_extend_the_session_at_most_once_per_interval() {
     app.clock.set(SystemTime::UNIX_EPOCH + Duration::from_hours(500));
     let cookie = app.session().await;
 
-    // A request every half hour for ten hours. Each finds the admin signed
-    // in, and the session is saved, which sets the cookie again, only when
-    // an hour or more has passed since the last save: at the first request,
-    // which is the first after signing in, then every second one.
+    // A request every half hour for ten hours: the session is saved, setting the
+    // cookie again, only once an hour has passed since the last save.
     let mut saves = 0;
     for _ in 1..=20 {
         pass_time(&app, &cookie, Duration::from_mins(30)).await;
@@ -583,8 +564,7 @@ async fn the_session_lives_a_week_after_the_last_request_not_after_signing_in() 
     let app = App::with_admin(AuthConfig::default()).await;
     let cookie = app.session().await;
 
-    // A request every six days keeps the session for twelve, twice the week
-    // it would have lasted from the sign-in alone.
+    // A request every six days keeps the session for twelve.
     for _ in 0..2 {
         pass_time(&app, &cookie, Duration::from_hours(24 * 6)).await;
         let response = app.get("/", Some(&cookie)).await;

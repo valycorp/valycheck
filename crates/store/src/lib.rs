@@ -1,32 +1,9 @@
 //! Storage on SQLite (the default) or Postgres: migrations, repositories,
-//! retention and rollups.
-//!
-//! [`Store::open`] creates or opens a SQLite database file, turns on WAL and
-//! foreign keys, and runs the embedded migrations; [`Store::connect`] opens
-//! the [`Database`] the settings name, which may be a Postgres database
-//! instead, migrated from its own copy of the migrations. The repositories are
-//! methods on [`Store`]: monitors, beats, each monitor's current health,
-//! alerts and the notification log, the admin account and its TOTP second
-//! factor, the maintenance windows added in the web UI, and the API tokens;
-//! [`Store::sessions`] is the login session store, and [`Store::backup`]
-//! writes a consistent copy of a live SQLite database.
-//! The rollup and retention jobs ([`Store::roll_up`], [`Store::prune`]) and
-//! the chart query ([`Store::rollups`]) are methods too; scheduling them is
-//! the caller's job.
-//!
-//! Queries are checked at runtime (`sqlx::query`), not at compile time, so a
-//! build needs neither a database nor offline query data; the repository
-//! tests run every query against a migrated database of each backend instead.
-//! Both backends run the same SQL: it is written once, in the dialect both
-//! speak, with `$1`-style parameters, which both drivers bind by number.
-//! The private `with_pool!` macro compiles a method's body once per driver. Only the schema,
-//! the rollup jobs' locking, the session table and backups differ, and the
-//! code says where.
+//! retention and rollups. Queries are checked at runtime, and both backends
+//! run the same SQL, with `$1`-style parameters.
 #![forbid(unsafe_code)]
 
-/// Evaluates `$body` with `$pool` bound to `$store`'s pool, compiled once
-/// per backend: sqlx has no pool type both drivers share, so the same code
-/// is type-checked against each.
+/// Evaluates `$body` once per backend with `$pool` bound: sqlx pools share no type.
 macro_rules! with_pool {
     ($store:expr, $pool:ident => $body:expr) => {
         match &$store.pool {
@@ -36,10 +13,7 @@ macro_rules! with_pool {
     };
 }
 
-/// Defines store test cases that run on every backend. Each
-/// `async fn name(db) { ... }` becomes a case taking a [`test_support::TestDb`],
-/// a `#[tokio::test]` running it on SQLite (in a `sqlite` module), and an
-/// entry of the module's `SUITE`, which the crate's Postgres test runs.
+/// Defines store test cases run on SQLite and listed in `SUITE` for the Postgres test.
 #[cfg(test)]
 macro_rules! store_tests {
     ($( $(#[$attr:meta])* async fn $name:ident($db:ident) $body:block )+) => {
@@ -103,54 +77,30 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// How long a connection waits for another writer before giving up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long a Postgres statement waits for a lock (a row's, or the rollup
-/// jobs' advisory lock) before it fails: the Postgres counterpart of
-/// [`BUSY_TIMEOUT`]. Set as the session's `lock_timeout`.
+/// Postgres `lock_timeout`: the counterpart of [`BUSY_TIMEOUT`].
 const LOCK_TIMEOUT: Duration = BUSY_TIMEOUT;
 
-/// How long a Postgres statement may run before the server cancels it, so a
-/// slow query, or one stuck behind a server that is alive but stalled, fails
-/// the call instead of hanging it. Set as the session's `statement_timeout`;
-/// generous, as a rollup or prune over a large table is one statement.
-///
-/// The server enforces it, and has to send the cancellation back, so it
-/// cannot help when the server cannot be heard at all (a dropped route, an
-/// expired firewall or NAT entry, a host powered off): that is what the
-/// client-side [`ANSWER_WITHIN`] covers.
+/// Postgres `statement_timeout`, generous as a rollup or prune is one statement.
+/// Server-enforced, so a silent server needs [`ANSWER_WITHIN`] instead.
 const STATEMENT_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// How long a Postgres store call, or one statement of the rollup and
-/// retention jobs, waits for the database before failing with
-/// [`Error::NoAnswer`]: [`STATEMENT_TIMEOUT`] and a minute more, for the
-/// pool's connection wait (30 s at most) and the round trips around the
-/// statement. Enforced by the client, so it holds when the connection goes
-/// silent; the connection is then closed rather than reused. SQLite calls,
-/// on a local file with its own [`BUSY_TIMEOUT`], are not bounded this way;
-/// the migrations [`Store::connect`] runs have a bound of their own,
-/// [`MIGRATE_WITHIN`].
+/// Client-side bound on a Postgres call or job statement: [`STATEMENT_TIMEOUT`] plus a
+/// minute for the pool wait and round trips. A connection that hits it is closed.
 const ANSWER_WITHIN: Duration = STATEMENT_TIMEOUT.saturating_add(Duration::from_mins(1));
 
-/// How long the Postgres migrations [`Store::connect`] runs may take, all
-/// together, before the start fails with [`Error::NoAnswer`]: without it, a
-/// connection that goes silent mid-migration hangs the start, with nothing
-/// logged, for as long as the kernel keeps the socket. Enforced by the
-/// client, like [`ANSWER_WITHIN`], and far above it, as one migration may
-/// rewrite a large table. A start that fails here is restarted by its
-/// supervisor; a migration cut short is rolled back with its transaction.
+/// Client-side bound on all Postgres migrations at start, so a silent connection cannot
+/// hang it; far above [`ANSWER_WITHIN`] as one migration may rewrite a large table.
 const MIGRATE_WITHIN: Duration = Duration::from_mins(30);
 
 /// A handle to the database: a connection pool, cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Store {
     pool: Pool,
-    /// How long a Postgres call may wait for an answer: [`ANSWER_WITHIN`],
-    /// shorter in tests.
+    /// [`ANSWER_WITHIN`], shorter in tests.
     answer_within: Duration,
 }
 
-/// `call`, or [`Error::NoAnswer`] when it has not finished after `bound`.
-/// Dropping a call cut short drops its connection mid-query, which the
-/// pool's release ping then closes.
+/// `call`, or [`Error::NoAnswer`] after `bound`; the pool's release ping closes its connection.
 async fn within<T, E: Into<Error>>(
     bound: Duration,
     call: impl Future<Output = Result<T, E>>,
@@ -161,13 +111,11 @@ async fn within<T, E: Into<Error>>(
     }
 }
 
-/// Brings the Postgres schema on `pool` up to date, failing with
-/// [`Error::NoAnswer`] when the migrations have not finished after `bound`.
+/// Migrates the Postgres schema on `pool`, failing with [`Error::NoAnswer`] after `bound`.
 async fn migrate_postgres(pool: &PgPool, bound: Duration) -> Result<()> {
     within(bound, sqlx::migrate!("./migrations-postgres").run(pool)).await
 }
 
-/// The connection pool of the backend in use.
 #[derive(Debug, Clone)]
 enum Pool {
     Sqlite(SqlitePool),
@@ -175,14 +123,11 @@ enum Pool {
 }
 
 impl Store {
-    /// Opens `database`, creating a missing SQLite file (a Postgres database
-    /// must exist), and brings its schema up to date.
+    /// Opens `database`, creating a missing SQLite file, and migrates it.
     ///
     /// # Errors
     ///
-    /// When the database cannot be opened or reached, or a migration or the
-    /// rewrite of legacy JSON pointers fails. On Postgres, migrations that
-    /// have not finished after 30 minutes fail with [`Error::NoAnswer`].
+    /// When opening or migrating fails; on Postgres, [`Error::NoAnswer`] after 30 minutes.
     pub async fn connect(database: &Database) -> Result<Self> {
         match database {
             Database::Sqlite(path) => Self::open(path).await,
@@ -190,15 +135,10 @@ impl Store {
         }
     }
 
-    /// Opens the Postgres database at `url`, whose calls wait at most
-    /// `answer_within` for an answer, and brings its schema up to date.
     async fn connect_postgres(url: &PostgresUrl, answer_within: Duration) -> Result<Self> {
         let options = url.options()?;
         tracing::info!(database = %url, tls = ?options.get_ssl_mode(), "connecting to Postgres");
-        // sqlx pings a connection before taking it back, with no deadline,
-        // so one left silent by a call that timed out would hang there for
-        // good, holding its slot. Pinging first, within the bound, closes
-        // it instead.
+        // sqlx's release ping has no deadline; pinging within the bound closes a silent connection.
         let pool = PgPoolOptions::new()
             .after_release(move |conn, _| {
                 Box::pin(async move {
@@ -217,32 +157,24 @@ impl Store {
         Self::ready(Pool::Postgres(pool), answer_within).await
     }
 
-    /// Opens the SQLite database at `path`, creating it when missing, and
-    /// brings its schema up to date.
+    /// Opens the SQLite database at `path`, creating it when missing, and migrates it.
     ///
     /// # Errors
     ///
-    /// When the file cannot be opened, or a migration or the rewrite of legacy
-    /// JSON pointers fails.
+    /// When the file cannot be opened or a migration fails.
     pub async fn open(path: &Path) -> Result<Self> {
         Self::open_sqlite(path, true).await
     }
 
-    /// Opens the SQLite database at `path`, which must exist already, and
-    /// brings its schema up to date. Unlike [`Store::open`] it never creates
-    /// the file, so a database that is missing when it is opened is an error
-    /// rather than a new empty one.
+    /// Like [`Store::open`], but a missing file is an error rather than a new database.
     ///
     /// # Errors
     ///
-    /// When the file is missing or cannot be opened, or a migration or the
-    /// rewrite of legacy JSON pointers fails.
+    /// When the file is missing or cannot be opened, or a migration fails.
     pub async fn open_existing(path: &Path) -> Result<Self> {
         Self::open_sqlite(path, false).await
     }
 
-    /// Opens the SQLite database at `path`, creating it when missing only
-    /// when `create`, and brings its schema up to date.
     async fn open_sqlite(path: &Path, create: bool) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -256,9 +188,7 @@ impl Store {
         Self::ready(Pool::Sqlite(pool), ANSWER_WITHIN).await
     }
 
-    /// The store on `pool`, whose schema is up to date, once the data fixes
-    /// SQL migrations cannot express have run: the JSON pointers stored
-    /// before they were validated are rewritten.
+    /// Runs the data fixes SQL migrations cannot express (legacy JSON pointer rewrites).
     async fn ready(pool: Pool, answer_within: Duration) -> Result<Self> {
         let store = Self { pool, answer_within };
         let rewritten = store.rewrite_legacy_pointers().await?;
@@ -271,13 +201,8 @@ impl Store {
         Ok(store)
     }
 
-    /// `call`, failing with [`Error::NoAnswer`] when it runs on Postgres
-    /// and has no answer within [`ANSWER_WITHIN`]. Every store method that
-    /// queries wraps its body in it.
-    ///
-    /// `call` is boxed before the returned future is built: a body holding
-    /// a sqlx pool's `begin()` is about 25 KB, and stored inline it would
-    /// make every store method's future, and each of its callers', as large.
+    /// `call`, failing with [`Error::NoAnswer`] on Postgres after [`ANSWER_WITHIN`].
+    /// Boxed: a body holding a sqlx `begin()` is about 25 KB and would bloat every caller.
     fn bounded<T>(&self, call: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
         let call = Box::pin(call);
         async move {
@@ -305,7 +230,6 @@ mod tests {
     use super::*;
     use crate::test_support::{TestDb, assert_check_refuses, blob, execute, fresh};
 
-    /// Every case of the store suite, by module.
     fn suite() -> impl Iterator<Item = &'static (&'static str, test_support::Case)> {
         [
             SUITE,
@@ -343,10 +267,7 @@ mod tests {
         store.close().await;
     }
 
-    /// A Postgres call whose connection goes silent fails with
-    /// [`Error::NoAnswer`] once its bound is up, instead of hanging, and its
-    /// connection is closed rather than handed back to the pool. Run by the
-    /// crate's Postgres test.
+    /// A call on a silent Postgres connection fails after its bound and closes the connection.
     async fn a_call_on_a_silent_connection_fails_within_the_bound(db: &TestDb) {
         const BOUND: Duration = Duration::from_secs(1);
         let (url, silent) = db.fresh_behind_proxy().await.expect("a Postgres TestDb");
@@ -371,9 +292,7 @@ mod tests {
         }
     }
 
-    /// Postgres migrations whose connection goes silent fail with
-    /// [`Error::NoAnswer`] once their bound is up, instead of hanging the
-    /// start. Run by the crate's Postgres test.
+    /// Migrations on a silent Postgres connection fail with [`Error::NoAnswer`] after their bound.
     async fn migrations_on_a_silent_connection_fail_within_their_bound(db: &TestDb) {
         const BOUND: Duration = Duration::from_secs(1);
         let (url, silent) = db.fresh_behind_proxy().await.expect("a Postgres TestDb");
@@ -416,12 +335,8 @@ mod tests {
         "totp_recovery_codes",
     ];
 
-    /// A table's columns, a row its checks accept, and rows that each break
-    /// one check by differing from it in one value.
     type CheckCase = (&'static str, String, Vec<String>);
 
-    /// The [`CheckCase`]s of the auth tables, in an order each accepted row
-    /// can be written in.
     fn auth_check_cases(store: &Store) -> [CheckCase; 3] {
         let (key, short_key) = (blob(store, &[7; 16]), blob(store, &[7; 15]));
         let argon = "'$argon2id$v=19$x'";
@@ -449,8 +364,6 @@ mod tests {
         ]
     }
 
-    /// The [`CheckCase`]s of the other tables the store also checks in Rust
-    /// or writes JSON to; the alerts need a monitor `m`.
     fn check_cases() -> [CheckCase; 4] {
         let hash = "0".repeat(64);
         [
@@ -597,7 +510,6 @@ mod tests {
             assert_check_refuses(&store, &sql("   ", hash(1))).await;
             store.insert_token(&token(" x ", hash(1))).await.unwrap();
             execute(&store, &sql(" x ", hash(2))).await.unwrap();
-            // The hash is lowercase hex to both.
             let upper = "AB".repeat(32);
             assert_matches!(
                 store.insert_token(&token("t", upper.clone())).await,
@@ -624,9 +536,7 @@ mod tests {
         }
     }
 
-    /// 0012 rebuilds `admin`, and dropping the old table cascades to
-    /// `admin_totp`: the admin and its TOTP key survive it, and a hash the
-    /// old check took with an uppercase prefix is kept, in lowercase.
+    /// 0012 rebuilds `admin` (cascading to `admin_totp`); both survive, and an uppercase hash prefix is lowercased.
     #[tokio::test]
     async fn rebuilding_the_admin_table_keeps_the_admin_and_its_totp_key() {
         let dir = tempfile::tempdir().unwrap();

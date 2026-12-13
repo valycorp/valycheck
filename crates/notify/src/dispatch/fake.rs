@@ -1,5 +1,4 @@
-//! A fake [`AlertStore`] for the receivers' tests that run a real
-//! [`Dispatcher`](super::Dispatcher).
+//! A fake [`AlertStore`] for receiver tests that run a real dispatcher.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +9,6 @@ use valycheck_core::MonitorId;
 use super::AlertStore;
 use crate::{Alert, Fingerprint, SendLog};
 
-/// How long [`SendHistory::first`] waits for a send.
 const WAIT: Duration = Duration::from_secs(10);
 
 /// An [`AlertStore`] that keeps only the send log, and signals each send.
@@ -39,7 +37,6 @@ impl SendHistory {
         tokio::time::timeout(WAIT, first).await.expect("no send was logged")
     }
 
-    /// Every send logged so far.
     pub(crate) fn sends(&self) -> Vec<SendLog> {
         self.sends.lock().unwrap().clone()
     }

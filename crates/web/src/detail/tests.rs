@@ -76,18 +76,15 @@ async fn detail_shows_health_cert_charts_and_beats() {
         "{html}"
     );
     assert!(html.contains(r#"href="/monitors/my%20api/edit""#), "{html}");
-    // Status: the latest beat's.
     assert!(html.contains(r#"sse-swap="status""#), "{html}");
     assert!(html.contains(r#"<span class="badge badge-up">Up</span>"#), "{html}");
     assert!(html.contains("(in 30 days)"), "{html}");
-    // Charts: the default range, from the minutely rollups.
     assert!(html.contains(r#"aria-current="page">24h</a>"#), "{html}");
     assert!(html.contains(r#"hx-get="/monitors/my%20api/charts?range=7d""#), "{html}");
     assert!(html.contains("50.00%"), "{html}");
     assert!(html.contains("uptime-bars"), "{html}");
     assert!(html.contains("bar bar-degraded"), "{html}");
     assert!(html.contains("spark-"), "{html}");
-    // Beats, newest first, on the live first page.
     assert_eq!(rows(&html), 2, "{html}");
     assert!(html.contains(r#"<tbody sse-swap="beat" hx-swap="afterbegin">"#), "{html}");
     assert!(html.find("42 ms") < html.find("status 503 not in 2xx"), "{html}");
@@ -124,15 +121,13 @@ async fn range_switch_reads_rollups_only() {
     let api = monitor("api");
     store.insert_monitor(&api).await.unwrap();
     let now = Timestamp::now();
-    // Ten passing checks three hours ago, rolled up, their raw beats then
-    // pruned: only the rollups know them.
+    // Ten passing checks rolled up, raw beats then pruned: only the rollups know them.
     for minute in 0..10 {
         let at = ago(now, 3 * 3600 - minute * 60);
         store.append_beat(&beat(&api, at, Verdict::Up, Health::Up, 100)).await.unwrap();
     }
     store.roll_up(now).await.unwrap();
     store.prune(now, Duration::ZERO).await.unwrap();
-    // A failure just now is raw only: not rolled up yet.
     let down = Verdict::Down { reason: "refused".to_owned() };
     store.append_beat(&beat(&api, ago(now, 60), down, Health::Down, 5)).await.unwrap();
 
@@ -150,14 +145,12 @@ async fn range_switch_reads_rollups_only() {
         assert!(!html.contains("bar bar-down"), "{range}: raw beats are not read: {html}");
         assert!(html.contains("100 ms"), "{range}: {html}");
     }
-    // The bar counts of each range.
     let (_, day) = get(&state, "/monitors/api/charts?range=24h").await;
     let (_, week) = get(&state, "/monitors/api/charts?range=7d").await;
     let (_, month) = get(&state, "/monitors/api/charts?range=30d").await;
     assert_eq!(day.matches("<rect ").count(), 96);
     assert_eq!(week.matches("<rect ").count(), 84);
     assert_eq!(month.matches("<rect ").count(), 90);
-    // An unknown range is the default one.
     let (_, html) = get(&state, "/monitors/api/charts?range=1y").await;
     assert!(html.contains(r#"aria-current="page">24h</a>"#), "{html}");
     // The beats table reads raw beats: only the recent one is left.

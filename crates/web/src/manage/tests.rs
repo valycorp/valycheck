@@ -20,7 +20,6 @@ const ORIGIN: &str = "http://valycheck.test";
 const PASSWORD: &str = "correct horse battery";
 const BASE_URL: &str = "https://status.example.com/";
 
-/// A scheduler call the handlers made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
     Add(MonitorId),
@@ -95,7 +94,6 @@ struct App {
 }
 
 impl App {
-    /// The app with an admin logged in, a recording control and a base URL.
     async fn new() -> Self {
         let (state, dir) = state().await;
         let store = state.store.clone();
@@ -142,8 +140,7 @@ impl App {
         self.post(uri, &encode(fields)).await
     }
 
-    /// Runs `sql` on the database as it is, past the store's own checks,
-    /// as a hand edit or an older version would write a row.
+    /// Runs `sql` past the store's own checks, as a hand edit would.
     async fn execute(&self, sql: &'static str) {
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(self.dir.path().join("valycheck.db"));
@@ -158,7 +155,6 @@ impl App {
         monitors.remove(0)
     }
 
-    /// A file monitor named `name`, as the scheduler's config sync stores it.
     async fn file_monitor(&self, name: &str) -> Monitor {
         let check = r#"[[monitor]]
 name = "NAME"
@@ -176,7 +172,6 @@ check = { tcp = { host = "db", port = 5432 } }
     }
 }
 
-/// `fields` as an `application/x-www-form-urlencoded` body.
 fn encode(fields: &[(&str, &str)]) -> String {
     let escape = |text: &str| {
         text.bytes()
@@ -380,12 +375,10 @@ async fn invalid_forms_are_shown_again_with_the_error_and_store_nothing() {
         }
         let response = app.post_fields("/monitors/new", &fields).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{message}");
-        // What was typed, credentials included, is not kept by the browser.
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store", "{message}");
         let html = body(response).await;
         let escaped = message.replace('<', "&lt;");
         assert!(html.contains(&escaped), "{message}: {html}");
-        // The form comes back as typed.
         assert!(
             html.contains("value=\"https://example.com/health\"") || message.starts_with("URL")
         );
@@ -570,7 +563,6 @@ async fn changes_need_a_same_origin_request_and_a_login() {
     assert_eq!(app.store.monitors().await.unwrap(), []);
 }
 
-/// The page a stored change gets when the scheduler has stopped.
 const STOPPED: &str = "The change is saved, but the scheduler is not running";
 
 #[tokio::test]
@@ -654,7 +646,6 @@ async fn a_name_the_store_refuses_is_a_form_error() {
     let error = super::store_failed(cause).unwrap();
     assert_eq!(error.0, "Name: another monitor is called `web`.");
 
-    // Any other failure is a logged 500.
     let (_guard, logs) = capture_logs();
     let cause = valycheck_store::Error::Unsupported("the test failure");
     let failure = super::store_failed(cause).unwrap_err();

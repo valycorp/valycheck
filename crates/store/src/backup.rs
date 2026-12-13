@@ -16,32 +16,17 @@ use crate::{Error, Pool, Result, Store};
 const NOT_POSTGRES: &str = "backups with VACUUM INTO are for the SQLite store only; \
                             back up a Postgres store with pg_dump";
 
-/// How many names [`reserve_partial`] tries before giving up.
 const PARTIAL_ATTEMPTS: u32 = 16;
 
 impl Store {
-    /// Writes a consistent copy of the database to `dest`, which must not
-    /// exist yet.
+    /// Writes a consistent copy of the database to `dest`, which must not exist.
     ///
-    /// The copy is made with `VACUUM INTO` inside one read transaction, so
-    /// writers keep going while it runs and the copy is the database as of
-    /// its start. It is written beside `dest` under a name of its own
-    /// ending in `.partial`, reserved by creating it exclusively, and linked
-    /// into place once complete, so `dest` never holds half a backup, a file
-    /// that appears at `dest` during the copy is never replaced, and two
-    /// backups to one `dest` never touch each other's copy. A `.partial`
-    /// file left by an interrupted run is left alone; this run's own is
-    /// removed on every exit, and when that removal fails it is logged with
-    /// its path.
-    ///
+    /// The copy goes to an exclusively created `.partial` file beside `dest` and
+    /// is hard-linked into place once complete, so `dest` never holds half a
+    /// backup and is never replaced.
     /// # Errors
-    ///
-    /// [`Error::Backup`] when `dest` exists (also when it appeared during
-    /// the copy), is not valid UTF-8 (SQLite takes the name as text), or
-    /// cannot be written or linked, which needs a file system with hard
-    /// links; [`Error::Db`] when SQLite fails the copy;
-    /// [`Error::Unsupported`] on Postgres, which is backed up with its own
-    /// tools (`pg_dump`).
+    /// [`Error::Backup`] when `dest` exists, is not UTF-8, or cannot be written
+    /// or linked; [`Error::Db`] when SQLite fails; [`Error::Unsupported`] on Postgres.
     pub async fn backup(&self, dest: &Path) -> Result<()> {
         let Pool::Sqlite(pool) = &self.pool else {
             return Err(Error::Unsupported(NOT_POSTGRES));
@@ -51,9 +36,6 @@ impl Store {
         if fs::try_exists(dest).await.map_err(fail)? {
             return Err(fail(io::Error::new(io::ErrorKind::AlreadyExists, "file exists")));
         }
-        // `partial` owns the file from here: it is removed when `partial` is
-        // dropped, on every exit below, by a panic, or by the future being
-        // dropped mid-copy.
         let partial = reserve_partial(dest).await.map_err(fail)?;
         let Some(name) = partial.as_ref().to_str() else {
             return Err(fail(io::Error::new(io::ErrorKind::InvalidInput, "path is not UTF-8")));
@@ -63,9 +45,8 @@ impl Store {
     }
 }
 
-/// The reserved `.partial` file of a backup, from [`reserve_partial`] until
-/// its copy is linked into place. Dropping it removes the file, whatever
-/// drops it: a return, a `?`, a panic, or the backup's future being dropped.
+/// A reserved `.partial` file; dropping it removes the file, including on panic
+/// or when the backup's future is dropped.
 #[derive(Debug, PartialEq, Eq)]
 struct Partial(PathBuf);
 
@@ -76,16 +57,12 @@ impl AsRef<Path> for Partial {
 }
 
 impl Partial {
-    /// Links the finished copy to `dest`. Linking fails with
-    /// `AlreadyExists` when `dest` exists, where a rename would replace it;
-    /// then `dest` is kept and the copy removed. A `partial` that cannot be
-    /// removed once `dest` is in place is left behind: the backup itself
-    /// succeeded.
+    /// Links rather than renames, so an existing `dest` fails with
+    /// `AlreadyExists` instead of being replaced.
     async fn put_in_place(self, dest: &Path) -> io::Result<()> {
         fs::hard_link(&self.0, dest).await
     }
 
-    /// Removes the file unless it is gone already; an error names the file.
     fn remove(&self) -> io::Result<()> {
         match std::fs::remove_file(&self.0) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
@@ -99,18 +76,15 @@ impl Partial {
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        // A drop must not panic, so a failure is reported only: a full copy
-        // of the database then stays beside the backup.
+        // A drop must not panic, so a failure is only logged.
         if let Err(e) = self.remove() {
             tracing::warn!(error = %e, "leaving a partial backup file behind");
         }
     }
 }
 
-/// Creates a new, empty file beside `dest` for the copy, named
-/// `<dest>.<pid>-<n>.partial`, owned by the [`Partial`] it returns;
-/// `VACUUM INTO` accepts an empty file. The exclusive create means no other
-/// backup, in this process or another, writes or deletes it.
+/// Exclusively creates an empty `<dest>.<pid>-<n>.partial` (`VACUUM INTO`
+/// accepts an empty file), so no other backup writes or deletes it.
 async fn reserve_partial(dest: &Path) -> io::Result<Partial> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut last = None;
@@ -126,7 +100,6 @@ async fn reserve_partial(dest: &Path) -> io::Result<Partial> {
     Err(last.unwrap_or_else(|| io::Error::other("no free .partial name")))
 }
 
-/// `dest` with `.<tag>.partial` appended to its file name.
 fn partial_path(dest: &Path, tag: &str) -> PathBuf {
     let mut name = dest.file_name().map_or_else(OsString::new, ToOwned::to_owned);
     name.push(format!(".{tag}.partial"));
@@ -162,7 +135,6 @@ mod tests {
         with_pool!(store, pool => sqlx::query_scalar(sql).fetch_one(pool).await.unwrap())
     }
 
-    /// Polls `cond` until it holds, failing after ten seconds.
     async fn until(mut cond: impl FnMut() -> bool) {
         let started = Instant::now();
         while !cond() {
@@ -263,8 +235,7 @@ mod tests {
         let (store, dir) = test_support::fresh().await;
         let dest = dir.path().join("copy.db");
         let mut backup = Box::pin(store.backup(&dest));
-        // Polls the backup by hand, once per turn, until its `.partial` file
-        // is reserved, then drops the future with the copy under way.
+        // Drops the future once its `.partial` file is reserved, mid-copy.
         tokio::time::timeout(
             Duration::from_secs(10),
             std::future::poll_fn(|cx| {
@@ -289,7 +260,6 @@ mod tests {
         let err = Partial(stubborn.clone()).remove().unwrap_err();
         let shown = err.to_string();
         assert!(shown.contains(&stubborn.display().to_string()), "{shown}");
-        // Dropping it reports the failure too, and does not panic.
         drop(Partial(stubborn));
     }
 
@@ -299,7 +269,6 @@ mod tests {
         store.insert_monitor(&monitor()).await.unwrap();
         let dest = dir.path().join("copy.db");
         let (a, b) = tokio::join!(store.backup(&dest), store.backup(&dest));
-        // One backup wins, the other is refused.
         assert_matches!(
             (&a, &b),
             (Ok(()), Err(Error::Backup { source, .. })) | (Err(Error::Backup { source, .. }), Ok(()))
@@ -328,7 +297,6 @@ mod tests {
         assert_eq!(partials(dir.path()).len(), 2);
     }
 
-    /// The `.partial` files in `dir`.
     fn partials(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()

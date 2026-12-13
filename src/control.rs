@@ -1,8 +1,5 @@
 //! The web UI's [`MonitorControl`] over the scheduler's command channel,
 //! and [`Control`], which also resolves a deleted monitor's open alert.
-//!
-//! Every call resolves once its command is queued, but for `remove`, which
-//! waits until the supervisor has stopped the monitor's task.
 
 use valycheck_core::{Monitor, MonitorId};
 use valycheck_web::{ControlFuture, MonitorControl, SchedulerStopped};
@@ -13,7 +10,6 @@ use crate::{
 };
 
 impl Handle {
-    /// Queues `command`.
     fn control(&self, command: Command) -> ControlFuture<'_> {
         Box::pin(async move { self.send(command).await.map(drop).map_err(|_| SchedulerStopped) })
     }
@@ -28,8 +24,7 @@ impl MonitorControl for Handle {
         self.control(Command::Restart(id))
     }
 
-    /// [`Command::Pause`], then a restart, which starts the monitor from the
-    /// stored pause and publishes it.
+    /// [`Command::Pause`], then a restart, which publishes the stored pause.
     fn pause(&self, id: MonitorId) -> ControlFuture<'_> {
         Box::pin(async move {
             self.control(Command::Pause(id.clone())).await?;
@@ -41,8 +36,7 @@ impl MonitorControl for Handle {
         self.control(Command::Resume(id))
     }
 
-    /// Resolves once the monitor's task has stopped, so none of its beats
-    /// is stored or published after.
+    /// Resolves once the monitor's task has stopped, so none of its beats is stored after.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         Box::pin(async move {
             let queued = self.send(Command::Remove(id)).await.map_err(|_| SchedulerStopped)?;
@@ -51,9 +45,7 @@ impl MonitorControl for Handle {
     }
 }
 
-/// The web UI's control: the scheduler's, plus alerting, so that a monitor
-/// about to be deleted has its open alert resolved (and the receivers told)
-/// before its alerts are deleted with it.
+/// The scheduler's control plus alerting, so a deleted monitor's open alert is resolved first.
 #[derive(Debug, Clone)]
 pub struct Control {
     scheduler: Handle,
@@ -61,13 +53,11 @@ pub struct Control {
 }
 
 impl Control {
-    /// Controls the monitors through `scheduler` and resolves a removed
-    /// one's alert through `alerts`.
+    /// Controls monitors through `scheduler`, resolving a removed one's alert through `alerts`.
     pub const fn new(scheduler: Handle, alerts: Resolver) -> Self {
         Self { scheduler, alerts }
     }
 
-    /// The scheduler's handle.
     pub const fn scheduler(&self) -> &Handle {
         &self.scheduler
     }
@@ -90,12 +80,9 @@ impl MonitorControl for Control {
         self.scheduler.resume(id)
     }
 
-    /// Stops the monitor and waits until its task has ended, then resolves
-    /// its open alert, after every transition the task published, and waits
-    /// until that is stored, so no beat of the task can fire an alert after
-    /// it. A scheduler that has stopped runs
-    /// no task, so the alert is resolved then too, and [`SchedulerStopped`]
-    /// returned. Removing is only done to delete.
+    /// Stops the monitor, waits for its task to end, then resolves its open alert and waits until
+    /// it is stored, so no beat can fire an alert after it. With the scheduler stopped the alert
+    /// is still resolved and [`SchedulerStopped`] returned.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         Box::pin(async move {
             let stopped = self.scheduler.remove(id.clone()).await;
@@ -124,7 +111,6 @@ mod tests {
     use super::*;
     use crate::scheduler::{Checks, Event, Scheduler};
 
-    /// The next `State` event, within an upper bound.
     async fn next_state(events: &mut broadcast::Receiver<Event>) -> (MonitorId, Health) {
         let wait = async {
             loop {
@@ -136,8 +122,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap()
     }
 
-    /// A stored UI monitor, paused, so its task runs no check and needs no
-    /// network.
     async fn paused_monitor(store: &Store) -> Monitor {
         let monitor = Monitor::new(valycheck_core::MonitorParts {
             id: MonitorId::new("ui-1"),
@@ -181,7 +165,6 @@ mod tests {
         store.close().await;
     }
 
-    /// Sends nothing anywhere.
     struct Quiet;
 
     #[allow(clippy::unused_async_trait_impl, reason = "the trait's future, ready at once")]
@@ -217,8 +200,7 @@ mod tests {
 
         let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
         let supervisor = tokio::spawn(scheduler.run());
-        // No forwarder runs here, so the resolver resolves at the
-        // dispatcher directly.
+        // No forwarder runs here, so the resolver resolves at the dispatcher.
         let (resolver, removals) = Resolver::new(alerts, Clock::system());
         drop(removals);
         let control = Control::new(handle, resolver);

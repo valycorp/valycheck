@@ -1,9 +1,5 @@
 //! The Redis check: a connection that answers `PING` within the timeout,
 //! after `AUTH` and `SELECT` when the URL asks for them.
-//!
-//! It speaks just enough RESP for those three commands, so it needs no
-//! client library. A `rediss://` URL connects over TLS, checking the
-//! certificate as the check's `tls` policy says, and records its expiry.
 
 use std::{fmt, io, time::Instant};
 
@@ -17,23 +13,17 @@ use crate::{
     tls::Alpn,
 };
 
-/// The port of a URL that names none, with or without TLS.
 const DEFAULT_PORT: u16 = 6379;
 
-/// `redis://`, and `rediss://` over TLS.
 const SCHEMES: Schemes =
     Schemes { plain: "redis", secure: "rediss", port: DEFAULT_PORT, secure_port: DEFAULT_PORT };
 
-/// The longest reply line read; a longer one is cut there.
 const MAX_REPLY: u64 = 1024;
 
-/// What the URL asks for: where to connect, and the commands to send before
-/// `PING`.
 struct Target {
     endpoint: Endpoint,
-    /// `AUTH` arguments: the username (when not blank) and the password.
+    /// The username (when not blank) and the password.
     auth: Option<(Option<String>, String)>,
-    /// The database to `SELECT`, when the URL has a path.
     db: Option<u32>,
 }
 
@@ -95,7 +85,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Connects to the check's Redis server and sends `PING`.
 pub(crate) async fn run(check: &RedisCheck) -> Outcome {
     let target = match target(check.url()) {
         Ok(target) => target,
@@ -124,8 +113,6 @@ fn target(url: &str) -> Result<Target, Error> {
     Ok(Target { endpoint, auth, db })
 }
 
-/// Connects, over TLS for `rediss://`, and sends the commands, recording
-/// the server certificate's expiry once TLS is up.
 async fn session(
     target: &Target,
     policy: TlsPolicy,
@@ -136,7 +123,6 @@ async fn session(
     commands(target, stream).await
 }
 
-/// `AUTH` and `SELECT` as the target asks, then `PING`.
 async fn commands<S: AsyncRead + AsyncWrite + Unpin>(
     target: &Target,
     stream: S,
@@ -154,8 +140,6 @@ async fn commands<S: AsyncRead + AsyncWrite + Unpin>(
     expect(&mut conn, &["PING"], "PONG").await
 }
 
-/// Sends the command `args` and reads its reply, which must be the simple
-/// string `want`. An error reply is the reason, as the server wrote it.
 async fn expect<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     args: &[&str],
@@ -190,7 +174,6 @@ async fn expect<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// `args` as a RESP array of bulk strings.
 fn encode(args: &[&str]) -> Vec<u8> {
     let mut out = format!("*{}\r\n", args.len()).into_bytes();
     for arg in args {
@@ -222,26 +205,19 @@ mod tests {
         check
     }
 
-    /// A server that answers one connection's commands with `replies`, in
-    /// order, then closes it; the handle yields every byte it was sent.
     async fn server(replies: &'static [&'static str]) -> (String, JoinHandle<String>) {
         serve_once(move |tcp| answer(tcp, replies)).await
     }
 
-    /// [`server`] behind TLS, with the self-signed certificate of
-    /// [`serve_tls_once`]; the handle yields nothing when the handshake fails.
     async fn tls_server(replies: &'static [&'static str]) -> (String, JoinHandle<String>) {
         serve_tls_once(move |tls| answer(tls, replies)).await
     }
 
-    /// Answers the commands on `stream` with `replies`, in order; yields
-    /// every byte it was sent.
     async fn answer<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, replies: &[&str]) -> String {
         let mut received = Vec::new();
         let mut start = 0;
         for reply in replies {
-            // TCP keeps no command boundaries: read until one whole
-            // command has arrived before answering it.
+            // TCP keeps no command boundaries: wait for one whole command.
             while frame_len(&received[start..]).is_none() {
                 let mut buf = [0_u8; 512];
                 let n = stream.read(&mut buf).await.unwrap();
@@ -255,10 +231,7 @@ mod tests {
         String::from_utf8(received).unwrap()
     }
 
-    /// The length of the RESP array of bulk strings at the start of `buf`,
-    /// or `None` while it is incomplete.
     fn frame_len(buf: &[u8]) -> Option<usize> {
-        /// The number after a `*` or `$` header, and the bytes after its line.
         fn header(buf: &[u8]) -> Option<(usize, &[u8])> {
             let end = buf.windows(2).position(|w| w == b"\r\n")?;
             let n = std::str::from_utf8(buf.get(1..end)?).ok()?.parse().ok()?;
@@ -335,8 +308,6 @@ mod tests {
         );
     }
 
-    /// Replies that are the one wanted, then anything, as well as arbitrary
-    /// bytes.
     fn any_reply() -> impl Strategy<Value = Vec<u8>> {
         prop_oneof![
             vec(any::<u8>(), 0..2048),
@@ -345,15 +316,12 @@ mod tests {
     }
 
     proptest! {
-        /// Any reply is read without panicking or waiting for more, and only
-        /// one whose first line is `+PONG` is accepted.
         #[test]
         fn any_reply_is_judged(reply in any_reply()) {
             let rt = runtime::Builder::new_current_thread().build().unwrap();
             let accepted = rt.block_on(async {
                 let (client, mut server) = io::duplex(4096);
                 server.write_all(&reply).await.unwrap();
-                // The server says no more; it still takes the command.
                 server.shutdown().await.unwrap();
                 expect(&mut BufReader::new(client), &["PING"], "PONG").await.is_ok()
             });

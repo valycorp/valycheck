@@ -1,10 +1,8 @@
 use std::fmt;
 
-/// A rule a monitor's configuration breaks beyond what its types carry, such
-/// as `interval 500ms is below the minimum of 1s`.
+/// A rule a monitor's configuration breaks beyond what its types carry.
 ///
-/// It displays as a lower-case phrase with no full stop, so a caller can say
-/// which monitor it applies to or turn it into a sentence.
+/// Displays as a lower-case phrase with no full stop, so a caller can prefix it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleError(String);
 

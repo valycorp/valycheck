@@ -1,19 +1,7 @@
 //! Notification templates: minijinja, with a default per receiver kind.
 //!
-//! A template sees a [`Context`] that mirrors Alertmanager's template data:
-//! `status`, `receiver`, `alerts` (each with `status`, `labels`,
-//! `annotations`, `startsAt`, `endsAt`, `generatorURL` and
-//! `fingerprint`), `groupLabels`, `commonLabels`, `commonAnnotations`,
-//! `externalURL` (`VALYCHECK_BASE_URL`) and `groupKey`. The same context,
-//! as JSON, is Alertmanager's webhook body (version 4), which is the
-//! webhook receiver's default body.
-//!
-//! Email has a default subject, plain-text body and HTML body; a webhook a
-//! default body. A receiver's `subject`, `body` or `html` overrides them.
-//! An email's HTML body is rendered with HTML escaping, so label values
-//! cannot inject markup. A user template is
-//! compiled and rendered against a sample notification when the config
-//! loads, so a broken one fails there and not at the first alert.
+//! An email's HTML body is escaped so label values cannot inject markup. A user
+//! template is rendered against a sample when the config loads, so it fails early.
 
 use std::error::Error;
 use std::fmt;
@@ -25,8 +13,7 @@ use valycheck_core::Labels;
 
 use crate::{Alert, AlertState, Annotations, EmailReceiver, Notification, WebhookReceiver};
 
-/// The default email subject, as Alertmanager's: the status, the count of
-/// firing alerts, and the group's label values.
+/// The default email subject, as Alertmanager's.
 pub const DEFAULT_EMAIL_SUBJECT: &str = "[{{ status | upper }}\
 {% if status == \"firing\" %}:{{ alerts | selectattr(\"status\", \"eq\", \"firing\") | list | length }}{% endif %}] \
 {% for name, value in groupLabels | items %}{{ value }}{% if not loop.last %} {% endif %}{% endfor %}";
@@ -66,8 +53,7 @@ pub const DEFAULT_EMAIL_HTML: &str = "\
 /// What Alertmanager writes as the end of an alert still firing.
 const NO_END: &str = "0001-01-01T00:00:00Z";
 
-/// A template that failed to compile or render: minijinja's message, with
-/// its location in the template.
+/// A template that failed to compile or render.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateError(String);
 
@@ -95,7 +81,7 @@ impl Template {
     ///
     /// # Errors
     ///
-    /// The template's error, such as a filter given the wrong value.
+    /// The template's error.
     pub fn render(&self, context: &Context) -> Result<String, TemplateError> {
         render(&self.0, context)
     }
@@ -120,7 +106,6 @@ fn render(source: &str, context: &Context) -> Result<String, TemplateError> {
     render_in(&Environment::new(), source, context)
 }
 
-/// Renders `source` with every value HTML-escaped.
 fn render_html(source: &str, context: &Context) -> Result<String, TemplateError> {
     let mut env = Environment::new();
     env.set_auto_escape_callback(|_| AutoEscape::Html);
@@ -136,7 +121,6 @@ fn render_in(
         .map_err(|e| TemplateError(format!("{e:#}")))
 }
 
-/// The source of `own`, or `default` without one.
 fn pick<'a>(own: Option<&'a Template>, default: &'a str) -> &'a str {
     own.map_or(default, Template::as_str)
 }
@@ -153,8 +137,7 @@ pub struct EmailMessage {
 }
 
 impl EmailReceiver {
-    /// The email for `context`, from the receiver's templates or the
-    /// defaults.
+    /// The email for `context`, from the receiver's templates or the defaults.
     ///
     /// # Errors
     ///
@@ -169,8 +152,7 @@ impl EmailReceiver {
 }
 
 impl WebhookReceiver {
-    /// The request body for `context`: the receiver's `body` template, or
-    /// by default Alertmanager's webhook JSON.
+    /// The request body for `context`; by default Alertmanager's webhook JSON.
     ///
     /// # Errors
     ///
@@ -183,8 +165,7 @@ impl WebhookReceiver {
     }
 }
 
-/// What a template sees, named as in Alertmanager; serialized, it is
-/// Alertmanager's webhook body (version 4).
+/// What a template sees; serialized, it is Alertmanager's webhook body (version 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Context {
@@ -223,8 +204,7 @@ const fn status(state: AlertState) -> &'static str {
 }
 
 impl Context {
-    /// The context of `notification`, linking to `external_url`, the base
-    /// URL valycheck is reached at (empty when unset).
+    /// The context of `notification`, linking to `external_url` (empty when unset).
     #[must_use]
     pub fn new(notification: &Notification, external_url: &str) -> Self {
         let alerts = &notification.alerts;
@@ -253,8 +233,6 @@ impl Context {
         }
     }
 
-    /// A notification with every field set, one alert firing and one
-    /// resolved, to check user templates against.
     fn sample() -> Self {
         let at = |secs| Timestamp::from_second(secs).unwrap_or(Timestamp::UNIX_EPOCH);
         let alert = |name: &str, ended| {
@@ -277,8 +255,6 @@ impl Context {
     }
 }
 
-/// The entries every map in `maps` has with the same value; none when
-/// there are no maps.
 fn common<'a>(mut maps: impl Iterator<Item = &'a Labels>) -> Labels {
     let Some(first) = maps.next() else {
         return Labels::new();
@@ -306,8 +282,6 @@ mod tests {
         toml::from_str(&toml).unwrap()
     }
 
-    /// Two alerts grouped by `env`: api firing, and db too unless
-    /// `db_resolved`; api always resolved when `all_resolved`.
     fn context(db_resolved: bool, all_resolved: bool) -> Context {
         let mut api = Alert::firing(&monitor("api"), at(0));
         let mut db = Alert::firing(&monitor("db"), at(30));

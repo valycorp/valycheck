@@ -1,14 +1,5 @@
 //! The running monitor: store, scheduler, alerting, web server and upkeep
 //! job, wired together and stopped together.
-//!
-//! [`run`] opens the store, syncs the file monitors into it, loads the
-//! maintenance windows, builds the receivers, binds the listener, then
-//! starts the alert dispatcher, the
-//! scheduler with its transitions forwarded to the dispatcher, the web server
-//! over both, the transition log, the rollup and retention job, and the
-//! SIGHUP reloader, each a supervised task (see [`tasks`]). It returns
-//! after SIGINT or SIGTERM, or with an error as soon as any task ends on its
-//! own, once every part has stopped or the drain deadline has passed.
 
 mod alerting;
 mod tasks;
@@ -46,10 +37,7 @@ use crate::{
 ///
 /// # Errors
 ///
-/// When the store cannot be opened or synced, the mailer cannot be built, a
-/// signal handler or the listener cannot be set up, or a background task
-/// (the web server, scheduler, alerting, upkeep, backups or reloader) ends
-/// or fails on its own.
+/// When startup fails, or a background task ends or fails on its own.
 #[tokio::main]
 pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Error>> {
     let store = open_store(&settings).await?;
@@ -60,8 +48,7 @@ pub async fn run(settings: Settings, file: FileConfig) -> Result<(), Box<dyn Err
     served
 }
 
-/// Everything [`run`] does once the store is open, until it stops; the
-/// caller closes `store` whatever this returns.
+/// The caller closes `store` whatever this returns.
 async fn serve(
     settings: Settings,
     mut file: FileConfig,
@@ -120,27 +107,22 @@ async fn serve(
     Ok(stopped?)
 }
 
-/// A handler for the signal `kind`, called `name`, registered now.
 fn handler(kind: SignalKind, name: &str) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("cannot set up the {name} handler: {e}"))
 }
 
-/// SIGINT and SIGTERM, registered for the whole run so that one arriving
-/// during the drain is seen too.
+/// Registered for the whole run so a signal during the drain is seen too.
 struct Signals {
     interrupt: Signal,
     terminate: Signal,
 }
 
-/// The signals [`stop`] waits for, named as they arrive; [`Signals`] is the
-/// process's own, and a test feeds its own.
+/// The signals [`stop`] waits for, named as they arrive.
 trait NextSignal {
-    /// The next signal, by name.
     async fn next(&mut self) -> &'static str;
 }
 
 impl NextSignal for Signals {
-    /// The next SIGINT or SIGTERM, by name.
     async fn next(&mut self) -> &'static str {
         tokio::select! {
             _ = self.interrupt.recv() => "SIGINT",
@@ -149,11 +131,8 @@ impl NextSignal for Signals {
     }
 }
 
-/// Waits for SIGINT, SIGTERM or a task ending on its own, then cancels
-/// `shutdown` and joins every task. The drain is cut short by a second
-/// signal or by [`DRAIN_DEADLINE`], when the tasks still running are
-/// aborted. Returns why a task ended on its own, else the first failure
-/// the drain met.
+/// Waits for a signal or a task ending, then drains every task. A second
+/// signal or [`DRAIN_DEADLINE`] aborts the tasks still running.
 async fn stop<S: NextSignal>(
     tasks: &mut Tasks,
     signals: &mut S,
@@ -189,7 +168,6 @@ async fn stop<S: NextSignal>(
     early.map_or_else(|| drained.unwrap_or(Ok(())), Err)
 }
 
-/// What [`run`] builds before it starts the tasks around them.
 struct Parts {
     metrics: Metrics,
     maintenance: Maintenance,
@@ -200,9 +178,6 @@ struct Parts {
 }
 
 impl Parts {
-    /// The shared metrics, the maintenance windows, alerting (its dispatcher
-    /// started in `tasks`), the scheduler and the web server's state, all
-    /// stopping on `shutdown` and timed by one clock.
     async fn build(
         settings: &Settings,
         file: &FileConfig,
@@ -235,11 +210,7 @@ impl Parts {
     }
 }
 
-/// The web server's state: the scheduler's events, push inboxes and, through
-/// `control`, commands (a delete also resolving the monitor's alert), the
-/// metrics it records into, the settings that shape the web, and the status
-/// pages from the config file. Alerting adds its part through
-/// [`Alerts::wire_web`].
+/// The web server's state; alerting adds its part through [`Alerts::wire_web`].
 fn web_state(
     settings: &Settings,
     file: &FileConfig,
@@ -265,10 +236,7 @@ fn web_state(
     state
 }
 
-/// What a SIGHUP reloads: the config file into the running config, its
-/// monitors into the scheduler, its receivers and routes into alerting, its
-/// maintenance windows into [`Maintenance`], and its status pages and
-/// receivers into the web.
+/// Applies the config file to every running part on SIGHUP.
 struct Reloader {
     path: Option<PathBuf>,
     current: FileConfig,
@@ -276,12 +244,11 @@ struct Reloader {
     handle: Handle,
     alerts: Alerts,
     maintenance: Maintenance,
-    /// The web server's state, whose clones share what a reload replaces.
+    /// Clones share what a reload replaces.
     web: AppState,
 }
 
 impl Reloader {
-    /// Reloads on every `hangup` until `shutdown`.
     async fn run(mut self, mut hangup: Signal, shutdown: CancellationToken) {
         loop {
             tokio::select! {
@@ -296,15 +263,13 @@ impl Reloader {
         }
     }
 
-    /// Reloads the config file at `path` into every part. A config that
-    /// cannot be read leaves them all as they are.
+    /// A config that cannot be read leaves every part as it is.
     async fn reload(&mut self, path: &Path) {
         let before = self.current.monitors.clone();
         let pages = self.current.status_pages.clone();
         let reloaded = scheduler::reload(&mut self.current, path, &self.store, &self.handle).await;
-        // Paused and stopped, they emit no event to resolve them by. Resolved
-        // only once their tasks have stopped, so no beat of theirs fires an
-        // alert after the resolve.
+        // Removed monitors emit no event to resolve by; resolve only after
+        // their tasks stop, so no beat fires an alert after the resolve.
         let removed = config::diff(&before, &self.current.monitors).removed;
         reloaded.applied().await;
         self.alerts.resolve_removed(removed).await;
@@ -328,8 +293,7 @@ mod tests {
 
     use super::*;
 
-    /// A [`NextSignal`] the test feeds: each value sent is the next signal,
-    /// and with none it waits, as it would for no signal to arrive.
+    /// A [`NextSignal`] fed by the test.
     #[derive(Debug)]
     struct FedSignals(tokio::sync::mpsc::UnboundedReceiver<&'static str>);
 
@@ -346,8 +310,7 @@ mod tests {
         }
     }
 
-    /// Sets `dropped` once dropped: proof that the task holding it ended,
-    /// joined or aborted.
+    /// Proof that the task holding it ended, joined or aborted.
     struct OnDrop(Arc<AtomicBool>);
 
     impl Drop for OnDrop {
@@ -356,7 +319,6 @@ mod tests {
         }
     }
 
-    /// A `pending()` task named `name` that sets `dropped` once it ends.
     fn never_ending(name: &'static str, tasks: &mut Tasks) -> Arc<AtomicBool> {
         let dropped = Arc::new(AtomicBool::new(false));
         let guard = OnDrop(Arc::clone(&dropped));
@@ -367,12 +329,10 @@ mod tests {
         dropped
     }
 
-    /// Every line the log subscriber wrote.
     #[derive(Clone, Default)]
     struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl Log {
-        /// A subscriber writing warnings and above into the log.
         fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
             tracing_subscriber::fmt()
                 .with_writer(self.clone())
@@ -490,8 +450,6 @@ mod tests {
         );
     }
 
-    /// `valycheck.toml` with two monitors, `pages` and one webhook receiver
-    /// called `receiver`, every alert routed to it.
     fn reloadable(pages: &str, receiver: &str) -> String {
         format!(
             r#"
@@ -517,8 +475,7 @@ receiver = "{receiver}"
         )
     }
 
-    /// What `addr` answers to `method path` with `headers` and `body`: the
-    /// status, the session cookie it sets, if any, and the body.
+    /// The status, session cookie (if set) and body.
     async fn http(
         addr: std::net::SocketAddr,
         method: &str,
@@ -554,14 +511,10 @@ receiver = "{receiver}"
         (status, cookie, body.to_owned())
     }
 
-    /// The admin's password in [`Running`].
     const PASSWORD: &str = "correct horse battery";
 
-    /// The app's parts built over the config file at `path`, its web server
-    /// listening on `addr` with an admin signed in by `cookie`, and the
-    /// reloader the web server's state was cloned into.
+    /// The app's parts and a web server with an admin signed in.
     struct Running {
-        /// Keeps the database and the config file alive.
         _dir: tempfile::TempDir,
         path: PathBuf,
         store: Store,
@@ -575,7 +528,6 @@ receiver = "{receiver}"
     }
 
     impl Running {
-        /// Builds the parts over `config`, as [`run`] does.
         async fn start(config: &str) -> Self {
             use clap::Parser as _;
 
@@ -595,7 +547,6 @@ receiver = "{receiver}"
             let mut tasks = Tasks::default();
             let Parts { maintenance, mut alerts, scheduler, handle, state, .. } =
                 Parts::build(&settings, &file, &store, &shutdown, &mut tasks).await.unwrap();
-            // As `serve` does: a removed monitor's alert is resolved through it.
             let forwarding = alerts.forward(handle.subscribe(), store.clone(), shutdown.clone());
             tasks.spawn_job("alert forwarder", forwarding);
             let web = state.clone();
@@ -623,13 +574,11 @@ receiver = "{receiver}"
             }
         }
 
-        /// Writes `config` and reloads it, as a SIGHUP does.
         async fn reload(&mut self, config: &str) {
             std::fs::write(&self.path, config).unwrap();
             self.reloader.reload(&self.path).await;
         }
 
-        /// What the web answers to `GET path`, signed in: status and body.
         async fn get(&self, path: &str) -> (u16, String) {
             let signed_in = [("Cookie", self.cookie.as_str())];
             let (status, _, body) = http(self.addr, "GET", path, &signed_in, "").await;
@@ -643,7 +592,6 @@ receiver = "{receiver}"
         }
     }
 
-    /// A form post's content type.
     const FORM: (&str, &str) = ("Content-Type", "application/x-www-form-urlencoded");
 
     #[tokio::test]

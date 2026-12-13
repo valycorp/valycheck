@@ -2,10 +2,7 @@
 //! timeout and, when the check names a topic, delivers a message on it (a
 //! retained one counts) whose payload holds the check's `contains` text.
 //!
-//! It speaks just enough MQTT for that (`CONNECT`, `SUBSCRIBE`, reading
-//! `PUBLISH`, `DISCONNECT`), so it needs no client library. `mqtts://`
-//! speaks it over TLS, set up as the SMTP check does (see [`crate::tls`]),
-//! and records the broker certificate's expiry.
+//! It speaks just enough MQTT for that, so it needs no client library.
 
 use std::{
     fmt, io,
@@ -25,20 +22,16 @@ use crate::{
     tls::Alpn,
 };
 
-/// The port of an `mqtt://` URL that names none.
 const DEFAULT_PORT: u16 = 1883;
 
-/// The port of an `mqtts://` URL that names none.
 const DEFAULT_TLS_PORT: u16 = 8883;
 
-/// `mqtt://`, and `mqtts://` over TLS.
 const SCHEMES: Schemes =
     Schemes { plain: "mqtt", secure: "mqtts", port: DEFAULT_PORT, secure_port: DEFAULT_TLS_PORT };
 
 /// The largest packet read; a broker sending a larger one is down.
 const MAX_PACKET: usize = 1 << 20;
 
-/// The id of the one `SUBSCRIBE` the check sends.
 const PACKET_ID: u16 = 1;
 
 /// Packet types, as the high nibble of the fixed header's first byte.
@@ -46,10 +39,8 @@ const CONNACK: u8 = 2;
 const PUBLISH: u8 = 3;
 const SUBACK: u8 = 9;
 
-/// What the URL asks for: where to connect, and as whom.
 struct Target {
     endpoint: Endpoint,
-    /// The username (possibly empty) and the password, when the URL has them.
     login: Option<(String, Option<String>)>,
 }
 
@@ -118,8 +109,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Connects to the check's broker and, when it names a topic, waits for a
-/// message on it.
 pub(crate) async fn run(check: &MqttCheck) -> Outcome {
     let target = match target(check.url()) {
         Ok(target) => target,
@@ -146,10 +135,8 @@ pub(crate) async fn run(check: &MqttCheck) -> Outcome {
     Outcome { verdict, latency, cert_expires_at: progress.certificate.expires_at }
 }
 
-/// How far a session got, kept when it fails or times out.
 #[derive(Default)]
 struct Progress {
-    /// Set once TLS is up, as [`Certificate`] explains.
     certificate: Certificate,
     /// Set once `SUBSCRIBE` is sent, so a timeout reads as no message.
     subscribed: bool,
@@ -168,8 +155,6 @@ fn target(url: &str) -> Result<Target, Error> {
     Ok(Target { endpoint, login })
 }
 
-/// Connects, over TLS for `mqtts://`, and runs the conversation, recording
-/// the broker certificate's expiry in `progress` once TLS is up.
 async fn session(target: &Target, check: &MqttCheck, progress: &mut Progress) -> Result<(), Error> {
     let stream = target
         .endpoint
@@ -179,8 +164,6 @@ async fn session(target: &Target, check: &MqttCheck, progress: &mut Progress) ->
     conversation(BufReader::new(stream), target, check, progress).await
 }
 
-/// `CONNECT` and, when the check names a topic, `SUBSCRIBE` and the wait for
-/// a message, on a connected `conn`.
 async fn conversation<S: AsyncRead + AsyncWrite + Unpin>(
     mut conn: BufReader<S>,
     target: &Target,
@@ -210,8 +193,6 @@ async fn conversation<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Reads packets until a `PUBLISH` whose payload holds `contains` (any one
-/// when `None`), checking the `SUBACK` on the way.
 async fn wait_for_message<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut BufReader<S>,
     topic: &str,
@@ -237,16 +218,14 @@ async fn wait_for_message<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// The payload of a `PUBLISH` packet, from its first header byte and its
-/// body: after the topic and, at `QoS` 1 or 2, the packet id. The check
-/// subscribes at `QoS` 0, but a broker may still send a higher one.
+/// The payload of a `PUBLISH`; a broker may send `QoS` 1 or 2 despite the
+/// `QoS` 0 subscribe, so the packet id is skipped then.
 fn payload(first: u8, body: &[u8]) -> Option<&[u8]> {
     let (len, rest) = body.split_first_chunk::<2>()?;
     let rest = rest.get(usize::from(u16::from_be_bytes(*len))..)?;
     if first & 0x06 == 0 { Some(rest) } else { rest.get(2..) }
 }
 
-/// What a `CONNACK` return code means.
 fn refusal(code: u8) -> String {
     match code {
         1 => "unacceptable protocol version (MQTT 3.1.1 is required)".to_owned(),
@@ -258,8 +237,7 @@ fn refusal(code: u8) -> String {
     }
 }
 
-/// A `CONNECT` packet: a clean session with a fresh client id, logging in
-/// as the URL says.
+/// A clean session with a fresh client id.
 fn connect(target: &Target, keep_alive: u16) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     put_str(&mut body, b"MQTT")?;
@@ -283,7 +261,6 @@ fn connect(target: &Target, keep_alive: u16) -> Result<Vec<u8>, Error> {
     packet(0x10, &body)
 }
 
-/// A `SUBSCRIBE` packet for `topic` at `QoS` 0.
 fn subscribe(topic: &str) -> Result<Vec<u8>, Error> {
     let mut body = PACKET_ID.to_be_bytes().to_vec();
     put_str(&mut body, topic.as_bytes())?;
@@ -295,36 +272,27 @@ fn subscribe(topic: &str) -> Result<Vec<u8>, Error> {
 /// (MQTT-3.1.3-5); a server may refuse a longer one.
 const MAX_ID_BYTES: usize = 23;
 
-/// What every client id starts with.
 const ID_PREFIX: &str = "valycheck";
 
-/// The hex digits a client id ends with, and the bits of the mixed reading
-/// they print, four per digit. [`ID_PREFIX`] plus that many digits must stay
-/// within [`MAX_ID_BYTES`], which the next line checks: wider, and a
-/// conforming broker refuses the connection.
+/// Hex digits ending a client id; with [`ID_PREFIX`] it must fit
+/// [`MAX_ID_BYTES`] or a conforming broker refuses the connection.
 const ID_HEX_DIGITS: usize = 12;
 const ID_MASK: u64 = (1 << (4 * ID_HEX_DIGITS)) - 1;
 const _: () = assert!(ID_PREFIX.len() + ID_HEX_DIGITS <= MAX_ID_BYTES);
 
-/// The 64-bit golden-ratio constant (2^64 / φ), a well-known multiplier for
-/// spreading consecutive integers over the whole range; here it keeps the
-/// ids of successive runs apart.
+/// 2^64 / φ: spreads consecutive readings so successive runs get distinct ids.
 const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// A client id unique enough that two checks of one broker never share one,
-/// which would make the broker drop the older connection: ASCII letters and
-/// digits, no longer than [`MAX_ID_BYTES`].
+/// Unique per run: two checks sharing an id make the broker drop the older one.
 fn client_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    // The reading's low 64 bits; the id keeps only the bits of [`ID_MASK`].
     let nanos = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or_default();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let mixed = nanos ^ count.wrapping_mul(MIX) ^ u64::from(std::process::id());
     format!("{ID_PREFIX}{:0width$x}", mixed & ID_MASK, width = ID_HEX_DIGITS)
 }
 
-/// Appends `text` with its two-byte length.
 fn put_str(out: &mut Vec<u8>, text: &[u8]) -> Result<(), Error> {
     let len = u16::try_from(text.len()).map_err(|_| Error::FieldTooLong)?;
     out.extend_from_slice(&len.to_be_bytes());
@@ -332,7 +300,6 @@ fn put_str(out: &mut Vec<u8>, text: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// A packet: the first header byte, the body's length and the body.
 fn packet(first: u8, body: &[u8]) -> Result<Vec<u8>, Error> {
     if body.len() > MAX_PACKET {
         return Err(Error::PacketTooLarge);
@@ -363,9 +330,8 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     conn.get_mut().flush().await.map_err(failed)
 }
 
-/// Reads one packet: its first header byte (the type in the high nibble,
-/// flags in the low one) and its body. `after` names the packet it
-/// answers, for the reasons.
+/// Reads one packet: its first header byte and its body; `after` names the
+/// packet it answers, for the reasons.
 async fn read<S: AsyncRead + Unpin>(
     conn: &mut BufReader<S>,
     after: &'static str,
@@ -424,7 +390,6 @@ mod tests {
     const CONNACK_OK: &[u8] = &[0x20, 0x02, 0x00, 0x00];
     const SUBACK_OK: &[u8] = &[0x90, 0x03, 0x00, 0x01, 0x00];
 
-    /// A `PUBLISH` of `payload` on `topic` at `QoS` 0.
     fn publish(topic: &str, payload: &str) -> Vec<u8> {
         let mut body = Vec::new();
         put_str(&mut body, topic.as_bytes()).unwrap();
@@ -432,21 +397,16 @@ mod tests {
         packet(0x30, &body).unwrap()
     }
 
-    /// A broker that answers each packet of one connection with the next of
-    /// `replies` (an empty one says nothing), then reads until the client
-    /// closes; the handle yields the packets it received.
+    /// Answers each packet of one connection with the next of `replies` (an
+    /// empty one says nothing); the handle yields the packets received.
     async fn broker(replies: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<(u8, Vec<u8>)>>) {
         serve_once(move |tcp| answer(BufReader::new(tcp), replies)).await
     }
 
-    /// A [`broker`] behind TLS, with the self-signed certificate of
-    /// [`serve_tls_once`]; the handle yields nothing when the handshake fails.
     async fn tls_broker(replies: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<(u8, Vec<u8>)>>) {
         serve_tls_once(move |tls| answer(BufReader::new(tls), replies)).await
     }
 
-    /// Answers each packet on `conn` with the next of `replies` until the
-    /// client closes; yields the packets received.
     async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
         mut conn: BufReader<S>,
         replies: Vec<Vec<u8>>,
@@ -511,7 +471,6 @@ mod tests {
         let received = received.await.unwrap();
         let (first, connect) = &received[0];
         assert_eq!(*first, 0x10);
-        // "MQTT", level 4, a clean session, a keep-alive of 1s.
         assert_eq!(connect[..12], *b"\0\x04MQTT\x04\x02\0\x01\0\x15");
         let id = &connect[12..];
         assert!(id.starts_with(ID_PREFIX.as_bytes()), "{connect:?}");
@@ -619,7 +578,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_packet_over_the_size_limit_is_down() {
-        // A CONNACK of exactly the limit is read; one byte more is not.
         let at_limit = packet(0x20, &vec![0; MAX_PACKET]).unwrap();
         assert_eq!(at_limit[1..4], [0x80, 0x80, 0x40]);
         let (addr, _) = broker(vec![at_limit]).await;
@@ -660,8 +618,7 @@ mod tests {
     }
 
     proptest! {
-        /// Up to 20 000 bytes, so one-, two- and three-byte remaining lengths
-        /// all occur; what follows the packet is left to read.
+        /// Up to 20 000 bytes, so one-, two- and three-byte remaining lengths occur.
         #[test]
         fn any_packet_round_trips(
             first in any::<u8>(),
@@ -682,7 +639,6 @@ mod tests {
             prop_assert_eq!(left, rest);
         }
 
-        /// A payload, when there is one, is the end of the body.
         #[test]
         fn any_publish_body_is_read_without_panicking(
             first in any::<u8>(),
@@ -726,7 +682,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "starts a Mosquitto container: needs Docker (ops qa runs it)"]
     async fn mosquitto_container() {
-        // A broker that requires a login, with a password file made at start.
         let setup = format!(
             "printf 'listener 1883\\nallow_anonymous false\\npassword_file /tmp/passwd\\n' > /tmp/conf \
              && mosquitto_passwd -c -b /tmp/passwd app {PASSWORD} \

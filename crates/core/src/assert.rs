@@ -20,9 +20,7 @@ pub struct HttpResponse {
     pub cert_expires_at: Option<Timestamp>,
 }
 
-/// Why a response, or a value a check read, does not meet what the check
-/// expects: a stable phrase such as `status 503 not in 2xx`, which becomes the
-/// beat message of a down check.
+/// Why a check's value misses its expectation: a stable phrase, as it becomes a down beat's message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownReason(String);
 
@@ -46,13 +44,9 @@ impl From<DownReason> for String {
     }
 }
 
-/// The body parsed as JSON, once for all the assertions on one response;
-/// `None` inside when it is not JSON.
 type ParsedBody = OnceCell<Option<Value>>;
 
-/// Whether `response` meets every one of `assertions`; the error is why the
-/// first of them, in order, does not. `now` is the time certificate expiry is
-/// measured from. The body is parsed as JSON at most once.
+/// Whether `response` meets every one of `assertions` at `now`.
 ///
 /// # Errors
 ///
@@ -67,22 +61,7 @@ pub fn first_failure(
 }
 
 impl Assertion {
-    /// Whether `response` meets this assertion, measuring certificate expiry
-    /// from `now`; the error is the reason it does not.
-    ///
-    /// The reason strings are stable, since they become beat messages:
-    ///
-    /// - `status 503 not in 2xx`
-    /// - `body does not contain "ok"` and `body contains "error"`
-    /// - `body is not JSON`, `no JSON value at /status`,
-    ///   `/status is "down", expected == "ok"` and
-    ///   `/count is "x", which cannot be compared with < 3`
-    /// - `response took 812ms, over the 500ms limit`
-    /// - `no TLS certificate`, `certificate expired at 2026-01-01T00:00:00Z` and
-    ///   `certificate expires at 2026-01-05T00:00:00Z, less than 14 days away`
-    ///
-    /// JSON numbers compare by value, so `3` equals `3.0`; strings order
-    /// lexicographically; any other pair only compares for (in)equality.
+    /// Whether `response` meets this assertion at `now`; JSON numbers compare by value.
     ///
     /// # Errors
     ///
@@ -91,7 +70,6 @@ impl Assertion {
         self.judge(response, now, &ParsedBody::new())
     }
 
-    /// [`evaluate`](Self::evaluate), reading the body as JSON from `json`.
     fn judge(
         &self,
         response: &HttpResponse,
@@ -124,8 +102,7 @@ impl Assertion {
     }
 }
 
-/// `elapsed` in whole milliseconds, or exactly when those would not show that
-/// it is over `limit`.
+/// Whole milliseconds, or exact when rounding would hide that it is over `limit`.
 fn elapsed(elapsed: Duration, limit: Duration) -> String {
     if elapsed.as_millis() > limit.as_millis() {
         format!("{}ms", elapsed.as_millis())
@@ -134,7 +111,6 @@ fn elapsed(elapsed: Duration, limit: Duration) -> String {
     }
 }
 
-/// Whether `body` contains the bytes of `text`; the body need not be UTF-8.
 fn contains(body: &[u8], text: &str) -> bool {
     let needle = text.as_bytes();
     needle.is_empty() || body.windows(needle.len()).any(|window| window == needle)
@@ -153,13 +129,9 @@ fn json_pointer(
     compare(pointer.as_str(), op, actual, expected)
 }
 
-/// The most of a received value a down reason quotes, in bytes. The server
-/// or agent chooses the value's size, and the reason is stored with every
-/// result and sent in notifications.
+/// Bytes of a received value a down reason quotes: the remote side picks its size.
 const MAX_SHOWN: usize = 256;
 
-/// `value` as JSON, cut at a character boundary to [`MAX_SHOWN`] bytes and
-/// ended with `…` when it is longer.
 fn shown(value: &Value) -> String {
     let mut text = value.to_string();
     if text.len() > MAX_SHOWN {
@@ -169,8 +141,6 @@ fn shown(value: &Value) -> String {
     text
 }
 
-/// Whether `actual op expected` holds; the error is why not, naming the value
-/// `subject`: `/status is "down", expected == "ok"`.
 fn compare(
     subject: impl fmt::Display,
     op: Cmp,
@@ -192,9 +162,7 @@ fn compare(
 }
 
 impl SnmpExpect {
-    /// Whether `actual`, the value read at `oid`, meets this expectation,
-    /// compared as a JSON pointer assertion compares; the error is the reason
-    /// it does not: `1.3.6.1.2.1.2.2.1.8.1 is 2, expected == 1`.
+    /// Whether `actual`, the value read at `oid`, meets this expectation.
     ///
     /// # Errors
     ///
@@ -204,8 +172,7 @@ impl SnmpExpect {
     }
 }
 
-/// Whether `actual op expected` holds; `None` when an ordering is asked of
-/// values that have none.
+/// `None` when an ordering is asked of values that have none.
 fn holds(op: Cmp, actual: &Value, expected: &Value) -> Option<bool> {
     let ordered = || ordering(actual, expected);
     match op {
@@ -218,8 +185,7 @@ fn holds(op: Cmp, actual: &Value, expected: &Value) -> Option<bool> {
     }
 }
 
-/// Equality by [`ordering`] where it applies, so numbers nested in arrays and
-/// objects compare by value too.
+/// Equality by [`ordering`], so numbers nested in arrays and objects compare by value too.
 fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Array(a), Value::Array(b)) => {
@@ -232,7 +198,6 @@ fn equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Numbers order by value, strings lexicographically; nothing else orders.
 fn ordering(a: &Value, b: &Value) -> Option<Ordering> {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => numbers(a, b),
@@ -241,14 +206,11 @@ fn ordering(a: &Value, b: &Value) -> Option<Ordering> {
     }
 }
 
-/// Numbers by value, without rounding an integer through `f64`.
 fn numbers(a: &serde_json::Number, b: &serde_json::Number) -> Option<Ordering> {
     let exact = |n: &serde_json::Number| integer(n).or_else(|| whole(n.as_f64()?));
     match (exact(a), exact(b)) {
         (Some(a), Some(b)) => Some(a.cmp(&b)),
-        // At most one side is an integer; the other has a fractional part or
-        // lies beyond i128, so rounding the integer to f64 keeps its order and
-        // cannot make the two equal.
+        // The non-integer side is fractional or beyond i128, so rounding keeps the order.
         _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
     }
 }
@@ -258,7 +220,6 @@ fn integer(number: &serde_json::Number) -> Option<i128> {
     number.as_i64().map(i128::from).or_else(|| number.as_u64().map(i128::from))
 }
 
-/// `value` as an exact integer, when it is a whole number within i128.
 fn whole(value: f64) -> Option<i128> {
     const FRACTION: u64 = (1 << 52) - 1;
     const IMPLICIT_ONE: u64 = 1 << 52;
@@ -293,16 +254,11 @@ const fn symbol(op: Cmp) -> &'static str {
     }
 }
 
-/// Whether a certificate expiring at `expires_at` has `days` days left.
-///
-/// `expires_at` is `None` when there was no certificate, and the days are
-/// counted from `now`. The error is the reason, as
-/// [`Assertion::CertExpiresAfter`] words it.
+/// Whether a certificate expiring at `expires_at` has `days` days left from `now`.
 ///
 /// # Errors
 ///
-/// `no TLS certificate`, `certificate expired at ...` or
-/// `certificate expires at ..., less than N days away`.
+/// The reason, as [`Assertion::CertExpiresAfter`] words it.
 pub fn cert_expires_after(
     expires_at: Option<Timestamp>,
     days: u16,
@@ -523,7 +479,6 @@ mod tests {
             assert!(reason.len() < MAX_SHOWN + 100, "{} bytes", reason.len());
             assert!(reason.contains("…, expected == \"up\""), "{reason}");
         }
-        // A short value is quoted whole.
         let short = SnmpExpect { op: Cmp::Eq, value: json!(1) }.evaluate(&oid, &json!(2));
         assert_eq!(short.unwrap_err().to_string(), "1.3.6.1.2.1.1.1.0 is 2, expected == 1");
     }

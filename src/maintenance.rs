@@ -1,12 +1,5 @@
-//! Maintenance windows in the running binary: `valycheck.toml`'s and the
-//! web UI's, combined into the one [`Windows`] the scheduler and the
-//! dispatcher follow.
-//!
-//! [`Maintenance::refresh`] re-reads the UI's windows from the store; the
-//! web calls it, through [`MaintenanceControl`], after each change, and a
-//! SIGHUP brings the file's windows through [`Maintenance::set_file`]. When
-//! the store cannot be read, the UI's windows last read stay in force with
-//! the file's latest.
+//! Maintenance windows in the running binary: `valycheck.toml`'s and the UI's, combined
+//! into the one [`Windows`] the scheduler and dispatcher follow.
 
 use std::sync::Arc;
 
@@ -24,22 +17,18 @@ pub struct Maintenance {
 #[derive(Debug)]
 struct Inner {
     store: Store,
-    /// Held across a refresh, so refreshes run one at a time and the last
-    /// one publishes the latest store.
+    /// Held across a refresh, so refreshes run one at a time and the last publishes the latest.
     state: Mutex<State>,
     windows: watch::Sender<Windows>,
 }
 
 #[derive(Debug, Default)]
 struct State {
-    /// The file's windows.
     file: Windows,
-    /// The UI's windows, as last read from the store.
     ui: Vec<Window>,
 }
 
 impl Maintenance {
-    /// The file's windows and those stored, published at once.
     pub async fn start(store: Store, file: Windows) -> Self {
         let state = Mutex::new(State { file, ui: Vec::new() });
         let inner = Inner { store, state, windows: watch::Sender::default() };
@@ -49,12 +38,10 @@ impl Maintenance {
         maintenance
     }
 
-    /// A receiver of the windows in force, updated on every change.
     pub fn subscribe(&self) -> watch::Receiver<Windows> {
         self.inner.windows.subscribe()
     }
 
-    /// Replaces the file's windows, as after a reload.
     #[allow(
         clippy::significant_drop_tightening,
         reason = "the lock serializes publishing: held until the windows are sent, so the last \
@@ -66,17 +53,14 @@ impl Maintenance {
             return;
         }
         state.file = file;
-        // On failure the file's windows are in force anyway; it is logged.
         let _ = self.publish(&mut state).await;
     }
 
-    /// Re-reads the stored windows and publishes them with the file's. A
-    /// stored window that no longer parses is logged and left out.
+    /// Re-reads the stored windows and publishes them with the file's.
     ///
     /// # Errors
     ///
-    /// When the store cannot be read: the stored windows last read stay in
-    /// force.
+    /// When the store cannot be read; the windows last read stay in force.
     #[allow(
         clippy::significant_drop_tightening,
         reason = "the lock serializes publishing: held until the windows are sent, so the last \
@@ -87,8 +71,7 @@ impl Maintenance {
         self.publish(&mut state).await
     }
 
-    /// Publishes `state`'s file windows with the stored ones, re-read; with
-    /// those last read when the store cannot be read, which is the error.
+    /// Publishes the file windows with the stored ones, or those last read on error.
     async fn publish(&self, state: &mut State) -> valycheck_store::Result<()> {
         let read = match self.inner.store.windows().await {
             Ok(stored) => {
@@ -188,8 +171,7 @@ mod tests {
         let windows = maintenance.subscribe();
         store.close().await;
 
-        // A reload while the store is unreadable: the new file windows, with
-        // the stored ones last read.
+        // A reload while the store is unreadable keeps the stored windows last read.
         maintenance.set_file(std::iter::once(window("reloaded")).collect()).await;
         assert_eq!(names(&windows.borrow()), ["reloaded", "ok"]);
         assert!(maintenance.refresh().await.is_err());
