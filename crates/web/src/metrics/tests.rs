@@ -250,8 +250,7 @@ async fn the_metrics_token_and_api_tokens_both_pass() {
 fn the_health_states_are_one_per_variant() {
     let states: Vec<_> = states().collect();
     assert_eq!(states, ["up", "pending", "down", "maintenance", "paused"]);
-    // Adding a `Health` variant breaks this match until it is given a
-    // position, and `HEALTHS` must hold it there for this to pass.
+    // A new `Health` variant breaks this match until `HEALTHS` positions it.
     let position = |health: Health| match health {
         Health::Up => 0,
         Health::Pending { .. } => 1,

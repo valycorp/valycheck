@@ -1,14 +1,9 @@
 //! Adding, editing, pausing, resuming and deleting monitors from the UI.
 //!
-//! Only [`Source::Ui`] monitors change here. A file monitor's edit page is
-//! read-only and every change to it is refused server-side with `403`: it is
-//! edited in `valycheck.toml`. The one exception is deleting a file monitor
-//! that has left the config, which the scheduler keeps paused with its
-//! history (see `plans/PLAN.md`); a paused file monitor means exactly that,
-//! so file monitors cannot be paused from the UI.
-//!
-//! Each change is stored first and then handed to the scheduler through
-//! [`MonitorControl`], which restarts the monitor from what is stored.
+//! Only [`Source::Ui`] monitors change here; a file monitor is edited in
+//! `valycheck.toml` and changes to it are refused with `403`, except deleting
+//! one that has left the config. Each change is stored, then handed to the
+//! scheduler through [`MonitorControl`].
 
 pub(crate) mod form;
 
@@ -28,12 +23,9 @@ use crate::views::monitor_form::{self, Edit, PushUrl, monitor_path};
 use crate::views::{self, Flash, FlashKind};
 use crate::{AppState, MonitorControl};
 
-/// Random bytes in a UI monitor's id (`ui-` and 16 hex digits).
 const ID_BYTES: usize = 8;
-/// Random bytes in a push token: 256 bits, as 64 hex digits.
 const TOKEN_BYTES: usize = 32;
 
-/// The monitor management routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/monitors/new", get(new_page).post(create))
@@ -44,18 +36,12 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/monitors/{id}/delete", post(delete))
 }
 
-/// Why a request was not carried out, answered as an error page.
 #[derive(Debug)]
 enum Failure {
-    /// No monitor has the id.
     NotFound,
-    /// The monitor comes from `valycheck.toml`; the reason says what to do.
     FromFile(&'static str),
-    /// The store or the system's random source failed: the `500` page, its
-    /// cause logged by [`views::internal`].
+    /// The store or the random source failed; the cause is logged.
     Internal((StatusCode, Markup)),
-    /// The change is stored but the scheduler has stopped. Only for handlers
-    /// that store the change before telling the scheduler.
     Stopped,
 }
 
@@ -75,8 +61,7 @@ impl IntoResponse for Failure {
     }
 }
 
-/// [`Failure::Internal`], for `map_err`: the cause is logged, not shown, as
-/// it may name database internals.
+/// [`Failure::Internal`]; the cause is logged, not shown.
 fn internal<E: std::fmt::Display>(cause: E) -> Failure {
     Failure::Internal(views::internal("monitor management failed", cause))
 }
@@ -93,7 +78,6 @@ const PAUSE_FILE: &str =
 const DELETE_FILE: &str =
     "This monitor is still in valycheck.toml: remove it from the file before deleting it.";
 
-/// `bytes` random bytes from the operating system, as lowercase hex.
 fn random_hex(bytes: usize) -> Result<String, Failure> {
     let mut buf = vec![0_u8; bytes];
     getrandom::fill(&mut buf).map_err(internal)?;
@@ -110,8 +94,7 @@ fn redirect(headers: &HeaderMap, to: &str) -> Response {
     }
 }
 
-/// `422` with `page`, which shows the form again. Never stored: the form
-/// holds what was typed, a check's credentials included.
+/// `422` with `page`. Never stored: the form holds credentials as typed.
 fn invalid(page: Markup) -> Response {
     views::no_store((StatusCode::UNPROCESSABLE_ENTITY, page))
 }
@@ -128,8 +111,6 @@ async fn is_paused(state: &AppState, id: &MonitorId) -> Result<bool, Failure> {
     Ok(state.store.state(id).await.map_err(internal)? == Some(Health::Paused))
 }
 
-/// An error when a monitor other than `id` is called `name`, as names are
-/// unique.
 async fn check_name_free(
     state: &AppState,
     monitor: &Monitor,
@@ -139,14 +120,12 @@ async fn check_name_free(
     Ok(taken.then(|| name_taken(monitor.name())))
 }
 
-/// The form error for a name another monitor has.
 fn name_taken(name: &str) -> FormError {
     FormError(format!("Name: another monitor is called `{name}`."))
 }
 
-/// What to answer when storing a monitor failed with `cause`: the name
-/// error [`check_name_free`] gives when another monitor took the name since
-/// it was checked (two changes raced), or [`Failure::Internal`].
+/// The name error when another monitor took the name since it was checked
+/// (two changes raced), else [`Failure::Internal`].
 fn store_failed(cause: valycheck_store::Error) -> Result<FormError, Failure> {
     match cause {
         valycheck_store::Error::NameTaken(name) => Ok(name_taken(&name)),
@@ -172,19 +151,15 @@ struct NewQuery {
     kind: Option<String>,
 }
 
-/// `GET /monitors/new?kind=…`: the empty form of a kind, HTTP by default.
 async fn new_page(Query(query): Query<NewQuery>) -> Markup {
     let kind = query.kind.as_deref().and_then(Kind::parse).unwrap_or_default();
     monitor_form::new_page(&MonitorForm::new(kind), None)
 }
 
-/// `GET /monitors/new/assertion`: one empty assertion row, for htmx to add.
 async fn assertion_row() -> Markup {
     monitor_form::assertion_row(&AssertionRow::default())
 }
 
-/// `POST /monitors/new`: stores a new UI monitor and starts it. A push
-/// monitor gets a fresh random token.
 async fn create(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -220,9 +195,8 @@ async fn create(
     Ok(redirect(&headers, &path))
 }
 
-/// `GET /monitors/{id}/edit`: the form filled in; read-only for a file
-/// monitor. Never stored: it shows the check's credentials and a push
-/// monitor's token in the clear.
+/// `GET /monitors/{id}/edit`. Never stored: it shows credentials and the push
+/// token in the clear.
 async fn edit_page(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -241,8 +215,6 @@ async fn edit_page(
     Ok(views::no_store(monitor_form::edit_page(&edit, None)))
 }
 
-/// `POST /monitors/{id}/edit`: replaces a UI monitor and restarts it. A
-/// push monitor keeps its token.
 async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -288,15 +260,11 @@ async fn update(
     Ok(redirect(&headers, &format!("{}/edit", monitor_path(&id))))
 }
 
-/// Sets a UI monitor's health to `health` and restarts it, which then runs
-/// checks or idles as that health says.
+/// Sets a UI monitor's health and restarts it.
 ///
-/// The health is stored at once, so the next page shows it and it holds
-/// with the scheduler stopped, and the scheduler stores it again as it
-/// applies the change. A pause is stored once the running task has stopped,
-/// as a beat that task was storing lands over the first write; a resume is
-/// stored in turn after any pause queued before it, which would otherwise
-/// store Paused over it.
+/// The health is stored now, so it shows and holds with the scheduler stopped,
+/// and again by the scheduler: for a pause once the running task stops (a late
+/// beat would overwrite it), for a resume after any pause queued before it.
 async fn set_health(
     state: &AppState,
     id: String,
@@ -318,7 +286,6 @@ async fn set_health(
     Ok(redirect(headers, &format!("{}/edit", monitor_path(&id))))
 }
 
-/// `POST /monitors/{id}/pause`: a paused monitor runs no checks.
 async fn pause(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -327,8 +294,6 @@ async fn pause(
     set_health(&state, id, &headers, Health::Paused).await
 }
 
-/// `POST /monitors/{id}/resume`: the monitor starts again from Up, as when
-/// it leaves Paused in `step`.
 async fn resume(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -344,10 +309,8 @@ async fn resume(
     set_health(&state, id, &headers, Health::Up).await
 }
 
-/// `POST /monitors/{id}/delete`: stops the monitor and deletes it with its
-/// beats, state and rollups. A file monitor goes only once it has left the
-/// config. Only the monitor's source is read, not the whole monitor, so one
-/// that no longer loads can be deleted too.
+/// Only the monitor's source is read, so one that no longer loads can be
+/// deleted too.
 async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -360,9 +323,7 @@ async fn delete(
         return Err(Failure::FromFile(DELETE_FILE));
     }
     // Stopped first, so no beat of a running task lands after the delete. A
-    // stopped scheduler runs no task, so the delete goes ahead: answering
-    // `Failure::Stopped` here would claim a change was saved that was not.
-    // The control that stopped the monitor's task, if one did.
+    // stopped scheduler runs no task, so the delete still goes ahead.
     let stopped_by = match control(&state) {
         Some(control) => match control.remove(id.clone()).await {
             Ok(()) => Some(control),

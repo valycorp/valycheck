@@ -1,11 +1,6 @@
-//! The push endpoint: `GET` or `POST /push/{token}`, the heartbeat of a push
-//! monitor.
+//! The push endpoint (`GET`/`POST /push/{token}`), the heartbeat of a push monitor.
 //!
-//! A call reports the monitor up, or down with `?status=down`; `msg` is the
-//! reason a down report carries and `ping` a latency in milliseconds. The
-//! route is public and exempt from the CSRF check (see the auth module): the
-//! token is the only credential. Handing the report to the monitor is the
-//! [`PushSink`]'s job, which the scheduler implements.
+//! Public and CSRF-exempt: the token is the only credential.
 
 use std::fmt;
 use std::time::Duration;
@@ -19,16 +14,12 @@ use valycheck_core::{Outcome, Verdict};
 
 use crate::AppState;
 
-/// The longest `msg` kept, in characters; the rest is dropped.
 const MAX_MESSAGE: usize = 256;
 
 /// Where push reports go: the running push monitors.
 pub trait PushSink: fmt::Debug + Send + Sync + 'static {
-    /// Hands `outcome` to the monitor whose push token is `token`.
-    ///
-    /// Implementations compare `token` with every monitor's token in
-    /// constant time (see [`valycheck_core::PushCheck::accepts`]), so an
-    /// unknown token costs the same as a known one.
+    /// Hands `outcome` to the monitor with push token `token`; implementations compare tokens in
+    /// constant time ([`valycheck_core::PushCheck::accepts`]) so unknown tokens cost the same.
     ///
     /// # Errors
     ///
@@ -71,7 +62,6 @@ enum Status {
     Down,
 }
 
-/// The query of a push call. Anything else in it is ignored.
 #[derive(Debug, Default, Deserialize)]
 struct Report {
     #[serde(default)]
@@ -82,8 +72,7 @@ struct Report {
 }
 
 impl Report {
-    /// The outcome reported, or `None` when `ping` is not a non-negative
-    /// number of milliseconds.
+    /// `None` when `ping` is not a non-negative number of milliseconds.
     fn outcome(self) -> Option<Outcome> {
         let latency = match self.ping {
             Some(ms) => Some(Duration::try_from_secs_f64(ms).ok()?.checked_div(1000)?),
@@ -104,8 +93,7 @@ impl Report {
     }
 }
 
-/// Hands the report to the token's monitor: `200`, `404` for an unknown
-/// token, `400` for a malformed query.
+/// `200`, `404` for an unknown token, `400` for a malformed query.
 async fn push(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -134,7 +122,6 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
-    /// A sink that knows [`TOKEN`] and keeps what was pushed to it.
     #[derive(Debug, Default)]
     struct Recorder(Mutex<Vec<Outcome>>);
 

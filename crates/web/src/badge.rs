@@ -1,30 +1,10 @@
-//! Public SVG badges for monitors that opt in (`badges = true`):
+//! Public SVG badges for monitors that opt in (`badges = true`). A monitor
+//! that has not opted in answers `404`, as one that does not exist, so badges
+//! reveal no other monitor's name or id.
 //!
-//! - `GET /badge/{id}/status.svg`: the current health, labelled with the name;
-//! - `GET /badge/{id}/uptime/{range}.svg`: uptime over `24h`, `7d`, `30d` or `1y`;
-//! - `GET /badge/{id}/response.svg`: the average response time over 24 hours.
-//!
-//! They need no login. A monitor that has not opted in answers exactly as
-//! one that does not exist, `404`, so badges reveal no other monitor's name
-//! or id. Uptime and response time come from the rollups, as the charts do.
-//!
-//! Anyone can request a badge, so each is drawn from the store at most once
-//! per [`TTL`] and served from memory meanwhile ([`BadgeCache`], one per
-//! [`AppState`]):
-//!
-//! - **Key**: the monitor's id and the badge (status, uptime over a range, or
-//!   response time).
-//! - **Value**: the drawn SVG, or that the id has no public badges (`404`).
-//! - **Bound**: [`MAX_BADGES`] keys; adding one past it drops every expired
-//!   key, and every key when none has expired, so ids that do not exist
-//!   cannot grow it.
-//! - **TTL**: [`TTL`], the period a client may cache the badge for too.
-//!   Nothing else invalidates a badge: a change to the monitor (its health,
-//!   its name, its badges turned off, its deletion) shows once its badge
-//!   expires, as it does for a client that cached it.
-//!
-//! Requests that miss on one key at once wait for a single draw; a failed
-//! draw keeps nothing, so the next request draws again.
+//! Each badge is drawn at most once per [`TTL`] and served from [`BadgeCache`]
+//! meanwhile; nothing else invalidates it. Past [`MAX_BADGES`] keys, expired
+//! keys are dropped (every key when none has), so unknown ids cannot grow it.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -45,7 +25,6 @@ use crate::views::badge::{Color, badge};
 use crate::views::monitors::{format_latency, format_percent};
 use crate::{AppState, list};
 
-/// The uptime ranges, as named in the badge's address and label.
 const RANGES: [(&str, ChartRange); 4] = [
     ("24h", ChartRange::Day),
     ("7d", ChartRange::Week),
@@ -53,45 +32,32 @@ const RANGES: [(&str, ChartRange); 4] = [
     ("1y", ChartRange::Year),
 ];
 
-/// How long a client or proxy may cache a badge: [`TTL`].
 const CACHE: &str = "max-age=60";
 
-/// How long a drawn badge is served from memory before the store is read
-/// again; the `max-age` of [`CACHE`].
+/// How long a drawn badge is served before the store is read again.
 const TTL: Duration = Duration::from_secs(60);
 
-/// The most badges [`BadgeCache`] keeps.
 const MAX_BADGES: usize = 1024;
 
-/// Which of a monitor's badges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
-    /// The current health.
     Status,
-    /// Uptime over `range`, named `name` in the label.
     Uptime { name: &'static str, range: ChartRange },
-    /// The average response time over 24 hours.
     Response,
 }
 
-/// A badge, by its monitor and kind.
 type Key = (MonitorId, Kind);
 
-/// A badge as drawn: the SVG, or `None` when its monitor has no public
-/// badges.
+/// The drawn SVG, or `None` when its monitor has no public badges.
 type Drawn = Option<Bytes>;
 
-/// A key's badge and when it was drawn, behind the lock a draw holds.
 type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Drawn)>>>;
 
-/// The badges drawn recently, shared by every request; the module doc says
-/// what it keeps and for how long.
+/// The badges drawn recently, shared by every request.
 #[derive(Debug, Default)]
 pub(crate) struct BadgeCache(Mutex<HashMap<Key, Slot>>);
 
 impl BadgeCache {
-    /// `key`'s slot, made empty on first use, making room first when
-    /// [`MAX_BADGES`] are kept.
     fn slot(&self, key: &Key, now: Instant) -> Slot {
         #[expect(clippy::expect_used, reason = "a poisoned cache must not serve badges")]
         let mut slots = self.0.lock().expect("badge cache mutex poisoned");
@@ -113,9 +79,7 @@ impl BadgeCache {
         Arc::clone(slots.entry(key.clone()).or_default())
     }
 
-    /// `key`'s badge: the one kept if it was drawn less than [`TTL`] before
-    /// `now()`, else the result of `draw`, kept as drawn at `now()` once it
-    /// succeeds. Concurrent calls for one key run `draw` once.
+    /// `key`'s badge, redrawn once older than [`TTL`]; one draw per key at a time.
     async fn get_or_draw<F>(
         &self,
         key: &Key,
@@ -139,7 +103,6 @@ impl BadgeCache {
     }
 }
 
-/// The badge routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/badge/{id}/status.svg", get(status))
@@ -147,7 +110,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/badge/{id}/response.svg", get(response))
 }
 
-/// What a badge handler answers when it has no badge to draw.
 #[derive(Debug)]
 enum Failure {
     /// No such monitor, its badges are private, or no such range.
@@ -177,8 +139,7 @@ impl IntoResponse for Failure {
     }
 }
 
-/// An SVG image response. The image loads nothing and runs nothing, which
-/// the policy enforces should it ever be opened as a page.
+/// An SVG response, under a policy that lets it run nothing if opened as a page.
 struct Svg(Bytes);
 
 impl IntoResponse for Svg {
@@ -193,12 +154,10 @@ impl IntoResponse for Svg {
     }
 }
 
-/// The monitor `id` when its badges are public.
 async fn public(store: &Store, id: &MonitorId) -> valycheck_store::Result<Option<Monitor>> {
     Ok(store.monitor(id).await?.filter(|monitor| monitor.badges))
 }
 
-/// `range` of `id`'s rollups merged into one.
 async fn merged(
     store: &Store,
     id: &MonitorId,
@@ -208,7 +167,6 @@ async fn merged(
     Ok(list::merged(&store.rollups(id, range, now).await?))
 }
 
-/// `id`'s `kind` badge, drawn at most once per [`TTL`].
 async fn cached(state: &AppState, id: String, kind: Kind) -> Result<Svg, Failure> {
     let key = (MonitorId::new(id), kind);
     let draw = || draw(&state.store, &key.0, kind, Timestamp::now());
@@ -216,8 +174,6 @@ async fn cached(state: &AppState, id: String, kind: Kind) -> Result<Svg, Failure
     drawn.map(Svg).ok_or(Failure::NotFound)
 }
 
-/// `id`'s `kind` badge read from the store as of `now`, or `None` when its
-/// badges are not public.
 async fn draw(
     store: &Store,
     id: &MonitorId,
@@ -260,12 +216,10 @@ async fn draw(
     Ok(Some(Bytes::from(svg.into_string())))
 }
 
-/// `GET /badge/{id}/status.svg`.
 async fn status(State(state): State<AppState>, Path(id): Path<String>) -> Result<Svg, Failure> {
     cached(&state, id, Kind::Status).await
 }
 
-/// `GET /badge/{id}/uptime/{range}.svg`.
 async fn uptime(
     State(state): State<AppState>,
     Path((id, file)): Path<(String, String)>,
@@ -277,7 +231,6 @@ async fn uptime(
     cached(&state, id, Kind::Uptime { name, range }).await
 }
 
-/// `GET /badge/{id}/response.svg`.
 async fn response(State(state): State<AppState>, Path(id): Path<String>) -> Result<Svg, Failure> {
     cached(&state, id, Kind::Response).await
 }
@@ -303,8 +256,7 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
-    /// A router over a store holding `public` (badges on, up) and
-    /// `private` (badges off).
+    /// A router over a store holding `public` (badges on, up) and `private` (off).
     async fn app() -> (Router, tempfile::TempDir) {
         let (state, dir) = state().await;
         let mut public = monitor("public");
@@ -364,7 +316,6 @@ mod tests {
         assert_eq!(get(app, "/badge/nope/status.svg").await.status(), StatusCode::NOT_FOUND);
     }
 
-    /// `key`'s badge from `cache` at `now`, counting each draw in `draws`.
     async fn draw_counting(
         cache: &BadgeCache,
         key: &Key,
@@ -423,7 +374,6 @@ mod tests {
             draw_counting(&cache, &key, now, &draws).await;
             assert!(cache.0.lock().unwrap().len() <= MAX_BADGES);
         }
-        // Expired keys are dropped first.
         let later = now.checked_add(TTL).unwrap();
         draw_counting(&cache, &(MonitorId::new("fresh"), Kind::Status), later, &draws).await;
         assert!(cache.0.lock().unwrap().len() <= MAX_BADGES);

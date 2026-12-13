@@ -1,5 +1,4 @@
-//! The maintenance page: the windows in force and a form to add a one-off
-//! window.
+//! The maintenance page: the windows in force and a form to add a one-off window.
 
 use jiff::Timestamp;
 use maud::{Markup, html};
@@ -15,9 +14,7 @@ use crate::maintenance::{PATH, WindowForm};
 pub(crate) struct Page<'a> {
     /// The windows from `valycheck.toml`.
     pub file: &'a Windows,
-    /// The windows added here, with their ids.
     pub stored: &'a [(i64, StoredWindow)],
-    /// The add form's values.
     pub form: &'a WindowForm,
     pub now: Timestamp,
 }

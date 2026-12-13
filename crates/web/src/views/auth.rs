@@ -28,8 +28,7 @@ pub fn login(flash: Option<&Flash>, username: &str) -> Markup {
     page("Log in", flash, &content)
 }
 
-/// The second login step, when TOTP is on: a code from the app or a
-/// recovery code.
+/// The second login step when TOTP is on: an app code or a recovery code.
 #[must_use]
 pub fn login_code(flash: Option<&Flash>) -> Markup {
     let content = html! {
@@ -51,8 +50,7 @@ pub fn login_code(flash: Option<&Flash>) -> Markup {
     page("Log in", flash, &content)
 }
 
-/// The setup form that creates the admin account, keeping the `username`
-/// already typed.
+/// The setup form that creates the admin account.
 #[must_use]
 pub fn setup(flash: Option<&Flash>, username: &str, min_password_chars: usize) -> Markup {
     let content = html! {

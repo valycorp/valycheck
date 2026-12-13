@@ -1,9 +1,4 @@
-//! The alerting pages: alerts (firing, resolved, history) and receivers
-//! (configuration, send history, "send test").
-//!
-//! The alerts page subscribes to [`EVENTS_URL`]: each of its three sections
-//! is replaced by the SSE event of the same name ([`sections`]). A receiver
-//! card replaces itself with the card the test send answers.
+//! The alerting pages: alerts, live over SSE with one event per section, and receivers.
 
 use jiff::Timestamp;
 use maud::{Markup, html};
@@ -28,11 +23,8 @@ const SHOWN_APART: [&str; 2] = ["alertname", "monitor"];
 /// What the alerts page shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Alerts {
-    /// Every firing alert, oldest first.
     pub firing: Vec<StoredAlert>,
-    /// The latest resolved alerts, the latest resolved first.
     pub resolved: Vec<StoredAlert>,
-    /// The latest episodes, the latest started first.
     pub history: Vec<StoredAlert>,
 }
 
@@ -117,11 +109,8 @@ fn row(alert: &StoredAlert, now: Timestamp) -> Markup {
 /// How a test send went, shown on top of the receiver's card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TestResult {
-    /// The receiver took it.
     Sent,
-    /// It failed, for this reason.
     Failed(String),
-    /// This valycheck cannot send tests (nothing implements them).
     Unavailable,
 }
 
@@ -129,9 +118,7 @@ pub(crate) enum TestResult {
 #[derive(Debug)]
 pub(crate) struct ReceiverCard<'a> {
     pub receiver: &'a ReceiverInfo,
-    /// Its latest sends, the latest first.
     pub sends: &'a [SendRecord],
-    /// The test send it answers, if it does.
     pub result: Option<TestResult>,
 }
 
@@ -229,8 +216,7 @@ fn send_row(send: &SendRecord) -> Markup {
     }
 }
 
-/// The time from `from` to `to` in its two largest units, such as
-/// `2h 5m`; `0s` when `to` is not later.
+/// The time from `from` to `to` in its two largest units (`2h 5m`); `0s` when not later.
 fn format_span(from: Timestamp, to: Timestamp) -> String {
     let secs = to.as_second().saturating_sub(from.as_second()).max(0);
     let parts =

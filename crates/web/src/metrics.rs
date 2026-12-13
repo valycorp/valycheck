@@ -1,31 +1,9 @@
-//! Prometheus metrics, on two endpoints with different meanings.
+//! Prometheus metrics: `/metrics` about valycheck itself ([`Metrics`]) and
+//! `/metrics/monitors` about what is monitored, built from the store at
+//! scrape time with one series set per monitor.
 //!
-//! - `/metrics` is about valycheck itself: how long checks take by kind,
-//!   how late the scheduler starts them, store query latency, HTTP requests,
-//!   notification send results, and scheduler events alerting fell behind
-//!   on and missed. [`Metrics`] holds these; the scheduler,
-//!   the store's callers, the HTTP layer ([`track`]) and later the notifier
-//!   feed it.
-//! - `/metrics/monitors` is about what is monitored. It is built at scrape
-//!   time from the store, one series set per monitor labelled `monitor` (its
-//!   name), `kind` and the monitor's own labels, sanitized with
-//!   [`label_name`]:
-//!   - `valycheck_monitor_up`: 1 when the latest check passed, 0 when it
-//!     failed; absent before the first check.
-//!   - `valycheck_monitor_health{state}`: 1 for the current health (`up`,
-//!     `pending`, `down`, `maintenance`, `paused`), 0 for the others. A
-//!     monitor with no stored health yet is up, as the scheduler starts it.
-//!   - `valycheck_monitor_response_seconds`: the latest check's latency.
-//!   - `valycheck_monitor_cert_expiry_timestamp_seconds`: when the TLS
-//!     certificate the latest check saw expires.
-//!   - `valycheck_monitor_last_check_timestamp_seconds`: when the latest
-//!     check ran.
-//!
-//! Both are in the Prometheus text format (0.0.4). Both are public (see the
-//! auth module) until the state carries a metrics token or an API token with
-//! the `metrics` scope exists: then each answers `401` to a request without
-//! `Authorization: Bearer <token>` naming either, and `403` to an API token
-//! without that scope.
+//! Both are public until a metrics token or an API token with the `metrics`
+//! scope exists; then they need `Authorization: Bearer` with either.
 
 use std::fmt;
 use std::sync::Arc;
@@ -56,14 +34,10 @@ use crate::api::{HEALTHS, health_name};
 use crate::tokens::{self, Denied};
 use crate::{AppState, list};
 
-/// A family of histograms built by a plain function.
 type Histograms<L> = Family<L, Histogram, fn() -> Histogram>;
 
-/// valycheck's own metrics, served on `/metrics`.
-///
-/// Each instance has its own registry (there is no global one) and is cheap
-/// to clone: clones share the registry, so the scheduler and the web server
-/// hold the same metrics.
+/// valycheck's own metrics, served on `/metrics`. Clones share one registry,
+/// so the scheduler and the web server hold the same metrics.
 #[derive(Clone)]
 pub struct Metrics {
     inner: Arc<Inner>,
@@ -183,7 +157,6 @@ impl Default for Metrics {
     }
 }
 
-/// Registers the count of scheduler events alerting missed.
 fn register_missed_events(registry: &mut Registry) -> Counter {
     let missed_events = Counter::default();
     registry.register(
@@ -212,8 +185,7 @@ impl Metrics {
         self.inner.scheduler_lag.observe(lag.as_secs_f64());
     }
 
-    /// Records that the store query named `query` (such as `"append_beat"`)
-    /// took `took`.
+    /// Records that the store query `query` (such as `"append_beat"`) took `took`.
     pub fn observe_store_query(&self, query: &'static str, took: Duration) {
         let labels = QueryLabels { query };
         self.inner.store_duration.get_or_create(&labels).observe(took.as_secs_f64());
@@ -226,14 +198,13 @@ impl Metrics {
         self.inner.notifications.get_or_create(&labels).inc();
     }
 
-    /// Records that alerting fell `missed` scheduler events behind and
-    /// lost them.
+    /// Records that alerting lost `missed` scheduler events.
     pub fn record_missed_events(&self, missed: u64) {
         self.inner.missed_events.inc_by(missed);
     }
 
-    /// Records an HTTP request to `route` (the matched route pattern, never
-    /// the raw path, so the series stay few) answered with `status`.
+    /// Records a request to `route`, the matched pattern, never the raw path, so
+    /// the series stay few.
     fn observe_request(&self, method: &Method, route: &str, status: StatusCode, took: Duration) {
         let method = method_label(method);
         let requests = RequestLabels { method, route: route.to_owned(), status: status.as_u16() };
@@ -269,14 +240,12 @@ fn method_label(method: &Method) -> &'static str {
     }
 }
 
-/// The two metrics routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/metrics", get(own)).route("/metrics/monitors", get(monitors))
 }
 
-/// Counts every request and times it until its response starts, by method,
-/// matched route and status. A request no route matched counts under the
-/// route `unmatched`.
+/// Counts and times every request by method, matched route and status;
+/// unmatched requests count under the route `unmatched`.
 pub(crate) async fn track(
     State(metrics): State<Metrics>,
     request: Request,
@@ -293,7 +262,6 @@ pub(crate) async fn track(
     response
 }
 
-/// `GET /metrics`: valycheck's own metrics.
 async fn own(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(refused) = refuse(&state, &headers).await {
         return refused;
@@ -301,7 +269,6 @@ async fn own(State(state): State<AppState>, headers: HeaderMap) -> Response {
     exposition(state.metrics.encode())
 }
 
-/// `GET /metrics/monitors`: one series set per monitor, from the store.
 async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(refused) = refuse(&state, &headers).await {
         return refused;
@@ -318,9 +285,8 @@ async fn monitors(State(state): State<AppState>, headers: HeaderMap) -> Response
     }
 }
 
-/// The bearer token the metrics endpoints take (`--metrics-token`). Its
-/// `Debug` never shows it; [`Token::expose`] is the one way to read it.
-/// Its copy of the text is zeroed when the last handle drops.
+/// The metrics endpoints' bearer token. `Debug` never shows it, and its copy
+/// is zeroed when the last handle drops.
 #[derive(Clone)]
 pub(crate) struct Token(Arc<Zeroizing<String>>);
 
@@ -329,7 +295,6 @@ impl Token {
         Self(Arc::new(Zeroizing::new(token.to_owned())))
     }
 
-    /// The token itself, to compare a request's against.
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }
@@ -342,11 +307,6 @@ impl fmt::Debug for Token {
 }
 
 /// `None` to serve a metrics request, or the response refusing it.
-///
-/// The endpoints are guarded once the state has a metrics token or any API
-/// token holds the `metrics` scope; then a request needs
-/// `Authorization: Bearer` with either. Without both they are open, and a
-/// token sent anyway is not checked.
 async fn refuse(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let given = tokens::bearer(headers);
     if let (Some(expected), Some(given)) = (state.metrics_token.as_ref().map(Token::expose), given)
@@ -390,9 +350,8 @@ fn unavailable(e: &valycheck_store::Error) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "cannot check the token\n").into_response()
 }
 
-/// Whether `given` is `expected`, in a time that depends neither on where
-/// they first differ nor on their lengths: their SHA-256 digests are
-/// compared in constant time.
+/// Whether `given` is `expected`, comparing SHA-256 digests in constant time so
+/// the timing reveals neither where they differ nor their lengths.
 fn same_token(expected: &str, given: &str) -> bool {
     let (expected, given) = (Sha256::digest(expected), Sha256::digest(given));
     expected.as_slice().ct_eq(given.as_slice()).into()
@@ -408,7 +367,6 @@ fn exposition(text: Result<String, fmt::Error>) -> Response {
     }
 }
 
-/// What `/metrics/monitors` reports about one monitor.
 #[derive(Debug)]
 struct MonitorStatus {
     monitor: Monitor,
@@ -416,7 +374,6 @@ struct MonitorStatus {
     latest: Option<Beat>,
 }
 
-/// Every monitor with its health and latest beat.
 async fn load(store: &Store) -> valycheck_store::Result<Vec<MonitorStatus>> {
     list::per_monitor(store.monitors().await?, |monitor| async move {
         let health = store.state(&monitor.id).await?.unwrap_or(Health::Up);
@@ -434,23 +391,18 @@ fn render_monitors(statuses: Vec<MonitorStatus>) -> Result<String, fmt::Error> {
     Ok(out)
 }
 
-/// The monitors as seen at one scrape.
 #[derive(Debug)]
 struct MonitorsCollector(Vec<MonitorStatus>);
 
-/// A series' labels, in order.
 type SeriesLabels = Vec<(String, String)>;
 
-/// The health states, as the `state` label spells them: one per kind of
-/// health, so a new kind gets its series.
+/// The `state` label values, one per kind of health.
 fn states() -> impl Iterator<Item = &'static str> {
     HEALTHS.into_iter().map(health_name)
 }
 
-/// A monitor's labels: `monitor`, `kind`, then its own under their
-/// Prometheus names. A monitor's labels pass
-/// [`valycheck_core::check_labels`], so none is reserved and no two share a
-/// Prometheus name: a scrape never has duplicate names.
+/// A monitor's labels: `monitor`, `kind`, then its own under Prometheus names;
+/// [`valycheck_core::check_labels`] guarantees no two share a name.
 fn series_labels(monitor: &Monitor) -> SeriesLabels {
     let own =
         monitor.labels().iter().map(|(name, value)| (label_name(name).into_owned(), value.clone()));
@@ -517,7 +469,6 @@ impl Collector for MonitorsCollector {
     }
 }
 
-/// Encodes one gauge family with a series per item of `values`, in order.
 fn gauges(
     encoder: &mut DescriptorEncoder<'_>,
     name: &str,

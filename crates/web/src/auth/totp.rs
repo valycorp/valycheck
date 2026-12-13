@@ -1,10 +1,7 @@
 //! TOTP (RFC 6238) and recovery codes: the pure parts of the second factor.
 //!
-//! Codes are the authenticator apps' default: HMAC-SHA1, six digits, a
-//! 30-second step. A code is accepted for the current step or the one either
-//! side of it, to allow for clock drift and slow typing. Recovery codes are
-//! 80 random bits written as 16 base32 characters in groups of four, and
-//! stored as their SHA-256.
+//! A code is accepted for the current step or the one either side of it, to
+//! allow for clock drift and slow typing.
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,17 +13,12 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// The issuer shown in authenticator apps.
 const ISSUER: &str = "valycheck";
-/// Seconds per time step.
 const STEP_SECS: u64 = 30;
-/// Codes have this many digits: `10^6`.
 const MODULUS: u32 = 1_000_000;
-/// Bytes in a new key: 160 bits, RFC 4226's recommendation.
 const SECRET_BYTES: usize = 20;
 /// Recovery codes made at enrolment.
 pub const RECOVERY_CODES: usize = 10;
-/// Random bytes per recovery code: 80 bits, 16 base32 characters.
 const RECOVERY_BYTES: usize = 10;
 
 /// A TOTP shared key. Its `Debug` never shows the key, it is not
@@ -77,8 +69,7 @@ impl Secret {
         )
     }
 
-    /// The code for time step `step`; `None` only if HMAC refused the key,
-    /// which it never does.
+    /// The code for time step `step`; `None` only if HMAC refused the key.
     pub fn code(&self, step: u64) -> Option<u32> {
         let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(&self.0).ok()?;
         mac.update(&step.to_be_bytes());
@@ -89,8 +80,7 @@ impl Secret {
         (u32::from_be_bytes(bytes) & 0x7fff_ffff).checked_rem(MODULUS)
     }
 
-    /// The step, among `now` and the one either side, whose code is
-    /// `code`, skipping steps up to `after` (already used).
+    /// The step within one of `now` whose code is `code`, skipping used steps up to `after`.
     pub fn matching_step(&self, code: u32, now: u64, after: Option<u64>) -> Option<u64> {
         [Some(now), now.checked_sub(1), now.checked_add(1)]
             .into_iter()
@@ -162,8 +152,8 @@ pub fn recovery_codes() -> Result<Vec<String>, getrandom::Error> {
         .collect()
 }
 
-/// The hash a recovery code is stored as: SHA-256 over its letters and
-/// digits, uppercased, so case, dashes and spaces do not matter.
+/// SHA-256 over a recovery code's letters and digits, uppercased, so case,
+/// dashes and spaces do not matter.
 pub fn recovery_hash(code: &str) -> String {
     let normalized: String =
         code.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
@@ -176,7 +166,6 @@ mod tests {
 
     use super::{Input, RECOVERY_CODES, Secret, recovery_codes, recovery_hash, step_at};
 
-    /// RFC 6238's SHA-1 key.
     fn rfc_secret() -> Secret {
         Secret::from_bytes(b"12345678901234567890".to_vec())
     }

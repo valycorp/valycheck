@@ -1,14 +1,7 @@
 //! Public status pages: `GET /status/{slug}`, open to anyone.
 //!
-//! Each [`StatusPage`] is declared in `valycheck.toml` and picks monitors
-//! by label matchers (notify's [`Matcher`], the same syntax routes use). A
-//! page shows only what [`views::status::Entry`] carries: a monitor's name,
-//! its health, its 24-hour uptime and its hourly uptime bars. Ids, labels,
-//! check targets and latencies never reach the page.
-//!
-//! The pages are whatever [`AppState`] holds, and a config reload replaces
-//! them after the server has started: a page left out answers the `404`, and
-//! one that changed shows its new title and selects by its new matchers.
+//! A page shows only what [`views::status::Entry`] carries; ids, labels,
+//! check targets and latencies never reach it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -32,28 +25,18 @@ use crate::AppState;
 use crate::list::{self, Status};
 use crate::views::{self, status::Entry};
 
-/// The longest slug, in characters.
 const MAX_SLUG_CHARS: usize = 64;
 
-/// How long a status page's entries are served from memory before the store
-/// is read again. The page is public, so this bounds the queries anonymous
-/// clients can cause to one read per page per period: requests that find a
-/// page's entries stale while another request is reading them wait for that
-/// read and are served its result (see [`EntriesCache`]).
+/// How long a page's entries are served from memory. The page is public, so
+/// this bounds anonymous clients to one store read per page per period.
 const ENTRIES_TTL: Duration = Duration::from_secs(10);
 
-/// The status page routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/status/{slug}", get(status_page))
 }
 
-/// One public status page, as `[[status_page]]` declares it.
-///
-/// A page with no matchers shows every monitor, as a route with none
-/// matches every alert.
-///
-/// Its title is never blank and no matcher is on a reserved label: both
-/// [`StatusPage::new`] and deserializing refuse such a page.
+/// One public status page, as `[[status_page]]` declares it; no matchers shows
+/// every monitor. Its title is never blank and no matcher is on a reserved label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusPage {
     slug: Slug,
@@ -62,8 +45,6 @@ pub struct StatusPage {
     matchers: Vec<Matcher>,
 }
 
-/// A `[[status_page]]` table as written, before [`StatusPage::new`]
-/// checks it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StatusPageDef {
@@ -86,16 +67,11 @@ impl<'de> Deserialize<'de> for StatusPage {
 }
 
 impl StatusPage {
-    /// The page at `/status/<slug>`, headed `title` with `description`
-    /// under it, showing the monitors whose labels satisfy all of
-    /// `matchers`.
+    /// The page at `/status/<slug>`, showing monitors whose labels satisfy `matchers`.
     ///
     /// # Errors
     ///
-    /// [`InvalidStatusPage::EmptyTitle`] for a blank title, or
-    /// [`InvalidStatusPage::ReservedLabel`] with the first matcher on a
-    /// reserved label, which monitors never carry and so would silently
-    /// match nothing (or everything).
+    /// [`InvalidStatusPage`] for a blank title or a matcher on a reserved label.
     pub fn new(
         slug: Slug,
         title: String,
@@ -167,10 +143,7 @@ impl fmt::Display for InvalidStatusPage {
 
 impl std::error::Error for InvalidStatusPage {}
 
-/// Status pages with unique slugs, in the order given: what
-/// [`AppState::with_status_pages`] and [`AppState::set_status_pages`]
-/// take, so two pages can never share `/status/<slug>` or its cached
-/// entries.
+/// Status pages with unique slugs, in the order given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusPageSet(Vec<StatusPage>);
 
@@ -215,8 +188,7 @@ impl<'a> IntoIterator for &'a StatusPageSet {
     }
 }
 
-/// Two status pages with one slug, from [`StatusPageSet::new`]; holds the
-/// slug.
+/// Two status pages with one slug; holds the slug.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateSlug(Slug);
 
@@ -297,11 +269,8 @@ impl fmt::Display for Slug {
     }
 }
 
-/// The status pages, and their entries as last read from the store.
-///
-/// [`AppState::set_status_pages`] replaces both together: a new set of pages
-/// starts with an empty cache, so no entry selected by an old page's
-/// matchers outlives that page.
+/// The status pages and their cached entries, replaced together so no entry
+/// outlives the page whose matchers selected it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StatusPages {
     /// The pages, in the order the config lists them.
@@ -310,36 +279,26 @@ pub(crate) struct StatusPages {
     pub cache: Arc<EntriesCache>,
 }
 
-/// Each status page's entries as last read from the store, and when.
-///
-/// Keyed by slug, and only configured pages' slugs reach it, so it holds at
-/// most one entry per `[[status_page]]`. An entry is served for
-/// [`ENTRIES_TTL`], then read again; nothing else invalidates it, but the
-/// cache itself is dropped with its pages (see [`StatusPages`]). Each page
-/// has its own async lock, held across the read, so concurrent misses on one
-/// page cause one store read and the others are served its result.
+/// Each configured page's entries as last read, served for [`ENTRIES_TTL`].
+/// A per-page async lock is held across the read, so concurrent misses on one
+/// page cause one store read.
 #[derive(Debug, Default)]
 pub(crate) struct EntriesCache(Mutex<HashMap<Slug, Slot>>);
 
-/// A page's entries and when they were read, behind the lock a read holds.
 type Slot = Arc<tokio::sync::Mutex<Option<Cached>>>;
 
-/// A page's entries and when they were read.
 type Cached = (Instant, Arc<[Entry]>);
 
 impl EntriesCache {
-    /// `slug`'s slot, made empty on first use.
     fn slot(&self, slug: &Slug) -> Slot {
         #[expect(clippy::expect_used, reason = "a poisoned cache must not serve a public page")]
         let mut slots = self.0.lock().expect("status page cache mutex poisoned");
         Arc::clone(slots.entry(slug.clone()).or_default())
     }
 
-    /// `slug`'s entries: those kept if they were read less than
-    /// [`ENTRIES_TTL`] before `now()`, else the result of `read`, kept as
-    /// read at `now()` once it completes. `now()` is asked after the lock is
-    /// held, so a caller that waited out another's read is served its result. Concurrent calls for one slug run `read` once; the others
-    /// wait for it. A failed read keeps nothing, so the next caller reads.
+    /// `slug`'s cached entries if younger than [`ENTRIES_TTL`], else `read`'s result.
+    /// `now()` is asked once the lock is held, so a caller that waited out another's
+    /// read is served its result; a failed read keeps nothing.
     async fn get_or_read<E, F>(
         &self,
         slug: &Slug,
@@ -363,8 +322,7 @@ impl EntriesCache {
     }
 }
 
-/// `GET /status/{slug}`: the page, or a public `404`. Its entries are read
-/// at most once per [`ENTRIES_TTL`].
+/// `GET /status/{slug}`: the page, or a public `404`.
 async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
     let status_pages = state.status_pages.get();
     let Some(page) = status_pages.pages.iter().find(|page| page.slug().as_str() == slug) else {
@@ -380,7 +338,6 @@ async fn status_page(State(state): State<AppState>, Path(slug): Path<String>) ->
     }
 }
 
-/// The monitors `page` selects, as stored at `now`, by name.
 async fn entries(
     store: &Store,
     page: &StatusPage,
@@ -577,7 +534,6 @@ matchers = ["env = staging"]"#,
         assert!(html.contains("new-pick") && !html.contains("old-pick"), "{html}");
     }
 
-    /// Reads `cache`'s `slug` at `now`, counting store reads in `reads`.
     async fn read_counting(
         cache: &EntriesCache,
         slug: &Slug,

@@ -1,11 +1,6 @@
-//! Shields-style SVG badges: a grey label on the left, a coloured value on
-//! the right, such as `uptime 30d | 99.95%`.
-//!
-//! No font is embedded, so text widths are estimated from Verdana's (the
-//! font badges name first) and each text is fitted to its estimate with
-//! `textLength`: a badge never cuts or overflows its text, whatever font the
-//! viewer substitutes. Geometry is computed in tenths of a pixel and drawn
-//! under `scale(.1)`, as shields.io does, so every coordinate is an integer.
+//! Shields-style SVG badges, such as `uptime 30d | 99.95%`.
+//! No font is embedded: widths are estimated from Verdana and each text is fitted with
+//! `textLength`, so it never overflows; geometry is in tenths of a pixel under `scale(.1)`.
 
 use std::borrow::Cow;
 
@@ -19,19 +14,12 @@ const PAD: u32 = 50;
 /// A badge's value colour (the shields.io palette).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
-    /// Up, or uptime of at least 99.9%.
     BrightGreen,
-    /// Uptime of at least 99%.
     Green,
-    /// Degraded, or uptime of at least 95%.
     Yellow,
-    /// Uptime of at least 90%.
     Orange,
-    /// Down, or uptime below 90%.
     Red,
-    /// Neutral information: maintenance, response time.
     Blue,
-    /// No data, or paused.
     Grey,
 }
 
@@ -61,9 +49,8 @@ impl Color {
     }
 }
 
-/// The badge `label | value`, with `value` on `color`. Both texts are
-/// escaped, and characters XML 1.0 forbids (such as most control
-/// characters) are dropped, so any monitor name is safe to show.
+/// The badge `label | value`, with `value` on `color`; both texts are escaped and
+/// stripped of characters XML 1.0 forbids, so any monitor name is safe.
 #[must_use]
 pub fn badge(label: &str, value: &str, color: Color) -> Markup {
     let (label, value) = (xml_chars(label), xml_chars(value));
@@ -101,8 +88,7 @@ pub fn badge(label: &str, value: &str, color: Color) -> Markup {
     }
 }
 
-/// `text` without the characters XML 1.0 does not allow, which would make
-/// the SVG ill-formed even when escaped.
+/// `text` without characters XML 1.0 forbids, which escaping alone cannot make valid.
 fn xml_chars(text: &str) -> Cow<'_, str> {
     let allowed = |c: char| {
         matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}')
@@ -115,7 +101,6 @@ fn xml_chars(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// `text` centred on `x`, over a one-pixel drop shadow.
 fn shadowed(text: &str, x: u32, length: u32) -> Markup {
     html! {
         text aria-hidden="true" x=(x) y="150" fill="#010101" fill-opacity=".3"
@@ -124,9 +109,7 @@ fn shadowed(text: &str, x: u32, length: u32) -> Markup {
     }
 }
 
-/// The width of `text` in 11px Verdana, in tenths of a pixel, rounded up to
-/// a whole pixel. An estimate per character class, close enough for
-/// `textLength` to fit the text without visibly squeezing it.
+/// Estimated width of `text` in 11px Verdana, in tenths of a pixel, rounded up to a pixel.
 fn text_width(text: &str) -> u32 {
     let tenths = text.chars().map(char_width).fold(0_u32, u32::saturating_add);
     tenths.div_ceil(10).saturating_mul(10)

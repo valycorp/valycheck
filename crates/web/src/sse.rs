@@ -1,45 +1,8 @@
 //! `GET /monitors/events`: the monitor list's rows, live, as server-sent
-//! events.
+//! events, or with `?monitor=<id>` one monitor's detail page ([`detail::live`]).
 //!
-//! Each scheduler [`Event`] about a stored monitor becomes one SSE event named
-//! after the monitor's row ([`monitors::dom_id`]) whose data is the row
-//! rendered afresh; the htmx SSE extension swaps it into the page. A
-//! [`Event::Transition`] adds nothing to the beat before it and is skipped.
-//!
-//! A beat's row is the same for every subscriber, and rendering it reads the
-//! store twice, once for a day of minutely rollups, so it is rendered once
-//! per beat and shared ([`LiveRows`], one per [`AppState`]):
-//!
-//! - **Key**: the beat, by its monitor and its time.
-//! - **Value**: the row's SSE event, or that the monitor is no longer stored.
-//! - **Bound**: the [`RECENT_BEATS`] most recent beats rendered; rendering a
-//!   newer one drops the oldest. A subscriber further behind than that
-//!   renders its beat itself, as before.
-//! - **Dropped**: only by that bound. Nothing is reused across beats, so a
-//!   monitor's next beat is read from the store afresh, and an edited or
-//!   deleted monitor shows as it is now from its next event on. The list
-//!   page and the lag snapshot never read it.
-//!
-//! Subscribers reaching one beat at once wait for a single render; a failed
-//! render keeps nothing, so the next subscriber renders again. A
-//! [`Event::State`] is rare and is rendered per subscriber.
-//!
-//! A subscriber that falls behind the broadcast has lost events, so it starts
-//! over: it resubscribes (dropping the stale backlog) and sends a snapshot of
-//! every stored monitor's row before carrying on with new events.
-//!
-//! One burst usually lags every open list at once, and the snapshot reads a
-//! day of rollups for every monitor, so list subscribers lagging together
-//! share one read ([`LiveRows`] again): a subscriber joins the snapshot read
-//! still in flight, if any, and otherwise starts one. A finished read is
-//! never served again, and a failed one is retried by the next waiter. A
-//! subscriber that joins resubscribed after the read began, so a beat
-//! published in that gap shows from its monitor's next event, as for any
-//! beat a lagged subscriber lost.
-//!
-//! With `?monitor=<id>` the stream follows one monitor for its detail page
-//! instead: [`detail::live`] says what each event sends, and a lagged
-//! subscriber gets the page's status afresh.
+//! Each beat's row is rendered once and shared by every subscriber
+//! ([`LiveRows`]); a lagging subscriber resubscribes and sends a snapshot.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -63,9 +26,9 @@ use crate::{AppState, detail};
 /// How many beats' rendered rows [`LiveRows`] keeps.
 const RECENT_BEATS: usize = 256;
 
-/// The monitor list's row as rendered for each of the [`RECENT_BEATS`] most
-/// recent beats, and the lag snapshot in flight, shared by every list
-/// subscriber; the module doc says what it keeps and when it is dropped.
+/// The list rows rendered for the [`RECENT_BEATS`] most recent beats, and the
+/// lag snapshot in flight, shared by every list subscriber. Nothing is reused
+/// across beats, so an edited monitor shows as it is now from its next beat.
 #[derive(Debug, Default)]
 pub(crate) struct LiveRows {
     beats: Mutex<VecDeque<(BeatKey, Slot)>>,
@@ -73,18 +36,15 @@ pub(crate) struct LiveRows {
     snapshot: Mutex<Weak<OnceCell<Snapshot>>>,
 }
 
-/// A beat, by its monitor and its time.
 type BeatKey = (MonitorId, Timestamp);
 
 /// A beat's row once rendered: `None` when its monitor is no longer stored.
 type Slot = Arc<OnceCell<Option<SseEvent>>>;
 
-/// Every stored monitor's row, as one snapshot read them.
 type Snapshot = Arc<[SseEvent]>;
 
 impl LiveRows {
-    /// `beat`'s slot, made empty and kept, dropping the oldest beyond
-    /// [`RECENT_BEATS`], on first use.
+    /// `beat`'s slot, made on first use, dropping the oldest beyond [`RECENT_BEATS`].
     fn slot(&self, beat: &Beat) -> Slot {
         #[expect(clippy::expect_used, reason = "a poisoned queue must not serve rows")]
         let mut recent = self.beats.lock().expect("live rows mutex poisoned");
@@ -100,8 +60,8 @@ impl LiveRows {
         slot
     }
 
-    /// `beat`'s row: the one kept for it, else the result of `render`, kept
-    /// once it succeeds. Concurrent calls for one beat run `render` once.
+    /// `beat`'s kept row, else `render`'s result, kept once it succeeds;
+    /// concurrent calls for one beat render once.
     async fn get_or_render<F>(
         &self,
         beat: &Beat,
@@ -135,22 +95,17 @@ impl LiveRows {
     }
 }
 
-/// The stream's query: which monitor's detail page it is for, if any.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct EventsQuery {
     monitor: Option<String>,
 }
 
-/// What a stream renders.
 enum View {
-    /// The monitor list's rows.
     List,
-    /// One monitor's detail page.
     Detail(MonitorId),
 }
 
-/// `GET /monitors/events[?monitor=<id>]`: the row stream, or one monitor's
-/// detail stream, kept open with SSE comments.
+/// `GET /monitors/events[?monitor=<id>]`, kept open with SSE comments.
 pub(crate) async fn events(
     State(state): State<AppState>,
     Query(query): Query<EventsQuery>,
@@ -167,14 +122,11 @@ pub(crate) async fn events(
     Sse::new(feed).keep_alive(KeepAlive::default())
 }
 
-/// One subscriber's position in the event broadcast.
 struct Feed {
     store: Store,
     events: broadcast::Receiver<Event>,
-    /// The rows rendered for recent beats, shared with every other feed.
     live_rows: Arc<LiveRows>,
     view: View,
-    /// Events still to send.
     pending: VecDeque<SseEvent>,
 }
 
@@ -197,7 +149,6 @@ impl Feed {
         }
     }
 
-    /// What `event` sends to this subscriber.
     async fn render(&self, event: &Event) -> VecDeque<SseEvent> {
         match &self.view {
             View::List => self.row(event).await.into_iter().collect(),
@@ -205,9 +156,8 @@ impl Feed {
         }
     }
 
-    /// The row `event` changes, unless the event changes nothing shown or
-    /// its monitor is no longer stored. A beat's row is rendered once for
-    /// every feed ([`LiveRows`]).
+    /// The row `event` changes, unless it changes nothing shown or the monitor is
+    /// no longer stored.
     async fn row(&self, event: &Event) -> Option<SseEvent> {
         let id = event.monitor();
         let result = match event {
@@ -228,7 +178,6 @@ impl Feed {
         }
     }
 
-    /// `id`'s row with `health` and its stored latency.
     async fn state_row(
         &self,
         id: &MonitorId,
@@ -238,8 +187,6 @@ impl Feed {
         self.render_row(id, status).await
     }
 
-    /// `id`'s row with `status`, read from the store now, unless the
-    /// monitor is no longer stored.
     async fn render_row(
         &self,
         id: &MonitorId,
@@ -252,7 +199,6 @@ impl Feed {
         Ok(Some(to_event(&row)))
     }
 
-    /// Every stored monitor's row, or the detail page's status.
     async fn snapshot(&self) -> VecDeque<SseEvent> {
         if let View::Detail(id) = &self.view {
             return detail::live_snapshot(&self.store, id).await.into();
@@ -330,7 +276,6 @@ mod tests {
         }
     }
 
-    /// A beat of `monitor` now.
     fn beat(monitor: &Monitor, verdict: Verdict, health: Health, latency_ms: u64) -> Beat {
         let outcome = Outcome {
             verdict,
@@ -340,7 +285,6 @@ mod tests {
         Beat { monitor: monitor.id.clone(), at: Timestamp::now(), outcome, health }
     }
 
-    /// What the stream has sent so far.
     struct Rows {
         body: BodyDataStream,
         seen: String,
@@ -427,8 +371,7 @@ mod tests {
         assert!(!seen.contains(&event_line(&api)), "{seen}");
     }
 
-    /// Renders `beat` through `rows` as `n` concurrent subscribers would,
-    /// counting the renders in `renders`.
+    /// Renders `beat` as `n` concurrent subscribers would, counting renders.
     async fn render_concurrently(
         rows: &LiveRows,
         beat: &Beat,
@@ -535,8 +478,7 @@ mod tests {
             stream.clear();
         }
 
-        // Renamed: the next beat is rendered from the store, not from the
-        // row kept for the last one.
+        // Renamed: the next beat is rendered from the store, not the kept row.
         let mut renamed = api.clone().into_parts();
         renamed.name = "public api".to_owned();
         assert!(app.store.update_monitor(&Monitor::new(renamed).unwrap()).await.unwrap());

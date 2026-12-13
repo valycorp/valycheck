@@ -1,13 +1,7 @@
 //! Server-rendered SVG charts over rollup buckets: an uptime bar strip and a
-//! response-time sparkline. No JavaScript: tooltips are SVG `<title>`
-//! elements, which browsers show on hover.
-//!
-//! Each chart is a standalone `<svg>` with its own `xmlns` and `fill`
-//! attributes, so the same markup works inline in a page, as a status-page
-//! fragment and as an image (badges). Every element is closed explicitly
-//! (`rect {}` rather than maud's void `rect;`), which keeps the output
-//! well-formed XML. A page stylesheet can restyle the marks through their
-//! classes, since CSS wins over presentation attributes.
+//! response-time sparkline, with SVG `<title>` tooltips and no JavaScript.
+//! Each chart is a standalone, well-formed `<svg>` (own `xmlns`, explicit closing tags),
+//! so the same markup works inline, as a fragment and as an image.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -20,44 +14,30 @@ use super::{format_minute, monitors::format_percent};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
-/// Width of one uptime bar, in SVG user units. A hairline gap between bars
-/// keeps the hours apart while the day reads as one band.
 const BAR_WIDTH: u32 = 5;
-/// Space between two uptime bars.
 const BAR_GAP: u32 = 1;
-/// Height of the uptime bar strip.
 const BAR_HEIGHT: u32 = 28;
-/// Horizontal distance between two sparkline points.
 const SPARK_STEP: u32 = 8;
-/// Height of the sparkline.
 const SPARK_HEIGHT: u32 = 40;
 /// Vertical padding inside the sparkline, so the line's stroke is not cut.
 const SPARK_PAD: f64 = 2.0;
 
 /// One span of time on a chart: when it starts and what its beats add up to.
-///
-/// A span with no beats at all is a gap (no data); the caller passes one
-/// bucket per span, gaps included, so the charts' x axis is time.
+/// Callers pass one bucket per span, gaps included, so the x axis is time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bucket {
-    /// When the span starts.
     pub start: Timestamp,
-    /// The aggregate of the span's beats.
     pub rollup: Rollup,
 }
 
 /// What one uptime bar shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarStatus {
-    /// Every counted check passed.
     Up,
-    /// Some counted checks failed.
     Degraded,
-    /// Every counted check failed.
     Down,
     /// Only beats in maintenance or while paused.
     Maintenance,
-    /// No beats.
     NoData,
 }
 
@@ -95,8 +75,7 @@ impl BarStatus {
     }
 }
 
-/// The uptime bar strip: one bar per bucket, oldest first, coloured by how
-/// its checks went, with the span and its uptime as the bar's tooltip.
+/// The uptime bar strip: one bar per bucket, oldest first, each with a tooltip.
 #[must_use]
 pub fn uptime_bars(buckets: &[Bucket]) -> Markup {
     let width = u32::try_from(buckets.len())
@@ -119,12 +98,10 @@ pub fn uptime_bars(buckets: &[Bucket]) -> Markup {
     }
 }
 
-/// The x of each bar, left to right.
 fn bar_offsets() -> impl Iterator<Item = u32> {
     (0..).map(|i: u32| i.saturating_mul(BAR_WIDTH.saturating_add(BAR_GAP)))
 }
 
-/// The strip's accessible name: the uptime over all the buckets.
 fn uptime_label(buckets: &[Bucket]) -> String {
     let mut total = Rollup::default();
     for bucket in buckets {
@@ -151,7 +128,6 @@ fn bar_tooltip(bucket: &Bucket, status: BarStatus) -> String {
 }
 
 /// The response-time sparkline: the mean latency of each bucket's up beats.
-///
 /// Points run oldest first, scaled so the slowest bucket touches the top. A bucket with
 /// no latency breaks the line; a point with no neighbour is drawn as a dot.
 #[must_use]
@@ -180,14 +156,11 @@ pub fn sparkline(buckets: &[Bucket]) -> Markup {
     }
 }
 
-/// Where a sparkline's points go.
 struct Plot {
-    /// The largest latency, in milliseconds; it maps to the top.
     max: f64,
 }
 
 impl Plot {
-    /// The centre of the `i`th bucket's column.
     fn x(i: u32) -> String {
         let step = f64::from(SPARK_STEP);
         format_coord(f64::from(i).mul_add(step, step / 2.0))
@@ -215,8 +188,7 @@ impl Plot {
     }
 }
 
-/// Runs of consecutive buckets that have a latency, each point as its bucket
-/// index and value.
+/// Runs of consecutive buckets with a latency, as `(index, value)` points.
 fn segments(points: &[Option<f64>]) -> Vec<Vec<(u32, f64)>> {
     let mut out: Vec<Vec<(u32, f64)>> = Vec::new();
     let mut current = Vec::new();
@@ -267,8 +239,6 @@ mod tests {
 
     const START: &str = "2026-11-29T10:00:00Z";
 
-    /// A bucket of `up` passing checks of `latency_ms` each, `down`
-    /// failures and `excluded` beats in maintenance.
     fn rollup(up: u32, down: u32, excluded: u32, latency_ms: u64) -> Rollup {
         let mut latency = LatencyHistogram::default();
         let each = Duration::from_millis(latency_ms);
@@ -278,7 +248,6 @@ mod tests {
         Rollup { up, down, excluded, latency_total: each.saturating_mul(up), latency }
     }
 
-    /// One bucket per rollup, an hour apart.
     fn buckets(rollups: &[Rollup]) -> Vec<Bucket> {
         let start: Timestamp = START.parse().unwrap();
         (0..)
@@ -304,7 +273,6 @@ mod tests {
         ])
     }
 
-    /// Gaps: buckets with no beats, including a lone point between two.
     fn gaps() -> Vec<Bucket> {
         let none = Rollup::default();
         buckets(&[
@@ -319,8 +287,6 @@ mod tests {
         ])
     }
 
-    /// Both charts of `buckets`, one tag per line, after checking each is a
-    /// well-formed SVG document.
     fn render(buckets: &[Bucket]) -> String {
         [uptime_bars(buckets), sparkline(buckets)]
             .into_iter()
@@ -333,8 +299,6 @@ mod tests {
             .join("\n\n")
     }
 
-    /// Parses `svg` as XML: it must be well-formed, with an `svg` root in
-    /// the SVG namespace whose width and height are numbers.
     fn assert_valid_svg(svg: &str) {
         let doc = roxmltree::Document::parse(svg).unwrap_or_else(|e| panic!("{e}:\n{svg}"));
         let root = doc.root_element();

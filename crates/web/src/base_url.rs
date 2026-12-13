@@ -4,18 +4,13 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-/// An absolute `http` or `https` URL with a host, without a trailing slash,
-/// such as `https://status.example.com`: what valycheck is reached at behind
-/// a proxy.
+/// valycheck's public URL behind a proxy: absolute `http(s)`, a host, no trailing slash.
 ///
-/// Push URLs are shown under it, and form posts from its origin pass the
-/// CSRF check. Parsing refuses anything else, so a value without a scheme
-/// fails at startup instead of refusing every form post.
+/// Parsing refuses anything else, so a scheme-less value fails at startup
+/// instead of failing every CSRF origin check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BaseUrl {
     url: Arc<str>,
-    /// The `scheme://authority` part of `url`, which an `Origin` header
-    /// is compared with.
     origin: Arc<str>,
 }
 

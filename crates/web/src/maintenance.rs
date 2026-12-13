@@ -1,11 +1,4 @@
-//! The maintenance page: `GET /maintenance` lists the windows from
-//! `valycheck.toml` (read-only) and those added here, `POST /maintenance`
-//! adds a one-off window and `POST /maintenance/{id}/delete` deletes one.
-//!
-//! Recurring windows are declared in `valycheck.toml` only. The web cannot
-//! name the binary's maintenance state, so [`MaintenanceControl`] reaches
-//! it: the file's windows to list, and a refresh after each change to the
-//! stored ones.
+//! The maintenance page; recurring windows are declared in `valycheck.toml` only.
 
 use std::fmt;
 use std::pin::Pin;
@@ -26,35 +19,30 @@ use crate::views::maintenance as view;
 use crate::views::{self, Flash, FlashKind};
 use crate::{AppState, ControlError};
 
-/// Where the page lives.
 pub(crate) const PATH: &str = "/maintenance";
 
-/// What a [`MaintenanceControl`] call returns: boxed, so the trait can be
-/// used as `dyn MaintenanceControl`.
+/// What a [`MaintenanceControl`] call returns, boxed for `dyn` use.
 pub type MaintenanceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The binary's maintenance windows, as the web sees them.
 pub trait MaintenanceControl: fmt::Debug + Send + Sync + 'static {
     /// The windows from `valycheck.toml`, as running now.
     fn file_windows(&self) -> MaintenanceFuture<'_, Windows>;
-    /// Re-reads the stored windows, after the web changed them.
+    /// Re-reads the stored windows after the web changed them.
     ///
     /// # Errors
     ///
-    /// Why they could not be re-read: the change is stored but not in
-    /// force.
+    /// Why not: the change is stored but not in force.
     fn refresh(&self) -> MaintenanceFuture<'_, Result<(), ControlError>>;
 }
 
-/// The maintenance routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route(PATH, get(page).post(create))
         .route("/maintenance/{id}/delete", post(delete))
 }
 
-/// The add form as posted: local times in a time zone, matchers one per
-/// line.
+/// The add form as posted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub(crate) struct WindowForm {
@@ -68,7 +56,6 @@ pub(crate) struct WindowForm {
 }
 
 impl WindowForm {
-    /// The window the form describes, and how it is stored.
     fn parse(&self) -> Result<(Window, StoredWindow), String> {
         let matchers = self
             .matchers
@@ -103,7 +90,6 @@ impl WindowForm {
     }
 }
 
-/// The page with `form` and `flash`, answered with `status`.
 async fn render(
     state: &AppState,
     form: &WindowForm,
@@ -124,13 +110,11 @@ async fn render(
     (status, view::page(&page, flash)).into_response()
 }
 
-/// `GET /maintenance`.
 async fn page(State(state): State<AppState>) -> Response {
     let form = WindowForm { timezone: "UTC".to_owned(), ..WindowForm::default() };
     render(&state, &form, None, StatusCode::OK).await
 }
 
-/// `POST /maintenance`: stores a one-off window and applies it.
 async fn create(State(state): State<AppState>, Form(form): Form<WindowForm>) -> Response {
     let stored = match form.parse() {
         Ok((_, stored)) => stored,
@@ -145,8 +129,6 @@ async fn create(State(state): State<AppState>, Form(form): Form<WindowForm>) -> 
     refresh(&state).await
 }
 
-/// `POST /maintenance/{id}/delete`: deletes a stored window and applies
-/// that.
 async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
     match state.store.delete_window(id).await {
         Ok(true) => {}
@@ -164,10 +146,7 @@ async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Response 
     refresh(&state).await
 }
 
-/// Has the binary re-read the stored windows, then shows the page again;
-/// without a control they apply when valycheck next starts. When the binary
-/// cannot re-read them the change is stored but not in force, and the page
-/// says so.
+/// Has the binary re-read the stored windows and shows the page, flashing when the change is stored but not in force.
 async fn refresh(state: &AppState) -> Response {
     let Some(control) = &state.maintenance else {
         return Redirect::to(PATH).into_response();
@@ -199,8 +178,6 @@ mod tests {
     use super::*;
     use crate::test_support::state;
 
-    /// A control with one recurring file window, counting refreshes, which
-    /// fail when `failing`.
     #[derive(Debug, Default)]
     struct Fake {
         refreshes: AtomicUsize,

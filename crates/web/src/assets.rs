@@ -1,10 +1,6 @@
-//! Static files embedded in the binary: the stylesheets, the theme script,
-//! the B612 typeface, the vendored Basecoat CSS, htmx and its SSE extension.
+//! Static files embedded in the binary (stylesheets, theme script, font, Basecoat, htmx).
 //!
-//! Pages link to [`url`], which carries a content hash in its query (`?v=…`).
-//! A request whose `v` matches the embedded file is cached for a year as
-//! immutable; any other request (no `v`, or one from an older build) must be
-//! revalidated, which the `ETag` turns into a cheap `304 Not Modified`.
+//! [`url`] adds a content hash (`?v=…`): a matching `v` is cached immutable; anything else revalidates via `ETag`.
 
 use axum::extract::Path;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -14,33 +10,28 @@ use rust_embed::{Embed, EmbeddedFile};
 
 use crate::views;
 
-/// valycheck's stylesheet, every page's last: its theme and layout.
+/// valycheck's stylesheet, loaded last.
 pub const STYLESHEET: &str = "app.css";
-/// The script that applies the theme before the page paints (see
-/// `assets/README.md`).
+/// The script that applies the theme before the page paints.
 pub const THEME_JS: &str = "theme.js";
 /// The vendored htmx release (see `assets/README.md`).
 pub const HTMX: &str = "htmx.min.js";
 /// The vendored htmx SSE extension (see `assets/README.md`).
 pub const HTMX_SSE: &str = "htmx-ext-sse.min.js";
-/// The vendored Basecoat CSS, the component styles every page loads before
-/// [`STYLESHEET`] (see `assets/README.md`).
+/// The vendored Basecoat CSS, loaded before [`STYLESHEET`].
 pub const BASECOAT_CSS: &str = "basecoat.cdn.min.css";
 
 /// The stylesheets every page links, in cascade order.
 pub const STYLESHEETS: [&str; 2] = [BASECOAT_CSS, STYLESHEET];
 
-/// `Cache-Control` for a request that names the current version.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-/// `Cache-Control` for any other request: cache, but revalidate every time.
 const REVALIDATE: &str = "no-cache";
 
 #[derive(Embed, Debug)]
 #[folder = "assets/"]
 struct Assets;
 
-/// The kinds of file served from `/assets`. Anything else is not found, so files
-/// kept beside the assets (the README, the font's licence) are never served.
+/// The kinds of file served; anything else 404s, so the README and font licence are never served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Css,
@@ -75,14 +66,10 @@ pub fn url(name: &str) -> String {
     }
 }
 
-/// The first 8 bytes of the file's sha256, as hex: short, and enough to tell
-/// two builds' copies apart.
 fn version(file: &EmbeddedFile) -> String {
     HEXLOWER.encode(file.metadata.sha256_hash().get(..8).unwrap_or_default())
 }
 
-/// Whether an `If-None-Match` header matches `etag` (weak comparison, as for
-/// a `GET`).
 fn matches(if_none_match: &HeaderValue, etag: &str) -> bool {
     let Ok(value) = if_none_match.to_str() else {
         return false;
@@ -93,8 +80,7 @@ fn matches(if_none_match: &HeaderValue, etag: &str) -> bool {
         .any(|tag| tag == "*" || tag == etag)
 }
 
-/// `GET /assets/{*path}`: an embedded file with its content type, cache headers
-/// and `ETag`, or `304` when the client's copy is current.
+/// `GET /assets/{*path}`: an embedded file, or `304` when the client's copy is current.
 pub async fn serve(Path(path): Path<String>, uri: Uri, headers: HeaderMap) -> Response {
     let (Some(kind), Some(file)) = (Kind::of(&path), Assets::get(&path)) else {
         return views::not_found().await.into_response();
@@ -124,14 +110,10 @@ mod tests {
     use crate::router;
     use crate::test_support::state;
 
-    /// The vendored B612 typeface, regular and bold (see `assets/README.md`).
-    /// Only the stylesheet names them; nothing in Rust does.
     const FONT_REGULAR: &str = "fonts/b612-400-latin.woff2";
     const FONT_BOLD: &str = "fonts/b612-700-latin.woff2";
 
-    /// Each vendored file with the embedded sha256 recorded in
-    /// `assets/README.md`. htmx and its SSE extension carry a final newline the
-    /// EOF gate requires; the rest are unchanged.
+    /// Each vendored file with its sha256 from `assets/README.md` (htmx files gain a final newline for the EOF gate).
     const VENDORED: [(&str, &str); 5] = [
         (HTMX, "7f14135fe8ee3ed5f1a85fea21ba4dfba8236d697c4f95ab575d1c9091bb06ca"),
         (HTMX_SSE, "cd2a733fbe906a4d4f905cc1d8040d0a06504a6ee005bbcfafea8aac157e48fe"),
@@ -162,8 +144,7 @@ mod tests {
         }
     }
 
-    /// The stylesheet cannot link a font with [`url`], so it names the version
-    /// itself; a font upgraded without that edit would be cached as stale.
+    /// The stylesheet names font versions itself; a font upgraded without that edit would be cached stale.
     #[test]
     fn the_stylesheet_loads_the_fonts_by_their_current_version() {
         let stylesheet =

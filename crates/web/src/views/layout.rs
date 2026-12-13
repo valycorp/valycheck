@@ -1,9 +1,5 @@
 //! The base layout every page renders into: head, navigation, flash slot.
-//!
-//! Every page loads the theme script, which runs before the page paints,
-//! then the stylesheets: Basecoat's components and valycheck's own. The
-//! pages with navigation also load htmx and its SSE extension; a page opts
-//! into live updates with `hx-ext="sse"` and `sse-connect`.
+//! Pages with navigation load htmx and its SSE extension; a page opts in with `sse-connect`.
 
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
@@ -11,13 +7,10 @@ use maud::{DOCTYPE, Markup, html};
 
 use crate::assets;
 
-/// How a flash message reads: its colour and how urgently a screen reader
-/// announces it.
+/// How a flash message reads: its colour and screen-reader urgency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlashKind {
-    /// An action succeeded.
     Success,
-    /// An action failed.
     Error,
 }
 
@@ -29,7 +22,6 @@ impl FlashKind {
         }
     }
 
-    /// The Basecoat variant of the alert; the default for a success.
     const fn variant(self) -> Option<&'static str> {
         match self {
             Self::Success => None,
@@ -49,9 +41,7 @@ impl FlashKind {
 /// A one-off message shown above the page content, such as "Monitor saved".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flash {
-    /// How the message reads.
     pub kind: FlashKind,
-    /// The text, escaped when rendered.
     pub message: String,
 }
 
@@ -62,9 +52,8 @@ impl Flash {
     }
 }
 
-/// What every page's head loads before anything else: the theme script,
-/// which must run before the page paints, then the stylesheets in cascade
-/// order (Basecoat's, then valycheck's, which overrides them).
+/// The head assets: the theme script, which must run before the page paints, then the
+/// stylesheets in cascade order (Basecoat's, then valycheck's overrides).
 pub(crate) fn head_assets() -> Markup {
     html! {
         script src=(assets::url(assets::THEME_JS)) {}
@@ -84,7 +73,6 @@ pub(crate) fn alert(kind: FlashKind, message: &str) -> Markup {
 }
 
 /// Renders a full page: `content` inside the base layout, titled `title`.
-///
 /// The `#flash` container is always present, so an htmx response can fill it
 /// out of band (`hx-swap-oob`) even when the page was rendered without one.
 #[must_use]
@@ -118,10 +106,8 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
     }
 }
 
-/// A page answered with `Cache-Control: no-store`: one that shows a
-/// credential in the clear, such as a new API token or new recovery codes,
-/// so the browser keeps no copy of it in its history or its back-forward
-/// cache.
+/// A page answered with `Cache-Control: no-store`, for one showing a credential (a new
+/// API token, recovery codes), so the browser keeps no copy of it.
 pub(crate) fn no_store(page: impl IntoResponse) -> Response {
     let mut response = page.into_response();
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -139,8 +125,6 @@ fn nav() -> Markup {
                 li { a href="/tokens" { "API tokens" } }
                 li { a href="/account" { "Account" } }
             }
-            // Which icon shows is the stylesheet's decision: the sun in the
-            // dark theme, the moon in the light one.
             button.btn.theme-toggle type="button" data-variant="outline" data-size="icon"
                 aria-label="Dark theme on or off" {
                 span.icon-sun {
@@ -176,8 +160,7 @@ pub(crate) mod tests {
     use super::{Flash, FlashKind, no_store, page};
     use crate::assets::{self, HTMX, HTMX_SSE, STYLESHEETS, THEME_JS};
 
-    /// The page as reviewable text: one tag per line, and the asset versions
-    /// masked so an asset edit does not churn a snapshot.
+    /// The page as reviewable text: one tag per line, asset versions masked.
     pub(crate) fn reviewable(html: String) -> String {
         let names = [THEME_JS, HTMX, HTMX_SSE].into_iter().chain(STYLESHEETS);
         let html = names.fold(html, |html, name| {
@@ -186,9 +169,6 @@ pub(crate) mod tests {
         html.replace("><", ">\n<")
     }
 
-    /// The snapshot pins the head: the theme script first, so it runs before
-    /// the page paints, and not deferred; then the stylesheets in cascade
-    /// order, Basecoat's before valycheck's.
     #[test]
     fn layout_without_flash() {
         let html = page("Monitors", None, &html! { p { "Body & <text>" } }).into_string();

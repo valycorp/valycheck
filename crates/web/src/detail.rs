@@ -1,10 +1,4 @@
-//! `GET /monitors/{id}`: one monitor's detail page, and the fragments its
-//! range switch and pager load.
-//!
-//! The charts come from the rollup tables only ([`Store::rollups`]), so
-//! switching ranges never scans raw beats; the beats table reads the latest
-//! raw beats, a page at a time. The page follows the event stream for its
-//! monitor (`/monitors/events?monitor=…`), see [`live`].
+//! `GET /monitors/{id}`: the detail page and its fragments; charts read rollups only, never raw beats.
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -23,13 +17,10 @@ use crate::views::monitor_detail::{
 };
 use crate::{AppState, list, views};
 
-/// Beats per page of the beats table.
 pub(crate) const PAGE_SIZE: u32 = 25;
-/// The last page the pager reaches. Each page reads every beat before it,
-/// so this bounds the query (10 000 beats).
+/// The last page the pager reaches: each page reads every beat before it.
 pub(crate) const MAX_PAGE: u32 = 400;
 
-/// The detail routes.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/monitors/{id}", get(detail))
@@ -40,17 +31,14 @@ pub(crate) fn routes() -> Router<AppState> {
 /// The span a detail chart shows, and how it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Range {
-    /// The last 24 hours, in 15-minute bars from minutely rollups.
     #[default]
     Day,
-    /// The last 7 days, in 2-hour bars from hourly rollups.
     Week,
-    /// The last 30 days, in 8-hour bars from hourly rollups.
     Month,
 }
 
 impl Range {
-    /// Every range, in the order the switch shows them.
+    /// Every range, in switch order.
     pub const ALL: [Self; 3] = [Self::Day, Self::Week, Self::Month];
 
     /// The range named `param` in a query string; `None` for any other text.
@@ -67,7 +55,6 @@ impl Range {
         }
     }
 
-    /// The store's range the buckets are read from.
     const fn chart_range(self) -> ChartRange {
         match self {
             Self::Day => ChartRange::Day,
@@ -76,8 +63,7 @@ impl Range {
         }
     }
 
-    /// Seconds per bar, a multiple of the store's bucket width that divides
-    /// a day, so bars stay aligned to UTC.
+    /// Seconds per bar: a multiple of the bucket width that divides a day, so bars stay UTC-aligned.
     const fn bar_seconds(self) -> i64 {
         match self {
             Self::Day => 15 * 60,
@@ -86,7 +72,6 @@ impl Range {
         }
     }
 
-    /// Bars per chart: together they span the range.
     const fn bars(self) -> i64 {
         match self {
             Self::Day => 96,
@@ -96,8 +81,7 @@ impl Range {
     }
 }
 
-/// The query of the page and its fragments. Values are read leniently: an
-/// unknown range is the default one and a bad page the first.
+/// The page's query, read leniently: an unknown range is the default, a bad page the first.
 #[derive(Debug, Default, Deserialize)]
 struct PageQuery {
     range: Option<String>,
@@ -150,8 +134,7 @@ async fn detail(
     }))
 }
 
-/// `GET /monitors/{id}/charts?range=…`: the charts of one range, from
-/// rollups only.
+/// `GET /monitors/{id}/charts?range=…`: one range's charts.
 async fn charts(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -179,14 +162,12 @@ async fn beats(
     Ok(monitor_detail::beats(&monitor.id, &beats))
 }
 
-/// The monitor's stored health and latest beat.
 async fn current(store: &Store, id: &MonitorId) -> valycheck_store::Result<Current> {
     let health = store.state(id).await?;
     let latest = store.latest_beats(id, 1).await?.into_iter().next();
     Ok(Current { health, latest })
 }
 
-/// The charts of `range` ending at `now`, read from the rollups only.
 async fn read_charts(
     store: &Store,
     id: &MonitorId,
@@ -197,12 +178,10 @@ async fn read_charts(
     Ok(Charts { range, bars: bars(&buckets, range, now) })
 }
 
-/// The bars of `range` at `now`, gaps filled.
 fn bars(buckets: &[valycheck_store::Bucket], range: Range, now: Timestamp) -> Vec<Bucket> {
     list::spans(buckets, now, range.bar_seconds(), range.bars())
 }
 
-/// Page `page` (from 1) of the latest beats, newest first.
 async fn read_beats(
     store: &Store,
     id: &MonitorId,
@@ -221,9 +200,8 @@ async fn read_beats(
     Ok(BeatsPage { beats, page, older })
 }
 
-/// The events the detail page of `id` gets for `event`: its status
-/// afresh for a beat or a new state, and the beat as a new row of the
-/// table. Events about other monitors, and transitions, send nothing.
+/// The events the detail page of `id` gets for `event`: fresh status, and a table row for a beat;
+/// nothing for other monitors or transitions.
 pub(crate) async fn live(store: &Store, id: &MonitorId, event: &Event) -> Vec<SseEvent> {
     if event.monitor() != id {
         return Vec::new();
@@ -253,8 +231,7 @@ pub(crate) async fn live(store: &Store, id: &MonitorId, event: &Event) -> Vec<Ss
     }
 }
 
-/// The detail page's status as stored, for a subscriber that lagged. Beats
-/// it missed are not added to the table; a reload shows them.
+/// The stored status, for a subscriber that lagged; missed beats show only on reload.
 pub(crate) async fn live_snapshot(store: &Store, id: &MonitorId) -> Vec<SseEvent> {
     let result = async {
         let Some(monitor) = store.monitor(id).await? else { return Ok(Vec::new()) };

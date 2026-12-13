@@ -1,14 +1,7 @@
 //! The monitor list: monitors grouped by their labels, one row each with a
 //! status badge, the last latency, the last 24 hours' uptime and uptime bars.
-//!
-//! A [`ListView`] narrows the list to the monitors whose labels match its
-//! filters and picks the grouping: one group per label set, or one per value
-//! of a chosen label. Each group heading rolls its monitors' health up into
-//! one badge ([`Overall`]).
-//!
-//! Every row has an `id` and an `sse-swap` event name from [`dom_id`], so the
-//! live stream (`/monitors/events`) can replace a single row with a fresh
-//! [`row`].
+//! Each row's `id` and `sse-swap` event come from [`dom_id`], so the live stream
+//! can replace a single row.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,31 +19,22 @@ use super::{Flash, encode, page};
 /// Where the list's rows stream from.
 pub const EVENTS_URL: &str = "/monitors/events";
 
-/// The form that adds a monitor (`GET /monitors/new`), linked from the list.
 const NEW_MONITOR_URL: &str = "/monitors/new";
 
 /// One monitor as the list shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    /// The monitor.
     pub id: MonitorId,
-    /// Its name.
     pub name: String,
-    /// Its labels, which pick its group.
     pub labels: Labels,
-    /// Its current health; `None` before its first check.
     pub health: Option<Health>,
-    /// The latency of its last check, when that check measured one.
     pub latency: Option<Duration>,
-    /// Its uptime over the last 24 hours, as a percentage; `None` with no
-    /// counted checks.
+    /// Uptime over the last 24 hours, in percent; `None` with no counted checks.
     pub uptime: Option<f64>,
-    /// One bucket per hour of the last 24, oldest first, for the uptime bars.
     pub hours: Vec<Bucket>,
 }
 
 /// The HTML `id` of a monitor's row, also the name of its SSE event.
-///
 /// It is `monitor-` and the id's bytes in hex, since a monitor id is free text
 /// and neither an `id` nor an SSE event name may hold just any.
 #[must_use]
@@ -78,7 +62,6 @@ pub enum Grouping {
 pub struct ListView {
     /// A monitor is shown when its labels satisfy all of these.
     pub filters: Vec<Matcher>,
-    /// How the shown monitors are grouped.
     pub grouping: Grouping,
 }
 
@@ -89,8 +72,7 @@ impl ListView {
         self.filters.iter().all(|matcher| matcher.matches(labels))
     }
 
-    /// The list's URL for this view: `/`, with `label` and `group`
-    /// parameters when they differ from the default.
+    /// The list's URL for this view, with `label` and `group` only when not the default.
     #[must_use]
     pub fn url(&self) -> String {
         let mut params = Vec::new();
@@ -103,7 +85,6 @@ impl ListView {
         if params.is_empty() { "/".to_owned() } else { format!("/?{}", params.join("&")) }
     }
 
-    /// This view with `matcher` added to its filters, unless already there.
     fn with_filter(&self, matcher: Matcher) -> Self {
         let mut view = self.clone();
         if !view.filters.contains(&matcher) {
@@ -112,7 +93,6 @@ impl ListView {
         view
     }
 
-    /// This view without its filter at `index`.
     fn without_filter(&self, index: usize) -> Self {
         let mut view = self.clone();
         if index < view.filters.len() {
@@ -122,22 +102,14 @@ impl ListView {
     }
 }
 
-/// A filter as the list writes it, in a URL and on the page: [`Matcher`]'s
-/// own text, which quotes and escapes the value so it survives a round trip
-/// through the parser, surrounding spaces and quotes included.
+/// A filter as written in a URL and on the page: [`Matcher`]'s own quoted text,
+/// so it round-trips through the parser.
 fn filter_text(matcher: &Matcher) -> String {
     matcher.to_string()
 }
 
-/// The monitor list page: the `rows` that `view` selects, grouped as it
-/// says, under a form that changes the view. `names` are the label names
-/// the grouping can pick from. `flash`, when given, is shown above the
-/// list, such as the stored monitors that no longer load; `unloadable` are
-/// their ids, each offered for deletion, as they have no edit page to delete
-/// them from.
-///
-/// Groups are ordered by their labels, the unlabelled group last, and rows
-/// by name within a group.
+/// The monitor list page: the `rows` that `view` selects, grouped, under the view form.
+/// `unloadable` stored monitors, which have no edit page, are each offered for deletion.
 #[must_use]
 pub fn list(
     rows: &[Row],
@@ -186,8 +158,6 @@ pub fn list(
     page("Monitors", flash, &content)
 }
 
-/// The stored monitors that no longer load, by id, each with a button that
-/// deletes it.
 fn unloadable_list(ids: &[MonitorId]) -> Markup {
     html! {
         section.monitor-group {
@@ -208,8 +178,6 @@ fn unloadable_list(ids: &[MonitorId]) -> Markup {
     }
 }
 
-/// The filter and grouping form, and the active filters, each with a link
-/// that drops it.
 fn controls(view: &ListView, names: &[&str]) -> Markup {
     let grouped_by = match &view.grouping {
         Grouping::LabelSet => None,
@@ -258,10 +226,8 @@ fn controls(view: &ListView, names: &[&str]) -> Markup {
 /// One group of the list: the labels its monitors share and its rows.
 #[derive(Debug)]
 struct Group<'a> {
-    /// The labels that make the group, as `(name, value)`; empty for the
-    /// group of monitors without any (or without the grouping label).
+    /// The labels that make the group; empty for the unlabelled group.
     labels: Vec<(&'a str, &'a str)>,
-    /// For the grouping by one label, its name.
     by: Option<&'a str>,
     rows: Vec<&'a Row>,
 }
@@ -295,7 +261,6 @@ fn groups<'a>(rows: &[&'a Row], grouping: &'a Grouping) -> Vec<Group<'a>> {
         .collect()
 }
 
-/// A group's labels, each a link that adds it to the filters.
 fn group_heading(view: &ListView, group: &Group<'_>) -> Markup {
     html! {
         @if group.labels.is_empty() {
@@ -319,7 +284,6 @@ fn group_heading(view: &ListView, group: &Group<'_>) -> Markup {
     }
 }
 
-/// A group's health in one badge, and how many of its monitors are up.
 fn rollup(rows: &[&Row]) -> Markup {
     let (class, text) = match Overall::of_healths(rows.iter().map(|row| row.health)) {
         Overall::Operational => ("badge badge-up", "All up"),
@@ -339,8 +303,7 @@ fn rollup(rows: &[&Row]) -> Markup {
     }
 }
 
-/// One monitor's table row; it swaps itself out for the next one the stream
-/// sends.
+/// One monitor's table row, which swaps itself for the next one the stream sends.
 #[must_use]
 pub fn row(row: &Row) -> Markup {
     let id = dom_id(&row.id);
@@ -356,8 +319,7 @@ pub fn row(row: &Row) -> Markup {
     }
 }
 
-/// The status badge's class and text for a health: a solid Basecoat badge in
-/// the colour of the health.
+/// The status badge's class and text for a health.
 pub(crate) fn pill(health: Option<Health>) -> (&'static str, String) {
     match health {
         None => ("badge badge-none", "No data".to_owned()),
@@ -387,11 +349,8 @@ pub(crate) fn format_percent(percent: f64) -> String {
     if percent <= 0.0 {
         return "0%".to_owned();
     }
-    // The nudge undoes the rounding of the product: 4.35 comes out as
-    // 434.999…, and flooring that prints a hundredth too little. It is far
-    // below the smallest gap two uptages can have (100 % spread over
-    // u32::MAX checks is 2.3e-6 hundredths), so nothing below 100 % is
-    // nudged up to it.
+    // The nudge undoes the product's rounding (4.35 * 100 is 434.999…); it is far below
+    // the smallest gap between two uptimes, so nothing below 100 % is nudged up to it.
     let floored = percent.mul_add(100.0, 1e-9).floor() / 100.0;
     format!("{floored:.2}%")
 }
@@ -433,10 +392,8 @@ mod tests {
         );
     }
 
-    /// A group's label values and row names.
     type Names<'a> = (Vec<&'a str>, Vec<&'a str>);
 
-    /// Each group's label values and row names.
     fn names<'a>(rows: &'a [Row], grouping: &'a Grouping) -> Vec<Names<'a>> {
         let rows: Vec<&Row> = rows.iter().collect();
         groups(&rows, grouping)
@@ -530,8 +487,6 @@ mod tests {
         assert_eq!(format_percent(50.0), "50.00%");
         assert_eq!(format_percent(0.0), "0%");
         assert_eq!(format_percent(-1.0), "0%");
-        // Every hundredth below 100 % reads below it, and a whole hundredth
-        // is not printed one lower.
         for hundredths in 1..10_000 {
             let percent = f64::from(hundredths) / 100.0;
             let text = format_percent(percent);
@@ -539,7 +494,6 @@ mod tests {
             let (whole, hundredth) = (hundredths / 100, hundredths % 100);
             assert_eq!(text, format!("{whole}.{hundredth:02}%"), "{percent}");
         }
-        // One failed check in a hundred thousand: the last hundredth below 100 %.
         assert_eq!(format_percent(100.0 * f64::from(99_999_u32) / 100_000.0), "99.99%");
     }
 

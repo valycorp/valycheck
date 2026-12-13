@@ -1,8 +1,5 @@
-//! The monitor form: new and edit pages, one form per check kind, and the
-//! assertions editor's row.
-//!
-//! The forms post as plain HTML forms (same-origin, so they pass the CSRF
-//! check); htmx adds an assertion row in place and asks before a delete.
+//! The monitor form: new and edit pages, one form per check kind, and the assertion row.
+//! Forms post as plain same-origin HTML forms, so they pass the CSRF check.
 
 use maud::{Markup, html};
 use valycheck_core::{
@@ -15,14 +12,12 @@ use crate::manage::form::{ASSERTION_KINDS, AssertionRow, Kind, MonitorForm, vari
 /// Where the fragment with one more assertion row is served.
 pub(crate) const ASSERTION_ROW_PATH: &str = "/monitors/new/assertion";
 
-/// The path of the monitor `id`, its id percent-encoded as one segment
-/// (a file monitor's id is its name, which may hold any character).
+/// The path of monitor `id`, percent-encoded as one segment (ids may hold any character).
 pub(crate) fn monitor_path(id: &MonitorId) -> String {
     format!("/monitors/{}", encode(id.as_str()))
 }
 
-/// Where the badges of monitor `id` are: `/badge/<id>`, the id encoded as
-/// one segment.
+/// The path of monitor `id`'s badges, the id encoded as one segment.
 pub(crate) fn badge_path(id: &MonitorId) -> String {
     let path = monitor_path(id);
     format!("/badge{}", path.strip_prefix("/monitors").unwrap_or(&path))
@@ -33,7 +28,6 @@ pub(crate) fn badge_path(id: &MonitorId) -> String {
 pub(crate) struct PushUrl {
     /// The URL, or only its path when no base URL is set.
     pub url: String,
-    /// Whether `url` starts with the base URL.
     pub absolute: bool,
 }
 
@@ -67,9 +61,8 @@ pub(crate) fn new_page(form: &MonitorForm, flash: Option<&Flash>) -> Markup {
     page("New monitor", flash, &content)
 }
 
-/// `GET /monitors/{id}/edit`: the form, pause or resume, and delete. A file
-/// monitor's form is read-only; it can be deleted only once it has left the
-/// config file.
+/// `GET /monitors/{id}/edit`. A file monitor's form is read-only; it can be deleted
+/// only once it has left the config file.
 pub(crate) fn edit_page(edit: &Edit<'_>, flash: Option<&Flash>) -> Markup {
     let path = monitor_path(edit.id);
     let from_file = edit.source == Source::File;
@@ -105,7 +98,6 @@ pub(crate) fn edit_page(edit: &Edit<'_>, flash: Option<&Flash>) -> Markup {
     page(&title, flash, &content)
 }
 
-/// The monitor's public badges, each shown with its address.
 fn badges(id: &MonitorId) -> Markup {
     let base = badge_path(id);
     let paths = ["status.svg", "uptime/24h.svg", "uptime/30d.svg", "response.svg"]
@@ -123,7 +115,6 @@ fn badges(id: &MonitorId) -> Markup {
     }
 }
 
-/// Why the monitor cannot be edited or is not running, if either.
 fn status_note(edit: &Edit<'_>) -> Markup {
     html! {
         @if edit.source == Source::File {
@@ -141,8 +132,7 @@ fn status_note(edit: &Edit<'_>) -> Markup {
     }
 }
 
-/// Pause or resume (UI monitors only) and delete (UI monitors, and file
-/// monitors that left the config).
+/// Pause or resume (UI monitors only) and delete (UI monitors, file monitors gone from config).
 fn actions(edit: &Edit<'_>, path: &str) -> Markup {
     let from_file = edit.source == Source::File;
     html! {
@@ -168,7 +158,6 @@ fn actions(edit: &Edit<'_>, path: &str) -> Markup {
     }
 }
 
-/// The fields of `form`: the common ones, then those of its kind.
 fn fields(form: &MonitorForm, read_only: bool) -> Markup {
     html! {
         fieldset disabled[read_only] {
@@ -221,7 +210,6 @@ fn fields(form: &MonitorForm, read_only: bool) -> Markup {
     }
 }
 
-/// The fields of a DNS check.
 fn dns_fields(form: &MonitorForm) -> Markup {
     let records = RECORDS.map(|r| {
         let name = variant_name(&r);
@@ -237,7 +225,6 @@ fn dns_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The fields of a Docker check.
 fn docker_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("Container", "container", &form.container, Some("Its name or id.")))
@@ -246,8 +233,6 @@ fn docker_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The fields of an SNMP check: the agent, the community, the OID and the
-/// value's expectation.
 fn snmp_fields(form: &MonitorForm) -> Markup {
     let ops = OPS.map(|(op, label)| (variant_name(&op), label.to_owned()));
     html! {
@@ -267,8 +252,6 @@ fn snmp_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The fields of an MQTT check: the broker URL, the optional topic and
-/// payload text, and the timeout.
 fn mqtt_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("Broker URL", "url", &form.url,
@@ -283,7 +266,6 @@ fn mqtt_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The fields of a WebSocket check.
 fn websocket_fields(form: &MonitorForm) -> Markup {
     html! {
         (text("URL", "url", &form.url, Some("Such as wss://example.com/socket.")))
@@ -298,8 +280,7 @@ fn websocket_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The fields of an SMTP check. `tls` holds the certificate policy, as it
-/// does for HTTP; `smtp_tls` how the connection is secured.
+/// `tls` holds the certificate policy, as for HTTP; `smtp_tls` how the connection is secured.
 fn smtp_fields(form: &MonitorForm) -> Markup {
     let security = [
         (SmtpTls::Starttls, "STARTTLS (port 587 by default)"),
@@ -326,8 +307,6 @@ fn smtp_fields(form: &MonitorForm) -> Markup {
     }
 }
 
-/// The certificate policies, for the `tls` field of HTTP, SMTP, MQTT,
-/// WebSocket and Redis checks.
 fn certificate_choices() -> [(String, String); 2] {
     [
         (variant_name(&TlsPolicy::Verify), "Verify the certificate".to_owned()),
@@ -335,8 +314,6 @@ fn certificate_choices() -> [(String, String); 2] {
     ]
 }
 
-/// A database check's fields: the connection URL, the query (not for
-/// Redis, which sends `PING`) and the timeout.
 fn database_fields(form: &MonitorForm) -> Markup {
     let (example, timeout) = match form.kind {
         Kind::Postgres => (

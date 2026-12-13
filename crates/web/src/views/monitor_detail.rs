@@ -1,10 +1,5 @@
-//! The monitor detail page: current health, uptime bars and a response-time
-//! sparkline over a chosen range, and the recent beats, a page at a time.
-//!
-//! The page subscribes to the event stream of its monitor: a [`STATUS_EVENT`]
-//! replaces the status block and a [`BEAT_EVENT`] adds a row to the top of
-//! the first page of beats. The range switch and the pager are links that
-//! htmx turns into fragment loads; without JavaScript they load the page.
+//! The monitor detail page: health, uptime bars and a response-time sparkline over a
+//! chosen range, and the recent beats, paged; live over its monitor's SSE stream.
 
 use jiff::Timestamp;
 use maud::{Markup, html};
@@ -22,22 +17,18 @@ pub(crate) const STATUS_EVENT: &str = "status";
 /// The SSE event that carries a new row of the beats table.
 pub(crate) const BEAT_EVENT: &str = "beat";
 
-/// Seconds in a day, for the days left on a certificate.
 const DAY_S: i64 = 86_400;
 
 /// A monitor's health and latest beat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Current {
-    /// Its health; `None` before its first check.
     pub health: Option<Health>,
-    /// Its latest beat.
     pub latest: Option<Beat>,
 }
 
 /// The charts of one range.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Charts {
-    /// The range shown.
     pub range: Range,
     /// One bucket per bar, oldest first, gaps included.
     pub bars: Vec<Bucket>,
@@ -46,11 +37,8 @@ pub(crate) struct Charts {
 /// One page of the beats table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BeatsPage {
-    /// The beats, newest first.
     pub beats: Vec<Beat>,
-    /// Which page, from 1.
     pub page: u32,
-    /// Whether there is an older page.
     pub older: bool,
 }
 
@@ -61,11 +49,9 @@ pub(crate) struct Detail<'a> {
     pub current: &'a Current,
     pub charts: &'a Charts,
     pub beats: &'a BeatsPage,
-    /// When the page is rendered, for the days left on a certificate.
     pub now: Timestamp,
 }
 
-/// The monitor's path segment, percent-encoded, for a query string.
 fn encoded_id(id: &MonitorId) -> String {
     let path = monitor_path(id);
     path.strip_prefix("/monitors/").unwrap_or(&path).to_owned()
@@ -104,8 +90,7 @@ pub(crate) fn page(detail: &Detail<'_>) -> Markup {
     layout::page(monitor.name(), None, &content)
 }
 
-/// The status block's content: health, last check, latency and, for an HTTP
-/// monitor, when its certificate expires.
+/// The status block: health, last check, latency and an HTTP monitor's certificate expiry.
 #[must_use]
 pub(crate) fn status(monitor: &Monitor, current: &Current, now: Timestamp) -> Markup {
     let (class, text) = pill(current.health);
@@ -133,7 +118,6 @@ pub(crate) fn status(monitor: &Monitor, current: &Current, now: Timestamp) -> Ma
     }
 }
 
-/// When a certificate expires, and how long that is from `now`.
 fn cert(expires: Option<Timestamp>, now: Timestamp) -> String {
     let Some(expires) = expires else { return "Not seen".to_owned() };
     let date = expires.strftime("%Y-%m-%d");
@@ -146,8 +130,7 @@ fn cert(expires: Option<Timestamp>, now: Timestamp) -> String {
     }
 }
 
-/// The charts block: the range switch, the range's figures, the uptime bars
-/// and the sparkline.
+/// The charts block: range switch, figures, uptime bars and sparkline.
 #[must_use]
 pub(crate) fn charts(id: &MonitorId, charts: &Charts) -> Markup {
     let path = monitor_path(id);
@@ -187,8 +170,7 @@ pub(crate) fn charts(id: &MonitorId, charts: &Charts) -> Markup {
     }
 }
 
-/// The beats block: one page of the table and the pager. The first page's
-/// rows grow with each beat the stream sends.
+/// The beats block: one page of the table and the pager.
 #[must_use]
 pub(crate) fn beats(id: &MonitorId, page: &BeatsPage) -> Markup {
     let path = monitor_path(id);

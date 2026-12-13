@@ -10,18 +10,13 @@ use super::{Flash, page};
 /// Where the second factor stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TotpView<'a> {
-    /// Off: offer to set it up.
     Off,
-    /// A new key waits for a code from the app.
     Enrolling {
-        /// The `otpauth://` URI, shown as a QR code and as text.
         uri: &'a str,
-        /// The key in base32, for typing in by hand.
         secret: &'a str,
     },
     /// On, with this many recovery codes left.
     On {
-        /// Unused recovery codes.
         recovery_left: u64,
     },
 }
@@ -40,7 +35,6 @@ pub fn page_for(flash: Option<&Flash>, username: &str, totp: &TotpView<'_>) -> M
     page("Account", flash, &content)
 }
 
-/// The card of the second factor: where it stands, and what to do about it.
 fn totp_card(totp: &TotpView<'_>) -> Markup {
     html! {
         div.card {
@@ -59,8 +53,6 @@ fn totp_card(totp: &TotpView<'_>) -> Markup {
     }
 }
 
-/// The second factor waiting for a first code: the key to scan or to type,
-/// and the field for the code.
 fn enrolling(uri: &str, secret: &str) -> Markup {
     html! {
         p { "Scan this code with an authenticator app, or enter the key by hand." }
@@ -83,7 +75,6 @@ fn enrolling(uri: &str, secret: &str) -> Markup {
     }
 }
 
-/// The second factor on: turn it off, or make new recovery codes.
 fn turned_on(recovery_left: u64) -> Markup {
     html! {
         p { "On. " (recovery_left) " recovery codes left." }
@@ -126,8 +117,7 @@ pub fn recovery_codes(codes: &[String]) -> Markup {
     page("Recovery codes", None, &content)
 }
 
-/// `text` as a QR code in SVG, one path of dark modules inside a quiet
-/// zone of four; `None` when it does not fit in a QR code.
+/// `text` as an SVG QR code with a quiet zone of four; `None` when it does not fit.
 fn qr_svg(text: &str) -> Option<Markup> {
     let code = QrCode::new(text.as_bytes()).ok()?;
     let width = code.width();
