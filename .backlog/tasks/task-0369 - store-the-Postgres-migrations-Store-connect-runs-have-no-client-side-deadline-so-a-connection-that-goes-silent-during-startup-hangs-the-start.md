@@ -1,10 +1,10 @@
 ---
 id: TASK-0369
 title: 'store: the Postgres migrations Store::connect runs have no client-side deadline, so a connection that goes silent during startup hangs the start'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:36'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:08'
 labels:
   - code-review-rust
   - async
@@ -30,5 +30,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A start whose Postgres connection goes silent during migrations fails within a stated bound instead of hanging, without bounding a legitimately long migration by ANSWER_WITHIN
+- [x] #1 A start whose Postgres connection goes silent during migrations fails within a stated bound instead of hanging, without bounding a legitimately long migration by ANSWER_WITHIN
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Postgres migrations now run under MIGRATE_WITHIN (30 minutes, all migrations together; crates/store/src/lib.rs migrate_postgres), failing the start with Error::NoAnswer instead of hanging. Separate from ANSWER_WITHIN so a long migration is not cut at 3 minutes. Postgres test migrations_on_a_silent_connection_fail_within_their_bound (run by the_store_suite_passes_on_postgres) silences the connection and checks the bound.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0368
 title: 'store: UI monitors stored before wave 45 with a header, host or body text the core now refuses are skipped as corrupt on upgrade'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:33'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:08'
 labels:
   - code-review-rust
   - compatibility
@@ -31,6 +31,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A stored check refused only by the wave-45 load rules is either repaired on load (as repair_legacy_pointers does for JSON pointers) or surfaced to the user (monitor list or startup error), not only skipped with a log line
-- [ ] #2 A store test covers a legacy row with a header name holding a space
+- [x] #1 A stored check refused only by the wave-45 load rules is either repaired on load (as repair_legacy_pointers does for JSON pointers) or surfaced to the user (monitor list or startup error), not only skipped with a log line
+- [x] #2 A store test covers a legacy row with a header name holding a space
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Surfaced rather than repaired: every rule the wave-45 load refuses (header name not a token, control character in a value, URL with no host, blank host or DNS name, empty body text) made the old check beat Down every interval, so no repair keeps the monitor's behaviour. Store::unloadable_monitors lists the Error::Corrupt of each stored monitor that does not decode (row key and rule, never a header value), and the monitor list page (GET /) shows them in an error flash saying they are not running. Store test a_legacy_header_name_with_a_space_is_listed_as_unloadable covers a header name with a space; web test unloadable_monitors_are_named_in_an_error_flash covers the page.
+<!-- SECTION:NOTES:END -->

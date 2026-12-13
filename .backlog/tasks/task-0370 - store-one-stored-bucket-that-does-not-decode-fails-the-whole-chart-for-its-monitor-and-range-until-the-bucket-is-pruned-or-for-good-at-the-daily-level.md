@@ -1,10 +1,10 @@
 ---
 id: TASK-0370
 title: 'store: one stored bucket that does not decode fails the whole chart for its monitor and range until the bucket is pruned, or for good at the daily level'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:36'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:08'
 labels:
   - code-review-rust
   - cognitive-load
@@ -30,6 +30,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A chart over a range holding a bucket that does not decode is drawn without that bucket, and the bucket is logged with its row key
-- [ ] #2 Tests on both backends cover a wrong-length latency array in the charted range
+- [x] #1 A chart over a range holding a bucket that does not decode is drawn without that bucket, and the bucket is logged with its row key
+- [x] #2 Tests on both backends cover a wrong-length latency array in the charted range
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Store::rollups now decodes through chart_buckets, which leaves out and logs (with its row key, via skip_undecodable) a bucket that does not decode. Test a_bad_histogram_is_corrupt replaced by a_bad_histogram_is_left_out_of_the_chart, run on SQLite and on Postgres (store suite), with a wrong-length latency array between two good daily buckets.
+<!-- SECTION:NOTES:END -->

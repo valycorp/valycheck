@@ -1,10 +1,10 @@
 ---
 id: TASK-0375
 title: 'code-review-plan-wave52'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:01'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:09'
 labels:
   - code-review-wave
 dependencies:
@@ -41,4 +41,8 @@ valycheck-store follow-ups from wave 45/48: legacy stored checks the new rules r
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0375
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0375
+
 <!-- SECTION:NOTES:END -->
