@@ -1,10 +1,10 @@
 ---
 id: TASK-0377
 title: 'code-review-plan-wave54'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:01'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:12'
 labels:
   - code-review-wave
 dependencies:
@@ -38,4 +38,8 @@ Lifecycle follow-up from wave 50: order the removed monitor's last transition be
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0377
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0377
+
 <!-- SECTION:NOTES:END -->

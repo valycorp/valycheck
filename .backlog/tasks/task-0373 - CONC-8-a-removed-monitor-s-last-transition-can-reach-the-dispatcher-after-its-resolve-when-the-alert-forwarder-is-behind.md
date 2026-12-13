@@ -1,10 +1,10 @@
 ---
 id: TASK-0373
 title: 'CONC-8: a removed monitor''s last transition can reach the dispatcher after its resolve when the alert forwarder is behind'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:39'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:12'
 labels:
   - code-review-rust
   - concurrency
@@ -32,6 +32,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The resolve of a removed monitor's alert is ordered after every transition its task published (for example routed through the forwarder, or the forwarder drained up to the remove before resolving)
-- [ ] #2 A test with a forwarder that is behind removes a monitor whose Down transition is still queued and sees no open alert afterwards
+- [x] #1 The resolve of a removed monitor's alert is ordered after every transition its task published (for example routed through the forwarder, or the forwarder drained up to the remove before resolving)
+- [x] #2 A test with a forwarder that is behind removes a monitor whose Down transition is still queued and sees no open alert afterwards
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Removed monitors' resolves now go through the alert forwarder (app::alerting::Resolver): the forwarder hands on every event queued when the removal arrived, then resolves, so the dispatcher sees each of the stopped task's transitions first. Control::remove and Reloader::reload (via Alerts::resolve_removed) use it; with no forwarder running it resolves at the dispatcher directly. The forwarder's select is biased toward removals. Test: a_removed_monitor_whose_down_transition_is_still_queued_is_left_with_no_open_alert (fails deterministically without the drain).
+<!-- SECTION:NOTES:END -->
