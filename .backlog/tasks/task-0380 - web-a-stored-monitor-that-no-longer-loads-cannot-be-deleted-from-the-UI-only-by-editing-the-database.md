@@ -1,13 +1,15 @@
 ---
 id: TASK-0380
 title: 'web: a stored monitor that no longer loads cannot be deleted from the UI, only by editing the database'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-13 00:09'
+updated_date: '2026-12-13 00:13'
 labels:
   - code-review-rust
   - error-handling
 dependencies: []
+parent_task_id: 'TASK-0383'
 modified_files:
   - crates/web/src/manage.rs
   - crates/web/src/list.rs

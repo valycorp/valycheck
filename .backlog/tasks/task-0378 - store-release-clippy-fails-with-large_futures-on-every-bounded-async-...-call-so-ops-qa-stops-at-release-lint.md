@@ -1,13 +1,15 @@
 ---
 id: TASK-0378
 title: 'store: release clippy fails with large_futures on every bounded(async { ... }) call, so ops qa stops at release-lint'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-13 00:08'
+updated_date: '2026-12-13 00:13'
 labels:
   - code-review-rust
   - PERF
 dependencies: []
+parent_task_id: 'TASK-0381'
 modified_files:
   - crates/store/src/lib.rs
   - crates/store/src/rollup/steps.rs

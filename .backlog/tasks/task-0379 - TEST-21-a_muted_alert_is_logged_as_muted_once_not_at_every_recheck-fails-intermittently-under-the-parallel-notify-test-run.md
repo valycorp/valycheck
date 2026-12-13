@@ -1,13 +1,15 @@
 ---
 id: TASK-0379
 title: 'TEST-21: a_muted_alert_is_logged_as_muted_once_not_at_every_recheck fails intermittently under the parallel notify test run'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-13 00:08'
+updated_date: '2026-12-13 00:13'
 labels:
   - code-review-rust
   - TEST
 dependencies: []
+parent_task_id: 'TASK-0382'
 modified_files:
   - crates/notify/src/dispatch/tests.rs
 priority: medium
