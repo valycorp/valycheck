@@ -1,12 +1,7 @@
 name: CI
 
-# `rust / verify` runs `ops verify` and `rust / qa` runs `ops qa`, through
-# forge's rust-ci: the two gates a developer runs before pushing, as
-# .ops.toml defines them, with the tools mise.toml pins. A check is added
-# there, never here. The `deb` job below is what neither gate covers.
-# A change that touches only the backlog builds and ships nothing, so it
-# runs no job. A push or pull request that also changes anything else runs
-# in full.
+# `ops verify` and `ops qa` run through forge's rust-ci; add checks to .ops.toml,
+# not here. The `deb` job covers what neither gate does.
 on:
   push:
     branches: [main]
@@ -25,18 +20,11 @@ concurrency:
 jobs:
   rust:
     uses: rsvalerio/forge/.github/workflows/rust-ci.yml@v1
-    # A called workflow can only narrow what its caller grants; forge's
-    # declares the same read-only scope.
     permissions:
       contents: read
 
-  # The service package, built the way release.yml's publish-deb-dist builds
-  # it (forge's deb-from-dist, from a dist-shaped tarball of the dist-profile
-  # binary) and taken through what apt does to it on the runner, which runs
-  # systemd (forge's deb-service-smoke): the user, the conffiles' modes, the
-  # unit under its sandbox answering /healthz, a ping check through
-  # CAP_NET_RAW (the one capability the unit grants), reload, upgrade and
-  # purge.
+  # Builds the service .deb as release.yml's publish-deb-dist does and takes it
+  # through install, reload, upgrade and purge under systemd.
   deb:
     name: deb package
     runs-on: ubuntu-24.04
@@ -50,18 +38,13 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.11.10
-          # mise.toml's [env] makes sccache the rustc wrapper. This job caches
-          # target/ with rust-cache instead, as a fresh runner's sccache holds
-          # nothing, so keep [env] out of it twice over: env: false stops the
-          # export to later steps, and without the shims on PATH cargo is the
-          # toolchain's own binary (export_path), not a mise shim, which
-          # would apply [env] on every call.
+          # Keep mise.toml's [env] (sccache wrapper) out: rust-cache caches target/
+          # and a fresh runner's sccache is empty. env: false stops the export; no
+          # shims keeps cargo the toolchain binary, not a shim that applies [env].
           env: false
           add_shims_to_path: false
-          # The job only builds with cargo, so it installs only the toolchain:
-          # resolving the other pins (ops, trivy, cargo-edit) costs minutes and
-          # fails whenever a freshly published pin has not reached mise's
-          # version index yet.
+          # Only the toolchain: resolving the other pins costs minutes and fails while
+          # a fresh pin is missing from mise's version index.
           install_args: rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -69,7 +52,7 @@ jobs:
       # The profile release.yml (dist) builds with.
       - name: Build the release binary
         run: cargo build --profile dist --locked --bin valycheck
-      # From packaging/deb/package.yml, the spec publish-deb-dist.yml releases.
+      # The spec publish-deb-dist.yml releases.
       - name: Build the .deb
         id: deb
         uses: rsvalerio/forge/actions/deb-from-dist@v1

@@ -1,11 +1,6 @@
 name: Docker
 
-# Builds the container image from the Dockerfile and checks that it starts and
-# serves /healthz. Nothing is pushed: publishing the image is a separate
-# decision.
-# A change that touches only the backlog builds and ships nothing, so it
-# runs no job. A push or pull request that also changes anything else runs
-# in full.
+# Builds the image and checks it serves /healthz; nothing is pushed.
 on:
   push:
     branches: [main]

@@ -13,8 +13,7 @@ publish = false
 # one session store over either backend, implements it through the macro.
 async-trait.workspace = true
 jiff.workspace = true
-# `Serialize`, the bound of the column conversions in `codec`; the JSON
-# itself is serde_json's.
+# Only for `Serialize`, the bound of `codec`'s column conversions.
 serde.workspace = true
 serde_json.workspace = true
 # `macros` only for `migrate!`, which embeds the migrations; queries are

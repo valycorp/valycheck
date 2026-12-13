@@ -1,19 +1,8 @@
 name: Publish .deb
 
-# A dist custom publish job (`publish-jobs` in dist-workspace.toml), called by
-# release.yml before the GitHub Release is announced. forge's publish-deb-dist
-# repackages the linux-gnu tarballs dist built as valycheck's service .deb, one
-# per architecture: the binary, the systemd unit, the settings in
-# /etc/valycheck (dpkg conffiles) and generated maintainer scripts that create
-# the valycheck system user and /var/lib/valycheck, enable the unit without
-# starting it, try-restart it on upgrade and delete the state on purge. It
-# then commits every architecture to the rsvalerio/apt pool in one commit,
-# keeping the newest 3 versions; that repository's own workflow indexes and
-# signs them. Depends gets `libc6 (>= X)` from the binary and `adduser` from
-# system-user.
-#
-# The package's fields live in packaging/deb/package.yml, which the CI `deb`
-# job (ci.yml) builds the same package from.
+# A dist custom publish job (`publish-jobs` in dist-workspace.toml): forge's
+# publish-deb-dist repackages dist's linux-gnu tarballs as the service .deb and
+# commits them to the rsvalerio/apt pool. ci.yml's deb job builds the same spec.
 on:
   workflow_call:
     inputs:
@@ -32,7 +21,6 @@ jobs:
     uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
     with:
       plan: ${{ inputs.plan }}
-      # The package's fields, shared with the CI deb job.
       spec: packaging/deb/package.yml
       runs-on: ubuntu-24.04
     secrets:

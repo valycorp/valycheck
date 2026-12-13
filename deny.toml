@@ -4,26 +4,21 @@
 # running ops: every key below must keep its value, and keys you add are yours.
 # Record a deliberate divergence under `[foundation.waivers]` in `.ops.toml`.
 #
-# Deliberately carries NO `advisories.ignore` entries and no
-# `[[licenses.clarify]]` tables. Each is a judgement about one crate in one
-# dependency tree: it belongs in the consuming repo, where it can be checked
-# against a real Cargo.lock. A shared ignore list silently widens every other
-# repo's exposure. Add them below; the check accepts additions.
+#
+# `advisories.ignore` and `[[licenses.clarify]]` entries are per-crate judgements
+# against this repo's Cargo.lock; add them below.
 
 [graph]
 targets = []
 
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
-# Tightened to deny (waived in .ops.toml): a yanked release was withdrawn by
-# its author, usually for a soundness or security reason.
+# Tightened to deny (waived in .ops.toml).
 yanked = "deny"
 
 [licenses]
-# valycheck is Apache-2.0; every licence below can be combined with it in a
-# distributed binary. Permissive and weak-copyleft only. Anything reciprocal (GPL, AGPL) must be an
-# explicit per-crate `[[licenses.exceptions]]` entry with a written reason, not
-# an addition to this list.
+# Permissive and weak-copyleft only, all combinable with Apache-2.0. A reciprocal
+# licence (GPL, AGPL) needs a per-crate `[[licenses.exceptions]]` entry with a reason.
 allow = [
     "0BSD",
     "Apache-2.0",
@@ -43,8 +38,7 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
-# Tightened to deny (waived in .ops.toml) so a `*` requirement cannot let
-# `cargo update` jump major versions.
+# Tightened to deny (waived in .ops.toml).
 wildcards = "deny"
 
 [sources]

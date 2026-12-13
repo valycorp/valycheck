@@ -61,8 +61,6 @@ rust-version = "1.100.0"
 version = "0.4.4"
 
 [workspace.dependencies]
-# Workspace members. Each is declared once, here, and inherited with
-# `<crate>.workspace = true`; a member's manifest never spells a sibling's path.
 # `default-features = false` so a default feature added to a member later is
 # something each consumer opts into, not something every consumer inherits.
 valycheck-core = { path = "crates/core", version = "0.4.4", default-features = false }
@@ -71,8 +69,7 @@ valycheck-store = { path = "crates/store", version = "0.4.4", default-features =
 valycheck-notify = { path = "crates/notify", version = "0.4.4", default-features = false }
 valycheck-web = { path = "crates/web", version = "0.4.4", default-features = false }
 
-# Third-party dependencies, in alphabetical order. Features are enabled here
-# only when every consumer needs them; a member adds its own on top.
+# Features here only when every consumer needs them; a member adds its own.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false }
@@ -130,26 +127,23 @@ zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 opt-level = 3
 lto = "thin"           # "thin" is faster than "fat" with ~same results
 codegen-units = 1
-strip = "symbols"      # Smaller binaries
+strip = "symbols"
 
 # The profile dist builds release binaries with. The CI deb job builds with it
 # too, so a pull request exercises what a release ships.
 [profile.dist]
 inherits = "release"
 
-# Tuned for build cost, not runtime. No incremental: sccache
-# (mise.toml [env]) cannot cache incremental compilations. No debuginfo:
+# Tuned for build cost. No incremental: sccache cannot cache it. No debuginfo:
 # it is most of target/'s size and backtraces still name functions. `test`
-# inherits all of this, so build and test share one set of artifacts.
+# inherits this, so build and test share one set of artifacts.
 [profile.dev]
 opt-level = 0
 debug = false
 incremental = false
 
 [workspace.metadata]
-# The tools the gates run, exactly the ones `mise.toml` pins (besides the
-# toolchain). Install them all with `mise install`. Advisories are checked by
-# cargo-deny under deny.toml, the one advisory policy.
+# The tools the gates run; keep in step with the pins in `mise.toml`.
 [workspace.metadata.tools]
 cargo-machete = { description = "Check unused dependencies. Usage: cargo machete." }
 cargo-nextest = { description = "Run tests with nextest for better user interface. Usage: cargo nextest." }
@@ -164,25 +158,13 @@ name = "valycheck"
 slug = "vc"
 
 # Rust foundation lint policy, written by `ops init --rust`.
-#
-# `ops init --rust --check` compares these tables with the copy built into the
-# running ops: every lint below must be set at least this strictly (`deny` or
-# `forbid` satisfy `warn`), and lints you add are yours. Record a deliberate
-# divergence under `[foundation.waivers]` in `.ops.toml`.
-#
-# In a workspace every member opts in with `[lints] workspace = true`; without
-# it this table configures nothing. No crate sets its own lint levels.
-#
-# `warn` rather than `deny` so a repo can adopt the policy before clearing its
-# findings; CI's `-D warnings` still fails on them. Tighten to `deny` once the
-# backlog is clear.
+# `ops init --rust --check` requires every lint below at least this strictly;
+# record a deliberate divergence under `[foundation.waivers]` in `.ops.toml`.
+# `warn` rather than `deny`: CI's `-D warnings` still fails on them.
 [workspace.lints.rust]
 elided_lifetimes_in_paths = "warn"
-# A mechanical unsafe policy: the check reports a repo with no `unsafe_code`
-# level, and `deny` or `forbid` passes as stricter. `warn` rather than `deny`
-# so a repo with FFI adopts the policy first and scopes its exceptions with a
-# local `#[allow(unsafe_code, reason = "..")]`; a crate with no unsafe at all
-# tightens to `#![forbid(unsafe_code)]` at its root.
+# `warn` so FFI code scopes exceptions with a local
+# `#[allow(unsafe_code, reason = "..")]`; a crate with no unsafe forbids it at its root.
 unsafe_code = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
@@ -193,13 +175,11 @@ missing_debug_implementations = "warn"
 # deliberate `extern crate` lines that keep link-time-only crates (a `linkme`
 # registry, for instance) from being dropped by the linker.
 
-# Broken intra-doc links fail `cargo doc` under `-D warnings`.
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "warn"
 
-# `priority = -1` is mandatory on the groups: Cargo rejects a manifest where a
-# group and a lint inside it share a priority, and the negative value makes the
-# groups apply first so the named lints override them.
+# Cargo rejects a group and a lint inside it at the same priority; the negative
+# priority applies the groups first so the named lints override them.
 [workspace.lints.clippy]
 # `all` sits below `correctness` (priority -2 against -1) so the `deny` there
 # survives it.
@@ -208,12 +188,8 @@ correctness = { level = "deny", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
-# Pedantic and nursery lints this workspace does not hold itself to, each with
-# why. Anything not listed here is on.
-#
-# `as_conversions`, set to warn below, is stricter than the pedantic cast
-# lints: every `as` is gone or allowed with a reason where it stands, and these
-# four would only flag those allowed sites a second time.
+# `as_conversions` (below) already covers every `as`; these four would only
+# flag its allowed sites a second time.
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
@@ -233,9 +209,8 @@ redundant_pub_crate = "allow"
 # Fires on the paired names tests use on purpose (`tx`/`rx`).
 similar_names = "allow"
 
-# Panics and silent wrap-around in production code. Test code opts out through
-# the `allow-*-in-tests` keys in clippy.toml. An exception belongs at the call
-# site, as `#[allow(clippy::x, reason = "...")]`, never as a blanket allow here.
+# Tests opt out through clippy.toml's `allow-*-in-tests` keys; any other
+# exception is a call-site `#[allow(clippy::x, reason = "...")]`, never a blanket allow.
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
@@ -249,8 +224,5 @@ arithmetic_side_effects = "warn"
 as_conversions = "warn"
 unchecked_time_subtraction = "warn"
 exit = "warn"
-# A suppression says why, as `reason = "..."`.
 allow_attributes_without_reason = "warn"
-# The companion to `unsafe_code = "warn"`: an unsafe block that remains carries
-# a `// SAFETY:` comment.
 undocumented_unsafe_blocks = "warn"

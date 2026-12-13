@@ -1,10 +1,7 @@
 name: Publish image
 
-# A dist custom publish job (`publish-jobs` in dist-workspace.toml), called by
-# release.yml before the GitHub Release is announced. forge's publish-ghcr
-# builds the Dockerfile on a native runner per architecture, pushes each image
-# by digest, then tags one multi-arch manifest as
-# ghcr.io/valycorp/valycheck:<version> and, for a release, :latest.
+# A dist custom publish job (`publish-jobs` in dist-workspace.toml): forge's
+# publish-ghcr builds per architecture and tags one multi-arch manifest.
 # Prereleases never get here: release.yml skips its publish jobs for them.
 on:
   workflow_call:

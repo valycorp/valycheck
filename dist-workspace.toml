@@ -24,32 +24,25 @@ install-path = "CARGO_HOME"
 hosting = "github"
 unix-archive = ".tar.gz"
 install-updater = false
-# After the GitHub Release is created: the .debs into the rsvalerio/apt pool
-# and the image to ghcr.io: local wrappers (.github/workflows/publish-*.yml)
-# around forge's publish-deb-dist and publish-ghcr. dist calls each from its
-# custom-publish-<name> job.
+# The .debs to the rsvalerio/apt pool and the image to ghcr.io, through the
+# local wrappers (.github/workflows/publish-*.yml) around forge's workflows.
 publish-jobs = ["./publish-deb-dist", "./publish-ghcr"]
 # Releases are dispatched by forge's bump once the tag exists: the bump commit's
 # [skip ci] also suppresses the tag push, so a tag trigger would never fire.
 dispatch-releases = true
-# Steps dist runs before `dist build` in build-local-artifacts: the
-# workspace-pinned toolchain, and pipefail for dist's own install step. The
-# path is relative to .github/workflows, and the file sits outside it so
-# GitHub does not read it as a workflow.
+# Relative to .github/workflows; the file sits outside it so GitHub does not
+# read it as a workflow.
 github-build-setup = "../dist-build-setup.yml"
 
-# Every action release.yml uses, pinned to a commit SHA. dist writes each value
-# after `@`, so the trailing `# vX.Y.Z` comment lands in release.yml too, as
-# `ops lint-actions` requires. Dependabot cannot move these: bump them here and
-# regenerate (ops docs/foundation.md, "Release config").
+# dist writes each value after `@`, so the `# vX.Y.Z` comment reaches release.yml
+# as `ops lint-actions` requires. Dependabot cannot move these: bump and regenerate.
 [dist.github-action-commits]
 "actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 "actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
 "actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
 
-# What each custom publish job grants the wrapper it calls: exactly what forge's
-# workflow declares. dist's default (id-token and packages write) leaves
-# contents at none, which fails the call.
+# Exactly what forge's workflows declare; dist's default leaves contents at none,
+# which fails the call.
 [dist.github-custom-job-permissions]
 "publish-deb-dist" = { contents = "read" }
 "publish-ghcr" = { contents = "read", packages = "write" }

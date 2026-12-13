@@ -15,8 +15,7 @@ workspace = true
 # Recurring maintenance windows resolve IANA time zones; the database is
 # embedded so they resolve the same in a slim container with no zoneinfo.
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
-# SMTP over tokio with rustls on ring (no native-tls), verified by the
-# platform verifier reqwest already brings in; `builder` for the message.
+# No native-tls: rustls on ring, with the platform verifier reqwest already brings in.
 lettre = { workspace = true, features = [
     "builder",
     "ring",
@@ -31,15 +30,12 @@ reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
-# `rt` for the dispatcher's tokio::spawn, `macros` for select!, `sync` for
-# its channels, `time` for sleeps and timeouts.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 valycheck-core.workspace = true
 valycheck-store.workspace = true
-# Wipes `Secret` (webhook and SMTP passwords) when it is dropped; `derive`
-# generates that drop from the same `Zeroize` impl the tests exercise.
+# Wipes `Secret` (webhook and SMTP passwords) when it is dropped.
 zeroize = { workspace = true, features = ["derive"] }
 
 # Log capture for tests over one global subscriber (`test_log`), shared with
@@ -56,5 +52,4 @@ proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 toml.workspace = true
-# Captures the dispatcher's log events in tests.
 tracing-subscriber = { workspace = true, features = ["fmt"] }
