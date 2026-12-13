@@ -28,6 +28,7 @@ use valycheck_notify::Clock;
 use valycheck_store::Store;
 use valycheck_web::{AppState, AuthConfig, Metrics};
 
+pub use self::alerting::Resolver;
 use self::{
     alerting::{Alerts, Wiring},
     tasks::{DRAIN_DEADLINE, Outcome, Tasks},
@@ -85,7 +86,7 @@ async fn serve(
 
     let shutdown = CancellationToken::new();
     let mut tasks = Tasks::default();
-    let Parts { metrics, maintenance, alerts, scheduler, handle, state } =
+    let Parts { metrics, maintenance, mut alerts, scheduler, handle, state } =
         Parts::build(&settings, &file, store, &shutdown, &mut tasks).await?;
 
     let transitions = scheduler::log_transitions(handle.subscribe(), shutdown.clone());
@@ -227,7 +228,7 @@ impl Parts {
             .with_metrics(metrics.clone())
             .with_maintenance(maintenance.subscribe())
             .with_clock(clock);
-        let control = Control::new(handle.clone(), alerts.handle(), clock);
+        let control = Control::new(handle.clone(), alerts.resolver());
         let state = web_state(settings, file, store.clone(), control, metrics.clone());
         let state = alerts.wire_web(state).with_maintenance(Arc::new(maintenance.clone()));
         Ok(Self { metrics, maintenance, alerts, scheduler, handle, state })
@@ -592,8 +593,11 @@ receiver = "{receiver}"
             crate::admin::set_password(&store, Some("admin"), password).await.unwrap();
             let shutdown = CancellationToken::new();
             let mut tasks = Tasks::default();
-            let Parts { maintenance, alerts, scheduler, handle, state, .. } =
+            let Parts { maintenance, mut alerts, scheduler, handle, state, .. } =
                 Parts::build(&settings, &file, &store, &shutdown, &mut tasks).await.unwrap();
+            // As `serve` does: a removed monitor's alert is resolved through it.
+            let forwarding = alerts.forward(handle.subscribe(), store.clone(), shutdown.clone());
+            tasks.spawn_job("alert forwarder", forwarding);
             let web = state.clone();
             let (current, store_) = (file, store.clone());
             let reloader =
