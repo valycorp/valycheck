@@ -1,10 +1,10 @@
 ---
 id: TASK-0390
 title: 'CMT: Cut comments in binary and e2e tests'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-13 16:33'
-updated_date: '2026-12-13 16:34'
+updated_date: '2026-12-13 16:45'
 labels:
   - comments
   - cleanup
@@ -77,8 +77,15 @@ operator prose. Measure with `comment-cleanup`'s `scripts/comments.py measure <p
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Comment lines in these files are cut by at least half
-- [ ] #2 No code change: the diff touches comment and blank lines only
-- [ ] #3 Every remaining comment says something the code does not
-- [ ] #4 The repo's gate passes
+- [x] #1 Comment lines in these files are cut by at least half
+- [x] #2 No code change: the diff touches comment and blank lines only
+- [x] #3 Every remaining comment says something the code does not
+- [x] #4 The repo's gate passes
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Comment lines 1163 -> 508 (56% cut). check-diff ok; ops verify clean pre-merge and on integration. clap derive docs in src/config.rs kept since they are the --help text.
+<!-- SECTION:NOTES:END -->
