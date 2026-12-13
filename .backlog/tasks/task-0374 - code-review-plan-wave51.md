@@ -1,10 +1,10 @@
 ---
 id: TASK-0374
 title: 'code-review-plan-wave51'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:01'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:09'
 labels:
   - code-review-wave
 dependencies:
@@ -40,4 +40,8 @@ Notify transport security: lettre upgrade for RUSTSEC advisories, webhook basic_
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0374
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0374
+
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0367
 title: 'SEC-30: a webhook receiver accepts basic_auth over an http:// URL to a remote host, sending the password in clear text'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-12 23:30'
-updated_date: '2026-12-13 00:01'
+updated_date: '2026-12-13 00:09'
 labels:
   - code-review-rust
   - security
@@ -31,6 +31,13 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Loading a webhook receiver with basic_auth and an http:// URL to a non-loopback host fails with a message naming both settings, as [smtp] does for tls = "none" with a login
-- [ ] #2 A test covers http:// with basic_auth to a remote host (refused) and to localhost (accepted)
+- [x] #1 Loading a webhook receiver with basic_auth and an http:// URL to a non-loopback host fails with a message naming both settings, as [smtp] does for tls = "none" with a login
+- [x] #2 A test covers http:// with basic_auth to a remote host (refused) and to localhost (accepted)
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+WebhookReceiver now deserializes through a WebhookDef (deny_unknown_fields kept) whose TryFrom refuses basic_auth with an http:// url unless the host is loopback (localhost, 127.0.0.0/8, ::1), reusing email::is_loopback (now pub(crate)). Message: "webhook: `basic_auth` with an `http://` `url` would send the password in clear text to `<host>`; use an `https://` url, or a receiver on localhost". Test: receiver::tests::basic_auth_over_http_is_refused_unless_the_receiver_is_local (remote http refused; localhost/127.x/[::1] accepted; https remote and http without login accepted).
+<!-- SECTION:NOTES:END -->
