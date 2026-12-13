@@ -6,7 +6,9 @@
 //! (reading the SMTP password once, when there is an `[smtp]` table) and
 //! returns the dispatcher over the store for the caller to run.
 //! [`Alerts::forward`] hands it each transition, resolves the open alert of
-//! a monitor that starts paused or in maintenance, and resynchronizes the
+//! a monitor that starts paused or in maintenance, and of a removed one
+//! given to its [`Resolver`] after the transitions it published, and
+//! resynchronizes the
 //! open alerts with the stored health whenever it falls behind the
 //! scheduler's events. [`Alerts::reload`] swaps in a reloaded config's
 //! receivers and routes; the dispatcher regroups its alerts by the new
@@ -24,8 +26,11 @@ use std::{
 };
 
 use tokio::sync::{
-    broadcast::{self, error::RecvError},
-    watch,
+    broadcast::{
+        self,
+        error::{RecvError, TryRecvError},
+    },
+    mpsc, oneshot, watch,
 };
 use tokio_util::sync::CancellationToken;
 use valycheck_core::{Event, Health, Monitor, MonitorId, Transition};
@@ -54,6 +59,10 @@ const READ_ATTEMPTS: usize = 3;
 /// corrects the rest.
 const READ_BACKOFF: Duration = Duration::from_millis(250);
 const READ_MAX_BACKOFF: Duration = Duration::from_secs(2);
+
+/// How many removed monitors may wait for the forwarder to resolve their
+/// alerts: one per delete or reload in flight, so a handful.
+const REMOVALS_CAPACITY: usize = 16;
 
 /// One receiver's notifier.
 #[derive(Debug, Clone)]
@@ -216,6 +225,66 @@ impl AlertStore for Announced {
     }
 }
 
+/// A removed monitor whose open alert the forwarder resolves, and where it
+/// says how that went.
+struct Removal {
+    monitor: MonitorId,
+    resolved: oneshot::Sender<Result<(), Stopped>>,
+}
+
+/// Resolves the open alert of a removed monitor through the alert
+/// forwarder, after every event the scheduler published before it. The
+/// forwarder reads the scheduler's events on its own task, so a transition
+/// of the monitor's task can still be queued there, not yet handed to the
+/// dispatcher, when the task stops: resolved straight at the dispatcher, the
+/// alert would be resolved first and that transition would open it again,
+/// with nothing left to resolve it.
+///
+/// While no forwarder runs it resolves at the dispatcher directly: no
+/// transition is then on its way to race it.
+#[derive(Debug, Clone)]
+pub struct Resolver {
+    removals: mpsc::Sender<Removal>,
+    dispatch: DispatchHandle,
+    /// What a resolve is timed by when no forwarder runs.
+    clock: Clock,
+}
+
+/// The forwarder's side of a [`Resolver`].
+#[derive(Debug)]
+pub struct Removals(mpsc::Receiver<Removal>);
+
+impl Resolver {
+    /// A resolver at `dispatch`, timed by `clock`, and the removals it hands
+    /// to the forwarder that is given them.
+    pub fn new(dispatch: DispatchHandle, clock: Clock) -> (Self, Removals) {
+        let (removals, received) = mpsc::channel(REMOVALS_CAPACITY);
+        (Self { removals, dispatch, clock }, Removals(received))
+    }
+
+    /// Resolves `monitor`'s open alert once every event the scheduler
+    /// published before this call has been handed to the dispatcher, and
+    /// returns once the dispatcher has handled the resolve (see
+    /// [`DispatchHandle::resolve`]). Called once the monitor's task has
+    /// stopped, so each of its transitions comes before the resolve.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] when the dispatcher has stopped.
+    pub async fn resolve(&self, monitor: &MonitorId) -> Result<(), Stopped> {
+        let (resolved, done) = oneshot::channel();
+        let removal = Removal { monitor: monitor.clone(), resolved };
+        if self.removals.send(removal).await.is_ok()
+            && let Ok(resolved) = done.await
+        {
+            return resolved;
+        }
+        // No forwarder runs, or it stopped before resolving: no transition
+        // is handed on any more.
+        self.dispatch.resolve(monitor, self.clock.now()).await
+    }
+}
+
 /// What the running receivers were built from.
 struct Applied {
     alerting: Alerting,
@@ -241,6 +310,11 @@ pub struct Wiring {
 /// sends through.
 pub struct Alerts {
     dispatch: DispatchHandle,
+    /// Resolves removed monitors' alerts through the forwarder.
+    resolver: Resolver,
+    /// The forwarder's side of `resolver`, until [`Alerts::forward`] takes
+    /// it.
+    removals: Option<Removals>,
     receivers: Receivers,
     /// Sent after each stored alert change.
     changes: broadcast::Sender<AlertChanged>,
@@ -277,12 +351,17 @@ impl Alerts {
         let dispatcher = dispatcher.with_maintenance(maintenance).run();
         let applied = Applied { alerting: file.alerting.clone(), smtp: file.smtp.clone(), mailer };
         let base_url = base_url.to_owned();
-        Ok((Self { dispatch, receivers, changes, applied, base_url, clock }, dispatcher))
+        let (resolver, removals) = Resolver::new(dispatch.clone(), clock);
+        let removals = Some(removals);
+        let alerts =
+            Self { dispatch, resolver, removals, receivers, changes, applied, base_url, clock };
+        Ok((alerts, dispatcher))
     }
 
-    /// The dispatcher's handle.
-    pub fn handle(&self) -> DispatchHandle {
-        self.dispatch.clone()
+    /// What resolves a removed monitor's alert, after every event of its
+    /// task the forwarder has yet to hand on.
+    pub fn resolver(&self) -> Resolver {
+        self.resolver.clone()
     }
 
     /// `state` with the web's view of alerting: the stored alert changes
@@ -296,10 +375,11 @@ impl Alerts {
             .with_test_sender(Arc::new(self.receivers.clone()))
     }
 
-    /// Resolves the open alerts of `monitors`, which left the config.
+    /// Resolves the open alerts of `monitors`, which left the config and
+    /// whose tasks have stopped, after every transition those published.
     pub async fn resolve_removed(&self, monitors: Vec<MonitorId>) {
         for monitor in monitors {
-            if self.dispatch.resolve(&monitor, self.clock.now()).await.is_err() {
+            if self.resolver.resolve(&monitor).await.is_err() {
                 return;
             }
         }
@@ -349,9 +429,11 @@ impl Alerts {
 
 impl Alerts {
     /// Hands the scheduler's `events` to the dispatcher until `shutdown` or
-    /// until it stops, reading each transition's monitor from `store`.
+    /// until it stops, reading each transition's monitor from `store`, and
+    /// resolves the alerts of the monitors [`Alerts::resolver`] is given in
+    /// order with them. Called once: a second forwarder gets no removals.
     pub fn forward(
-        &self,
+        &mut self,
         events: broadcast::Receiver<Event>,
         store: Store,
         shutdown: CancellationToken,
@@ -362,7 +444,11 @@ impl Alerts {
             metrics: self.receivers.metrics.clone(),
             clock: self.clock,
         };
-        forwarder.run(events, shutdown)
+        let removals = self.removals.take().unwrap_or_else(|| {
+            tracing::error!("alerts forwarded twice; the second forwarder resolves no removals");
+            Resolver::new(self.dispatch.clone(), self.clock).1
+        });
+        forwarder.run(events, removals, shutdown)
     }
 }
 
@@ -377,24 +463,37 @@ struct Forwarder<S> {
 
 impl<S: Repo + AlertStore> Forwarder<S> {
     /// Hands each of `events` to the dispatcher until `shutdown` or until
-    /// the dispatcher stops. Events missed by falling behind, or because the
-    /// store could not read the monitor of a transition, are counted and
-    /// followed by a [`Self::resync`], since a lost transition would leave
-    /// an alert unfired or unresolved.
-    async fn run(self, mut events: broadcast::Receiver<Event>, shutdown: CancellationToken) {
+    /// the dispatcher stops, and resolves each of `removals` after the
+    /// events published before it. Events missed by falling behind, or
+    /// because the store could not read the monitor of a transition, are
+    /// counted and followed by a [`Self::resync`], since a lost transition
+    /// would leave an alert unfired or unresolved.
+    async fn run(
+        self,
+        mut events: broadcast::Receiver<Event>,
+        Removals(mut removals): Removals,
+        shutdown: CancellationToken,
+    ) {
         loop {
-            let event = tokio::select! {
+            // A removal first, which hands on the events queued before it
+            // itself; removals are rare, so the events are not starved. Once
+            // every resolver is gone, `removals` yields `None` and only the
+            // events are waited on.
+            let next = tokio::select! {
+                biased;
                 () = shutdown.cancelled() => return,
-                event = events.recv() => event,
+                Some(removal) = removals.recv() => Next::Removal(removal),
+                event = events.recv() => Next::Event(event),
             };
             let handing = async {
-                match event {
-                    Ok(event) => Some(self.hand(event).await),
-                    Err(RecvError::Lagged(missed)) => Some(
+                match next {
+                    Next::Removal(removal) => Some(self.remove(&mut events, removal).await),
+                    Next::Event(Ok(event)) => Some(self.hand(event).await),
+                    Next::Event(Err(RecvError::Lagged(missed))) => Some(
                         self.missed(missed, "alerting fell behind and missed scheduler events")
                             .await,
                     ),
-                    Err(RecvError::Closed) => None,
+                    Next::Event(Err(RecvError::Closed)) => None,
                 }
             };
             // A resync waits for the store as long as it takes: shutdown
@@ -411,6 +510,40 @@ impl<S: Repo + AlertStore> Forwarder<S> {
                 return;
             }
         }
+    }
+
+    /// Resolves the alert of `removal`'s monitor once every event queued in
+    /// `events` when it arrived is handed on, and tells the resolver how
+    /// that went. The monitor's task stopped before the removal was sent,
+    /// so each event it published is among them, and the dispatcher takes
+    /// its inputs in order: none of its transitions reaches it after the
+    /// resolve. Only those events are handed first, so a busy scheduler
+    /// cannot hold the resolve back for good.
+    async fn remove(
+        &self,
+        events: &mut broadcast::Receiver<Event>,
+        removal: Removal,
+    ) -> Result<(), Stopped> {
+        let mut queued = events.len();
+        while queued > 0 {
+            match events.try_recv() {
+                Ok(event) => {
+                    queued = queued.saturating_sub(1);
+                    self.hand(event).await?;
+                }
+                // The oldest are lost, and the resync reads the health the
+                // stopped task stored.
+                Err(TryRecvError::Lagged(missed)) => {
+                    queued = queued.saturating_sub(usize::try_from(missed).unwrap_or(usize::MAX));
+                    self.missed(missed, "alerting fell behind and missed scheduler events").await?;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        let resolved = self.dispatch.resolve(&removal.monitor, self.clock.now()).await;
+        // The resolver may have given up waiting: nobody to tell.
+        let _ = removal.resolved.send(resolved);
+        resolved
     }
 
     /// Each transition with its monitor as stored, and a monitor that
@@ -527,6 +660,12 @@ impl<S: Repo + AlertStore> Forwarder<S> {
     }
 }
 
+/// What the forwarder hands on next.
+enum Next {
+    Event(Result<Event, RecvError>),
+    Removal(Removal),
+}
+
 /// The monitors stored `health`, out of every monitor's stored health.
 fn stored(states: Vec<(MonitorId, Health)>, health: Health) -> HashSet<MonitorId> {
     states.into_iter().filter_map(|(id, stored)| (stored == health).then_some(id)).collect()
@@ -555,7 +694,7 @@ mod tests {
             labels: Labels::new(),
             source: Source::File,
             badges: false,
-            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
+            check: Check::Tcp(TcpCheck { host: "127.0.0.1".parse().unwrap(), port: 9 }),
         })
         .unwrap();
         store.insert_monitor(&monitor).await.unwrap();
@@ -628,7 +767,7 @@ mod tests {
         let metrics = Metrics::default();
         let forwarder =
             Forwarder { store: store.clone(), dispatch, metrics: metrics.clone(), clock };
-        let forwarding = tokio::spawn(forwarder.run(behind, shutdown.clone()));
+        let forwarding = tokio::spawn(forwarder.run(behind, no_removals(), shutdown.clone()));
 
         let open = async || AlertStore::open_alerts(&store).await.unwrap();
         let fired = async {
@@ -763,6 +902,56 @@ mod tests {
         }
     }
 
+    /// The forwarder's side of a resolver nobody holds: no removal comes.
+    fn no_removals() -> Removals {
+        Removals(mpsc::channel(1).1)
+    }
+
+    #[tokio::test]
+    async fn a_removed_monitor_whose_down_transition_is_still_queued_is_left_with_no_open_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+        let monitor = api(&store).await;
+        let id = monitor.id.clone();
+        let shutdown = CancellationToken::new();
+        let clock = Clock::system();
+        let (dispatcher, dispatch) =
+            Dispatcher::new(RouteTree::default(), store.clone(), Quiet, clock, shutdown.clone());
+        let dispatcher = tokio::spawn(dispatcher.run());
+        let (resolver, removals) = Resolver::new(dispatch.clone(), clock);
+
+        // The monitor's task published its transition to down and stopped;
+        // the forwarder, behind, has not read it yet when the monitor is
+        // removed.
+        let (events, behind) = broadcast::channel(4);
+        let down = Transition { from: Health::Up, to: Health::Down, at: Timestamp::now() };
+        events.send(Event::Transition { monitor: id.clone(), transition: down }).unwrap();
+        let removed = id.clone();
+        let barrier = resolver.clone();
+        let removing = tokio::spawn(async move { resolver.resolve(&removed).await });
+        while removals.0.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let forwarder =
+            Forwarder { store: store.clone(), dispatch, metrics: Metrics::default(), clock };
+        let forwarding = tokio::spawn(forwarder.run(behind, removals, shutdown.clone()));
+
+        let resolved = tokio::time::timeout(Duration::from_secs(10), removing).await.unwrap();
+        resolved.unwrap().unwrap();
+        // Once a later removal is resolved, the forwarder has handed on all
+        // it read before it, and the dispatcher handled that.
+        barrier.resolve(&MonitorId::new("other")).await.unwrap();
+        // The transition reached the dispatcher before the resolve, not after.
+        assert_eq!(AlertStore::open_alerts(&store).await.unwrap().len(), 0);
+        // Handed on, not skipped: nothing is left queued.
+        assert_eq!(events.len(), 0);
+
+        shutdown.cancel();
+        forwarding.await.unwrap();
+        dispatcher.await.unwrap();
+        store.close().await;
+    }
+
     /// A running forwarder over a [`Flaky`] store that cannot read a monitor
     /// `failures` more times, nor every monitor `listing_failures` more
     /// times, handed the transition to down of a monitor stored down.
@@ -811,7 +1000,7 @@ mod tests {
             listings: Arc::clone(&listings),
         };
         let forwarder = Forwarder { store: flaky, dispatch, metrics: metrics.clone(), clock };
-        let forwarding = tokio::spawn(forwarder.run(behind, shutdown.clone()));
+        let forwarding = tokio::spawn(forwarder.run(behind, no_removals(), shutdown.clone()));
         Forwarding {
             _dir: dir,
             store,

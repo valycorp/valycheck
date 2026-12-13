@@ -80,7 +80,7 @@ struct Echoes {
 /// `timeout` plus the time to open the socket, whatever its count.
 pub(crate) async fn run(check: &PingCheck, timeout: Duration) -> Outcome {
     let deadline = Instant::now().checked_add(timeout);
-    let ip = match resolve(&check.host, timeout).await {
+    let ip = match resolve(check.host.as_str(), timeout).await {
         Ok(ip) => ip,
         Err(err) => return down(err.to_string()),
     };
@@ -242,7 +242,8 @@ mod tests {
     /// no socket are covered by tests that always run.
     #[tokio::test]
     async fn loopback_answers() {
-        let check = PingCheck { host: "127.0.0.1".into(), count: NonZero::<u8>::new(2).unwrap() };
+        let check =
+            PingCheck { host: "127.0.0.1".parse().unwrap(), count: NonZero::<u8>::new(2).unwrap() };
         let outcome = run(&check, Duration::from_secs(2)).await;
         if let Verdict::Down { reason } = &outcome.verdict
             && reason.starts_with("not permitted")

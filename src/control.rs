@@ -1,15 +1,21 @@
 //! The web UI's [`MonitorControl`] over the scheduler's command channel,
 //! and [`Control`], which also resolves a deleted monitor's open alert.
+//!
+//! Every call resolves once its command is queued, but for `remove`, which
+//! waits until the supervisor has stopped the monitor's task.
 
 use valycheck_core::{Monitor, MonitorId};
-use valycheck_notify::{Clock, DispatchHandle};
 use valycheck_web::{ControlFuture, MonitorControl, SchedulerStopped};
 
-use crate::scheduler::{Command, Handle};
+use crate::{
+    app::Resolver,
+    scheduler::{Command, Handle},
+};
 
 impl Handle {
+    /// Queues `command`.
     fn control(&self, command: Command) -> ControlFuture<'_> {
-        Box::pin(async move { self.send(command).await.map_err(|_| SchedulerStopped) })
+        Box::pin(async move { self.send(command).await.map(drop).map_err(|_| SchedulerStopped) })
     }
 }
 
@@ -35,27 +41,30 @@ impl MonitorControl for Handle {
         self.control(Command::Resume(id))
     }
 
+    /// Resolves once the monitor's task has stopped, so none of its beats
+    /// is stored or published after.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
-        self.control(Command::Remove(id))
+        Box::pin(async move {
+            let queued = self.send(Command::Remove(id)).await.map_err(|_| SchedulerStopped)?;
+            queued.wait().await.map_err(|_| SchedulerStopped)
+        })
     }
 }
 
-/// The web UI's control: the scheduler's, plus the dispatcher, so that a
-/// monitor about to be deleted has its open alert resolved (and the
-/// receivers told) before its alerts are deleted with it.
+/// The web UI's control: the scheduler's, plus alerting, so that a monitor
+/// about to be deleted has its open alert resolved (and the receivers told)
+/// before its alerts are deleted with it.
 #[derive(Debug, Clone)]
 pub struct Control {
     scheduler: Handle,
-    alerts: DispatchHandle,
-    /// What a removed monitor's alert is resolved at.
-    clock: Clock,
+    alerts: Resolver,
 }
 
 impl Control {
-    /// Controls the monitors through `scheduler` and their alerts through
-    /// `alerts`, resolving at the time `clock` reads.
-    pub const fn new(scheduler: Handle, alerts: DispatchHandle, clock: Clock) -> Self {
-        Self { scheduler, alerts, clock }
+    /// Controls the monitors through `scheduler` and resolves a removed
+    /// one's alert through `alerts`.
+    pub const fn new(scheduler: Handle, alerts: Resolver) -> Self {
+        Self { scheduler, alerts }
     }
 
     /// The scheduler's handle.
@@ -81,15 +90,19 @@ impl MonitorControl for Control {
         self.scheduler.resume(id)
     }
 
-    /// Stops the monitor, then resolves its open alert and waits until that
-    /// is stored. Removing is only done to delete.
+    /// Stops the monitor and waits until its task has ended, then resolves
+    /// its open alert, after every transition the task published, and waits
+    /// until that is stored, so no beat of the task can fire an alert after
+    /// it. A scheduler that has stopped runs
+    /// no task, so the alert is resolved then too, and [`SchedulerStopped`]
+    /// returned. Removing is only done to delete.
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
         Box::pin(async move {
-            self.scheduler.remove(id.clone()).await?;
-            if self.alerts.resolve(&id, self.clock.now()).await.is_err() {
+            let stopped = self.scheduler.remove(id.clone()).await;
+            if self.alerts.resolve(&id).await.is_err() {
                 tracing::debug!(monitor = %id, "the dispatcher has stopped; alert not resolved");
             }
-            Ok(())
+            stopped
         })
     }
 }
@@ -134,7 +147,7 @@ mod tests {
             labels: Labels::new(),
             source: Source::Ui,
             badges: false,
-            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 9 }),
+            check: Check::Tcp(TcpCheck { host: "127.0.0.1".parse().unwrap(), port: 9 }),
         })
         .unwrap();
         store.insert_monitor(&monitor).await.unwrap();
@@ -204,7 +217,11 @@ mod tests {
 
         let (scheduler, handle) = Scheduler::new(store.clone(), Checks, shutdown.clone());
         let supervisor = tokio::spawn(scheduler.run());
-        let control = Control::new(handle, alerts, Clock::system());
+        // No forwarder runs here, so the resolver resolves at the
+        // dispatcher directly.
+        let (resolver, removals) = Resolver::new(alerts, Clock::system());
+        drop(removals);
+        let control = Control::new(handle, resolver);
         control.remove(monitor.id.clone()).await.unwrap();
         // Stored as resolved already, so deleting the monitor loses nothing.
         assert_eq!(open().await, 0);

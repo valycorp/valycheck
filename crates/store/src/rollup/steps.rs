@@ -1,11 +1,9 @@
 //! The rollup and retention steps on each backend, which the jobs of
 //! [`crate::Store`] call.
 
-use crate::beats::decode;
-
 use super::{
     Buckets, CHUNK_BUCKETS, Duration, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport, Result,
-    Rollup, decode_rollup, floor, json_to_db, micros, time_to_db,
+    Rollup, decode_beat, decode_source, floor, json_to_db, micros, time_to_db,
 };
 
 /// What the `prune` step deletes from each table: the rows before `$1`, at
@@ -41,28 +39,28 @@ pub(crate) use rollups_in_window;
 /// The rollup and retention steps on one backend: `$conn` is its
 /// connection type and `$pool` its pool; the module invoking it defines
 /// `begin_exclusive`, which starts a transaction no concurrent run of these
-/// jobs can share.
+/// jobs can share, and `bounded`, which awaits one statement, within
+/// [`crate::ANSWER_WITHIN`] on Postgres. A run can last far longer than one
+/// call, so each statement is bounded rather than the whole run.
 macro_rules! rollup_steps {
     ($conn:ty, $pool:ty) => {
         async fn watermark(conn: &mut $conn, level: Level) -> Result<Option<i64>> {
             let through =
                 sqlx::query_scalar("SELECT through FROM rollup_watermarks WHERE level = $1")
                     .bind(level.name())
-                    .fetch_optional(conn)
-                    .await?;
-            Ok(through)
+                    .fetch_optional(conn);
+            bounded(through).await
         }
 
         async fn set_watermark(conn: &mut $conn, level: Level, through: i64) -> Result<()> {
-            sqlx::query(
+            let set = sqlx::query(
                 "INSERT INTO rollup_watermarks (level, through) VALUES ($1, $2) \
                  ON CONFLICT (level) DO UPDATE SET through = excluded.through",
             )
             .bind(level.name())
             .bind(through)
-            .execute(conn)
-            .await?;
-            Ok(())
+            .execute(conn);
+            bounded(set).await.map(drop)
         }
 
         /// The earliest time at or after `from` in the level's source.
@@ -73,7 +71,7 @@ macro_rules! rollup_steps {
                     per_level!(source, "SELECT MIN(bucket) FROM ", " WHERE bucket >= $1")
                 }
             };
-            Ok(sqlx::query_scalar(sql).bind(from).fetch_one(conn).await?)
+            bounded(sqlx::query_scalar(sql).bind(from).fetch_one(conn)).await
         }
 
         /// The next span of the level to fill, `[start, end)`, skipping time with
@@ -101,10 +99,11 @@ macro_rules! rollup_steps {
             end: i64,
         ) -> Result<Buckets> {
             let rows =
-                sqlx::query(beats_in_window!()).bind(start).bind(end).fetch_all(conn).await?;
+                bounded(sqlx::query(beats_in_window!()).bind(start).bind(end).fetch_all(conn))
+                    .await?;
             let mut buckets = Buckets::new();
             for row in &rows {
-                let beat = decode(row)?;
+                let Some(beat) = decode_beat(row)? else { continue };
                 let key = (beat.monitor.as_str().to_owned(), floor(time_to_db(beat.at), width));
                 buckets.entry(key).or_default().record(&beat);
             }
@@ -117,14 +116,14 @@ macro_rules! rollup_steps {
             width: i64,
             (start, end): (i64, i64),
         ) -> Result<Buckets> {
-            let rows = sqlx::query(rollups_in_window!(source))
-                .bind(start)
-                .bind(end)
-                .fetch_all(conn)
-                .await?;
+            let rows =
+                sqlx::query(rollups_in_window!(source)).bind(start).bind(end).fetch_all(conn);
+            let rows = bounded(rows).await?;
             let mut buckets = Buckets::new();
             for row in &rows {
-                let (monitor, bucket, rollup) = decode_rollup(row, source)?;
+                let Some((monitor, bucket, rollup)) = decode_source(row, source)? else {
+                    continue;
+                };
                 buckets.entry((monitor, floor(bucket, width))).or_default().merge(&rollup);
             }
             Ok(buckets)
@@ -137,7 +136,7 @@ macro_rules! rollup_steps {
             rollup: &Rollup,
         ) -> Result<()> {
             let latency = json_to_db("latency histogram", rollup.latency.counts().as_slice())?;
-            sqlx::query(per_level!(
+            let write = sqlx::query(per_level!(
                 level,
                 "INSERT INTO ",
                 " (monitor_id, bucket, up, down, excluded, latency_total_us, latency) \
@@ -153,9 +152,8 @@ macro_rules! rollup_steps {
             .bind(i64::from(rollup.excluded))
             .bind(micros(rollup.latency_total))
             .bind(latency)
-            .execute(conn)
-            .await?;
-            Ok(())
+            .execute(conn);
+            bounded(write).await.map(drop)
         }
 
         /// Fills `level` up to `through`, or up to its source level's
@@ -195,7 +193,7 @@ macro_rules! rollup_steps {
                     write_bucket(&mut tx, level, key, rollup).await?;
                 }
                 set_watermark(&mut tx, level, end).await?;
-                tx.commit().await?;
+                bounded(tx.commit()).await?;
                 written = written.saturating_add(u64::try_from(buckets.len()).unwrap_or(u64::MAX));
                 if end >= through {
                     break;
@@ -233,13 +231,9 @@ macro_rules! rollup_steps {
             for ((sql, cutoff), total) in tables {
                 loop {
                     let mut tx = begin_exclusive(pool).await?;
-                    let rows = sqlx::query(sql)
-                        .bind(cutoff)
-                        .bind(batch)
-                        .execute(&mut *tx)
-                        .await?
-                        .rows_affected();
-                    tx.commit().await?;
+                    let delete = sqlx::query(sql).bind(cutoff).bind(batch).execute(&mut *tx);
+                    let rows = bounded(delete).await?.rows_affected();
+                    bounded(tx.commit()).await?;
                     *total = total.saturating_add(rows);
                     if rows < full {
                         break;
@@ -253,11 +247,13 @@ macro_rules! rollup_steps {
 }
 
 pub(super) mod sqlite {
+    use std::future::Future;
+
     use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
     use super::{
         Buckets, CHUNK_BUCKETS, Duration, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport,
-        Result, Rollup, decode, decode_rollup, floor, json_to_db, micros, time_to_db,
+        Result, Rollup, decode_beat, decode_source, floor, json_to_db, micros, time_to_db,
     };
 
     /// `BEGIN IMMEDIATE`, so a concurrent run waits here instead of failing
@@ -266,15 +262,23 @@ pub(super) mod sqlite {
         Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
+    /// `statement`, unbounded: SQLite is a local file, and waits for a
+    /// writer only up to its busy timeout.
+    async fn bounded<T>(statement: impl Future<Output = sqlx::Result<T>>) -> Result<T> {
+        Ok(statement.await?)
+    }
+
     rollup_steps!(SqliteConnection, SqlitePool);
 }
 
 pub(super) mod postgres {
+    use std::future::Future;
+
     use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
     use super::{
         Buckets, CHUNK_BUCKETS, Duration, KEEP_HOURLY_US, KEEP_MINUTELY_US, Level, PruneReport,
-        Result, Rollup, decode, decode_rollup, floor, json_to_db, micros, time_to_db,
+        Result, Rollup, decode_beat, decode_source, floor, json_to_db, micros, time_to_db,
     };
 
     /// The key of the advisory lock that runs of the rollup and retention
@@ -285,9 +289,22 @@ pub(super) mod postgres {
     /// for the lock fails after the session's `lock_timeout`
     /// ([`crate::LOCK_TIMEOUT`]), so a run never waits forever on another.
     async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx).await?;
+        let mut tx = bounded(pool.begin()).await?;
+        bounded(sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx))
+            .await?;
         Ok(tx)
+    }
+
+    /// `statement`, or [`crate::Error::NoAnswer`] when the database has not
+    /// answered it within [`crate::ANSWER_WITHIN`].
+    ///
+    /// `statement` is boxed before the returned future is built, as
+    /// `pool.begin()` alone is about 25 KB and would otherwise sit inline in
+    /// every rollup and retention future.
+    fn bounded<T>(
+        statement: impl Future<Output = sqlx::Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
+        crate::within(crate::ANSWER_WITHIN, Box::pin(statement))
     }
 
     rollup_steps!(PgConnection, PgPool);

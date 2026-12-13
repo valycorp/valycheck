@@ -163,8 +163,10 @@ labels = { team = "web", env = "prod" }
 check = { websocket = { url = "wss://example.com/live", send = "ping", expect = "pong" } }
 
 # The SMTP server every email receiver sends through; required when there is
-# one. `tls` is starttls (default, port 587), tls (465) or none (25). Keep the
-# password out of this file with `password_env`, read once at startup.
+# one. `tls` is starttls (default, port 587), tls (465) or none (25); with
+# none, a login is refused unless the host is local (localhost, 127.0.0.1,
+# ::1). Keep the password out of this file with `password_env`, read once at
+# startup.
 # `timeout` (default 30s) bounds one whole send.
 [smtp]
 host = "smtp.example.com"

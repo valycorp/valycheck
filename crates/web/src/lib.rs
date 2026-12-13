@@ -53,7 +53,9 @@ pub use crate::control::{ControlError, ControlFuture, MonitorControl, SchedulerS
 pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
 pub use crate::metrics::Metrics;
 pub use crate::push::{PushSink, UnknownToken};
-pub use crate::status::{InvalidSlug, InvalidStatusPage, Slug, StatusPage};
+pub use crate::status::{
+    DuplicateSlug, InvalidSlug, InvalidStatusPage, Slug, StatusPage, StatusPageSet,
+};
 
 /// A whole value every request reads and only a reload replaces, such as a
 /// config snapshot: the status pages and the receivers.
@@ -102,6 +104,9 @@ pub struct AppState {
     /// The monitor list's rows rendered for recent beats, shared by every
     /// subscriber of the live list ([`sse::LiveRows`]).
     live_rows: Arc<sse::LiveRows>,
+    /// The public badges drawn recently, served for a short while
+    /// ([`badge::BadgeCache`]).
+    badges: Arc<badge::BadgeCache>,
     /// Told about every monitor the web adds, changes or deletes; without
     /// one, changes reach the scheduler when it next starts.
     control: Option<Arc<dyn MonitorControl>>,
@@ -151,6 +156,7 @@ impl AppState {
             push: Arc::new(push::NoPushes),
             events,
             live_rows: Arc::default(),
+            badges: Arc::default(),
             control: None,
             base_url: None,
             trusted_proxies: Arc::new([]),
@@ -215,13 +221,13 @@ impl AppState {
     }
 
     /// Serves `pages` under `/status/<slug>`, open to anyone; without
-    /// this there are none. Slugs are expected to be unique (the config
-    /// checks); a repeated slug serves its first page.
+    /// this there are none. Their slugs are unique: [`StatusPageSet`]
+    /// holds no two pages on one.
     ///
     /// The pages are not fixed at start: [`AppState::set_status_pages`]
     /// replaces them later, as a reload does.
     #[must_use]
-    pub fn with_status_pages(self, pages: Vec<StatusPage>) -> Self {
+    pub fn with_status_pages(self, pages: StatusPageSet) -> Self {
         self.set_status_pages(pages);
         self
     }
@@ -232,8 +238,9 @@ impl AppState {
     /// Their entries as last read are dropped with the pages they belonged
     /// to, so a page whose matchers changed shows what it selects now, and
     /// not what it selected before, for as long as they are cached.
-    pub fn set_status_pages(&self, pages: Vec<StatusPage>) {
-        self.status_pages.set(status::StatusPages { pages: pages.into(), cache: Arc::default() });
+    pub fn set_status_pages(&self, pages: StatusPageSet) {
+        let pages = pages.into_vec().into();
+        self.status_pages.set(status::StatusPages { pages, cache: Arc::default() });
     }
 
     /// `/metrics` and `/metrics/monitors` answer only requests carrying
@@ -381,16 +388,13 @@ async fn healthz() -> (StatusCode, &'static str) {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::io;
-    use std::sync::{Arc, Mutex};
-
     use tempfile::TempDir;
-    use tracing::subscriber::DefaultGuard;
-    use tracing_subscriber::fmt::MakeWriter;
     use valycheck_core::{Check, Labels, Monitor, MonitorId, Source, TcpCheck};
     use valycheck_store::Store;
 
     use super::{AppState, AuthConfig};
+
+    pub use valycheck_notify::test_log::capture_logs;
 
     /// A UI monitor named `name` that checks a local TCP port.
     pub fn monitor(name: &str) -> Monitor {
@@ -402,7 +406,7 @@ pub(crate) mod test_support {
             labels: Labels::new(),
             source: Source::Ui,
             badges: false,
-            check: Check::Tcp(TcpCheck { host: "127.0.0.1".to_owned(), port: 1 }),
+            check: Check::Tcp(TcpCheck { host: "127.0.0.1".parse().unwrap(), port: 1 }),
         })
         .unwrap()
     }
@@ -413,47 +417,6 @@ pub(crate) mod test_support {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
         (AppState::new(store, AuthConfig::default()), dir)
-    }
-
-    /// What was logged on this thread, as formatted lines.
-    #[derive(Clone, Debug, Default)]
-    pub struct Logs(Arc<Mutex<Vec<u8>>>);
-
-    impl Logs {
-        pub fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
-    }
-
-    impl io::Write for Logs {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl MakeWriter<'_> for Logs {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    /// Captures every event at `DEBUG` and above logged on this thread
-    /// (a `#[tokio::test]` runs its requests on it) while the guard lives.
-    pub fn capture_logs() -> (DefaultGuard, Logs) {
-        let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer(logs.clone())
-            .finish();
-        (tracing::subscriber::set_default(subscriber), logs)
     }
 }
 
@@ -472,7 +435,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::test_support::{capture_logs, monitor, state};
-    use super::{Receiver, StatusPage, TestFuture, TestSender, router, serve};
+    use super::{Receiver, StatusPage, StatusPageSet, TestFuture, TestSender, router, serve};
 
     async fn get(uri: &str) -> (StatusCode, String) {
         let (state, _dir) = state().await;
@@ -583,7 +546,7 @@ mod tests {
         let old = page("slug = \"old\"\ntitle = \"Old\"");
         let asked = Arc::new(Asked::default());
         let state = state
-            .with_status_pages(vec![old])
+            .with_status_pages(StatusPageSet::new(vec![old]).unwrap())
             .with_receivers(&receiver("oncall mail"))
             .with_test_sender(asked.clone());
         let cookie = super::auth::admin_cookie(&store).await;
@@ -603,7 +566,7 @@ mod tests {
 title = "Added"
 matchers = ["env = staging"]"#,
         );
-        state.set_status_pages(vec![added]);
+        state.set_status_pages(StatusPageSet::new(vec![added]).unwrap());
         state.set_receivers(&receiver("hook"));
         let (status, html) = get_with(app.clone(), "/status/old", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{html}");

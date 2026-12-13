@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use super::{TlsPolicy, default_timeout, redact::header_names, redact_url, url_scheme};
+use super::{
+    TlsPolicy, default_timeout, header_rules, redact::header_names, redact_url, url_host,
+    url_scheme,
+};
 use crate::{Interval, RuleError};
 
 /// A WebSocket connection to `url`: the upgrade handshake must succeed and,
@@ -15,8 +18,9 @@ use crate::{Interval, RuleError};
 /// and the message sent is often the API's login, so it shows as `***`.
 ///
 /// The URL and headers are set only through [`WebSocketCheck::new`],
-/// deserializing included, so the URL is always `ws://` or `wss://` and no
-/// header replaces one of [`WebSocketCheck::HANDSHAKE_HEADERS`].
+/// deserializing included, so the URL is always `ws://` or `wss://` with a
+/// host, every header can be sent and none replaces one of
+/// [`WebSocketCheck::HANDSHAKE_HEADERS`].
 ///
 /// [`Serialize`] writes the URL, the headers and `send` in clear: that is the form the store keeps, and
 /// it is the one use a check's serialization is for (see the decision on
@@ -55,13 +59,18 @@ impl WebSocketCheck {
     ///
     /// # Errors
     ///
-    /// `url` is not `ws://` or `wss://` (shown as [`redact_url`] does), or
-    /// a header replaces one of [`Self::HANDSHAKE_HEADERS`].
+    /// `url` is not `ws://` or `wss://` or names no host (shown as
+    /// [`redact_url`] does), a header name is not an RFC 9110 token, a
+    /// header value holds a control character other than tab (the error
+    /// names the header, never its value), or a header replaces one of
+    /// [`Self::HANDSHAKE_HEADERS`].
     pub fn new(url: String, headers: BTreeMap<String, String>) -> Result<Self, RuleError> {
         url_scheme(&url, &["ws", "wss"])?;
-        let reserved = headers.keys().find(|name| {
-            Self::HANDSHAKE_HEADERS.iter().any(|own| own.eq_ignore_ascii_case(name.trim()))
-        });
+        url_host(&url)?;
+        header_rules(&headers)?;
+        let reserved = headers
+            .keys()
+            .find(|name| Self::HANDSHAKE_HEADERS.iter().any(|own| own.eq_ignore_ascii_case(name)));
         if let Some(name) = reserved {
             return Err(RuleError::new(format!(
                 "header `{name}` is set by the WebSocket handshake"

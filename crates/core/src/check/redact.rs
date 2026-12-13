@@ -249,4 +249,138 @@ mod tests {
             assert!(!err.contains("s3cret") && err.contains(&format!("{key}=***")), "{err}");
         }
     }
+
+    mod properties {
+        use std::fmt::Write as _;
+
+        use proptest::{collection::vec, option, prelude::*, sample::select};
+
+        use super::*;
+
+        /// Every secret generated below starts with this, and nothing else
+        /// generated can hold it (the other parts are lower case), so its
+        /// absence from the output is the absence of every secret.
+        const MARK: &str = "ZQX";
+
+        /// A secret: [`MARK`] and then characters that may appear in a
+        /// password or a parameter value, URL delimiters included.
+        fn secret() -> impl Strategy<Value = String> {
+            "[A-Z0-9:@/?%=+._~!$'()*,;-]{0,12}".prop_map(|rest| format!("{MARK}{rest}"))
+        }
+
+        /// A query key holding a word of [`SECRET_QUERY_KEYS`], each letter
+        /// in either case, with text around it and maybe one letter of it
+        /// percent-encoded.
+        fn secret_key() -> impl Strategy<Value = String> {
+            let word = select(SECRET_QUERY_KEYS.to_vec());
+            let shape = (vec(any::<bool>(), 10), option::of(0..10_usize));
+            (word, "[a-z_-]{0,4}", "[a-z_.-]{0,4}", shape).prop_map(
+                |(word, before, after, (upper, encoded))| {
+                    let mut out = before;
+                    for ((i, c), upper) in word.chars().enumerate().zip(upper) {
+                        let c = if upper { c.to_ascii_uppercase() } else { c };
+                        if encoded == Some(i) {
+                            let _ = write!(out, "%{:02X}", u32::from(c));
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                    out + &after
+                },
+            )
+        }
+
+        /// A query parameter, `key=value`, and its value when the key is
+        /// secret. A plain key holds no secret word and has a lower case value.
+        fn pair() -> impl Strategy<Value = (String, Option<String>)> {
+            let plain = (select(vec!["v", "page", "team", "lang", "id", "q"]), "[a-z0-9]{0,6}")
+                .prop_map(|(key, value)| (format!("{key}={value}"), None));
+            let secret = (secret_key(), secret()).prop_map(|(k, v)| (format!("{k}={v}"), Some(v)));
+            prop_oneof![plain, secret]
+        }
+
+        /// The parts of a generated URL.
+        struct Parts {
+            scheme: String,
+            userinfo: Option<(String, Option<String>)>,
+            host: String,
+            port: Option<u32>,
+            path: String,
+            pairs: Vec<(String, Option<String>)>,
+            fragment: Option<String>,
+        }
+
+        /// The URL `parts` spell, and the secrets it holds.
+        fn assemble(parts: Parts) -> (String, Vec<String>) {
+            let Parts { scheme, userinfo, host, port, path, pairs, fragment } = parts;
+            let mut secrets = Vec::new();
+            let mut url = format!("{scheme}://");
+            if let Some((user, password)) = userinfo {
+                url.push_str(&user);
+                if let Some(password) = password {
+                    let _ = write!(url, ":{password}");
+                    secrets.push(password);
+                }
+                url.push('@');
+            }
+            url.push_str(&host);
+            if let Some(port) = port {
+                let _ = write!(url, ":{port}");
+            }
+            url.push_str(&path);
+            let mut separator = '?';
+            for (pair, secret) in pairs {
+                let _ = write!(url, "{separator}{pair}");
+                separator = '&';
+                secrets.extend(secret);
+            }
+            if let Some(fragment) = fragment {
+                let _ = write!(url, "#{fragment}");
+            }
+            (url, secrets)
+        }
+
+        /// A URL built from parts, and the secrets it holds.
+        fn url_with_secrets() -> impl Strategy<Value = (String, Vec<String>)> {
+            (
+                "[a-z][a-z0-9+.-]{0,8}",
+                option::of(("[a-z0-9._-]{0,8}", option::of(secret()))),
+                "[a-z0-9.-]{1,12}",
+                option::of(1..=65535_u32),
+                "(/[a-z0-9._-]{0,6}){0,3}",
+                vec(pair(), 0..5),
+                option::of("[a-z0-9]{0,6}"),
+            )
+                .prop_map(|(scheme, userinfo, host, port, path, pairs, fragment)| {
+                    assemble(Parts { scheme, userinfo, host, port, path, pairs, fragment })
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn no_password_or_secret_parameter_survives_redaction(
+                (url, secrets) in url_with_secrets(),
+            ) {
+                let shown = redact_url(&url);
+                prop_assert!(!shown.contains(MARK), "{} shown as {}", url, shown);
+                for secret in &secrets {
+                    prop_assert!(!shown.contains(secret.as_str()), "{} shown as {}", url, shown);
+                }
+            }
+
+            #[test]
+            fn any_text_redacts_to_stars_or_keeps_its_scheme(
+                text in prop_oneof![any::<String>(), "[a-z+.-]{0,6}://\\PC{0,40}"],
+            ) {
+                let shown = redact_url(&text);
+                if shown != "***" {
+                    let scheme = text.split_once("://").map(|(scheme, _)| scheme);
+                    prop_assert!(
+                        scheme.is_some_and(|scheme| shown.starts_with(&format!("{scheme}://"))),
+                        "{:?} shown as {:?}", text, shown
+                    );
+                }
+            }
+        }
+    }
 }

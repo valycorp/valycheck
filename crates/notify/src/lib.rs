@@ -24,10 +24,13 @@ mod error;
 mod group;
 mod http;
 mod maintenance;
+mod matcher;
 mod receiver;
 mod route;
 mod secret;
 mod template;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_log;
 #[cfg(test)]
 mod test_support;
 mod webhook;
@@ -47,14 +50,12 @@ pub use error::SendError;
 pub use group::{GroupKey, Notification, SendLog, TEST_ALERTNAME, TEST_GROUP_KEY, needs_update};
 pub use http::{Retries, TooManyRetries};
 pub use maintenance::{Recurrence, Schedule, Window, WindowError, Windows};
+pub use matcher::{LabelNameError, MatchOp, Matcher, MatcherError};
 pub use receiver::{
     AlertmanagerReceiver, EmailReceiver, HttpUrl, HttpUrlError, NamedReceiver, Receiver,
     WebhookReceiver,
 };
-pub use route::{
-    AlertingError, LabelNameError, MatchOp, Matcher, MatcherError, Route, RouteDef, RouteTree,
-    Timing,
-};
+pub use route::{AlertingError, Route, RouteDef, RouteTree, Timing};
 pub use secret::Secret;
 pub use template::{
     Context, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_HTML, DEFAULT_EMAIL_SUBJECT, EmailMessage, Template,

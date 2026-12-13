@@ -162,14 +162,14 @@ fn tcp(name: &str, host: &str, secs: u64, retries: u8) -> Monitor {
         labels: Labels::new(),
         source: Source::File,
         badges: false,
-        check: Check::Tcp(TcpCheck { host: host.to_owned(), port: 80 }),
+        check: Check::Tcp(TcpCheck { host: host.parse().unwrap(), port: 80 }),
     })
     .unwrap()
 }
 
 fn host(call: &Call) -> &str {
     match &call.check {
-        Check::Tcp(tcp) => &tcp.host,
+        Check::Tcp(tcp) => tcp.host.as_str(),
         other => panic!("runner called for {other:?}"),
     }
 }
@@ -543,7 +543,7 @@ check = { tcp = { host = "c.test", port = 80 } }
 "#;
 
 fn queued<S, R>(scheduler: &mut Scheduler<S, R>) -> Vec<Command> {
-    std::iter::from_fn(|| scheduler.commands.try_recv().ok()).collect()
+    std::iter::from_fn(|| scheduler.commands.try_recv().ok()).map(|queued| queued.command).collect()
 }
 
 async fn stored_names(store: &Store) -> Vec<String> {
@@ -634,17 +634,17 @@ async fn startup_pauses_monitors_gone_from_the_file_and_revives_returning_ones()
     let b = MonitorId::new("b");
 
     std::fs::write(&path, FILE_V1).unwrap();
-    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    sync_at_startup(&store, &mut FileConfig::load(&path).unwrap()).await.unwrap();
     store.append_beat(&beat_for(&b)).await.unwrap();
 
     std::fs::write(&path, FILE_V2).unwrap();
-    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    sync_at_startup(&store, &mut FileConfig::load(&path).unwrap()).await.unwrap();
     assert_eq!(store.state(&b).await.unwrap(), Some(Health::Paused));
     assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
 
     // b comes back unchanged, so only its pause marks it as gone.
     std::fs::write(&path, FILE_V1).unwrap();
-    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    sync_at_startup(&store, &mut FileConfig::load(&path).unwrap()).await.unwrap();
     assert_eq!(store.state(&b).await.unwrap(), Some(Health::Up));
     assert_eq!(store.latest_beats(&b, 10).await.unwrap().len(), 1);
     assert_eq!(store.state(&MonitorId::new("c")).await.unwrap(), Some(Health::Paused));
@@ -720,7 +720,7 @@ async fn a_file_monitor_that_left_the_config_is_paused_once_its_task_has_stopped
     let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
     let path = dir.path().join("valycheck.toml");
     std::fs::write(&path, FILE_PUSH).unwrap();
-    sync_at_startup(&store, &FileConfig::load(&path).unwrap()).await.unwrap();
+    sync_at_startup(&store, &mut FileConfig::load(&path).unwrap()).await.unwrap();
     let mut current = FileConfig::load(&path).unwrap();
     let b = MonitorId::new("b");
 
@@ -1097,4 +1097,113 @@ async fn a_monitor_whose_health_cannot_be_read_runs_no_check_and_keeps_its_store
 
     shutdown.cancel();
     within(supervisor).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_file_monitor_that_could_not_be_stored_is_added_by_the_next_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let path = dir.path().join("valycheck.toml");
+    let (mut scheduler, handle) = Scheduler::new(store.clone(), Checks, CancellationToken::new());
+    let mut current = FileConfig::default();
+    std::fs::write(&path, FILE_V1).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    queued(&mut scheduler);
+
+    // A UI monitor holds the name c, so storing the file's c fails.
+    let squatter = Monitor::new(valycheck_core::MonitorParts {
+        id: MonitorId::new("ui-c"),
+        name: "c".to_owned(),
+        interval: "30s".parse().unwrap(),
+        retries: 0,
+        labels: Labels::new(),
+        source: Source::Ui,
+        badges: false,
+        check: Check::Tcp(TcpCheck { host: "c.test".parse().unwrap(), port: 80 }),
+    })
+    .unwrap();
+    store.insert_monitor(&squatter).await.unwrap();
+    std::fs::write(&path, FILE_V2).unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    let first = queued(&mut scheduler);
+    assert!(!first.iter().any(|c| matches!(c, Command::Add(_))), "{first:?}");
+    // Kept out of the running config, so it is still to apply.
+    assert!(current.monitors.iter().all(|m| m.name() != "c"));
+
+    // The store takes it now: the same file again adds it.
+    store.delete_monitor(&squatter.id).await.unwrap();
+    reload(&mut current, &path, &store, &handle).await;
+    let second = queued(&mut scheduler);
+    assert!(matches!(second.as_slice(), [Command::Add(c)] if c.name() == "c"), "{second:?}");
+    assert!(current.monitors.iter().any(|m| m.name() == "c"));
+    store.close().await;
+}
+
+/// Waits for `id`'s next State event: its task has started.
+async fn started(events: &mut broadcast::Receiver<Event>, id: &MonitorId) {
+    loop {
+        if let Event::State { monitor, .. } = events.recv().await.unwrap()
+            && monitor == *id
+        {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn removing_a_running_monitor_returns_only_once_its_task_has_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
+    let mut monitor = push("u", TOKEN, 30, None, 0);
+    monitor.source = Source::Ui;
+    store.insert_monitor(&monitor).await.unwrap();
+    let u = monitor.id.clone();
+
+    let (storing, mut storing_rx) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let holding =
+        Holding { store: store.clone(), gate: Arc::clone(&gate), storing, writes: Arc::default() };
+    let (calls, _ran) = mpsc::unbounded_channel();
+    let script =
+        Script { outcomes: Mutex::default(), calls, hang: false, in_flight: Arc::default() };
+    let shutdown = CancellationToken::new();
+    let (scheduler, handle) = Scheduler::new(holding, script, shutdown.clone());
+    let mut events = handle.subscribe();
+    let supervisor = tokio::spawn(scheduler.run());
+    timeout(Duration::from_secs(10), started(&mut events, &u)).await.expect("u never started");
+
+    // u, up, is reported down: its task stores the beat, which the repo
+    // holds in flight, and will publish the transition after it.
+    let pushes = handle.pushes();
+    pushes.push(TOKEN, down()).unwrap();
+    timeout(Duration::from_secs(10), storing_rx.recv()).await.unwrap().unwrap();
+
+    let remover = handle.clone();
+    let id = u.clone();
+    let removing =
+        tokio::spawn(async move { valycheck_web::MonitorControl::remove(&remover, id).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!removing.is_finished(), "remove returned while the task was still running");
+    gate.add_permits(4);
+    timeout(Duration::from_secs(10), removing)
+        .await
+        .expect("remove never returned")
+        .unwrap()
+        .unwrap();
+
+    // The transition was published before remove returned, so an alert
+    // resolved after it cannot be reopened by it; nothing comes after.
+    let seen = drain(&mut events);
+    assert!(
+        seen.iter().any(|e| matches!(e, Event::Transition { monitor, transition }
+            if *monitor == u && transition.to == Health::Down)),
+        "{seen:?}"
+    );
+    assert!(pushes.push(TOKEN, down()).is_err(), "a removed monitor still takes pushes");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(drain(&mut events).is_empty(), "the removed monitor published after remove");
+
+    shutdown.cancel();
+    timeout(Duration::from_secs(10), supervisor).await.expect("timed out").unwrap().unwrap();
+    store.close().await;
 }

@@ -22,6 +22,7 @@ use valycheck_core::{Outcome, SmtpCheck, SmtpTls, Verdict, cert_expires_after};
 use crate::{
     Certificate,
     endpoint::Stream,
+    quote,
     tls::{self, Alpn},
     within,
 };
@@ -143,13 +144,13 @@ async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(),
     let (host, port) = (check.host.as_str(), check.port());
     let tcp = TcpStream::connect((host, port))
         .await
-        .map_err(|source| Error::Connect { addr: format!("{host}:{port}"), source })?;
+        .map_err(|source| Error::Connect { addr: quote::address(host, port), source })?;
     let ehlo = ehlo_command(tcp.local_addr());
     let policy = check.security.certificate();
     match check.security.tls() {
         mode @ (SmtpTls::None | SmtpTls::Tls) => {
             let stream = if mode == SmtpTls::Tls {
-                let tls = tls::connect(tcp, &check.host, policy, Alpn::None, certificate)
+                let tls = tls::connect(tcp, check.host.as_str(), policy, Alpn::None, certificate)
                     .await
                     .map_err(Error::Tls)?;
                 Stream::Tls(Box::new(tls))
@@ -170,9 +171,15 @@ async fn session(check: &SmtpCheck, certificate: &mut Certificate) -> Result<(),
             command(&mut conn, "STARTTLS", 220).await?;
             // Anything already sent would be read as if it came over TLS.
             nothing_buffered(&conn, "STARTTLS reply")?;
-            let tls = tls::connect(conn.into_inner(), &check.host, policy, Alpn::None, certificate)
-                .await
-                .map_err(Error::Tls)?;
+            let tls = tls::connect(
+                conn.into_inner(),
+                check.host.as_str(),
+                policy,
+                Alpn::None,
+                certificate,
+            )
+            .await
+            .map_err(Error::Tls)?;
             let mut conn = BufReader::new(tls);
             command(&mut conn, &ehlo, 250).await?;
             quit(&mut conn).await;
@@ -432,7 +439,7 @@ mod tests {
 
     fn check(port: u16, tls: SmtpTls) -> SmtpCheck {
         SmtpCheck {
-            host: "127.0.0.1".to_owned(),
+            host: "127.0.0.1".parse().unwrap(),
             port: Some(port),
             security: security(tls, TlsPolicy::Insecure, None),
             timeout: "2s".parse().unwrap(),

@@ -60,20 +60,23 @@ impl Store {
     /// [`Error::Invalid`] when the window has no name or ends at or before
     /// it starts; otherwise when the insert fails.
     pub async fn insert_window(&self, window: &StoredWindow) -> Result<i64> {
-        check_rules(window)?;
-        let matchers = json_to_db("matchers", &window.matchers)?;
-        let sql = "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) \
+        self.bounded(async {
+            check_rules(window)?;
+            let matchers = json_to_db("matchers", &window.matchers)?;
+            let sql = "INSERT INTO maintenance_windows (name, matchers, starts_at, ends_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
-        let id = with_pool!(self, pool => {
-            sqlx::query_scalar(sql)
-                .bind(&window.name)
-                .bind(&matchers)
-                .bind(time_to_db(window.starts_at))
-                .bind(time_to_db(window.ends_at))
-                .fetch_one(pool)
-                .await?
-        });
-        Ok(id)
+            let id = with_pool!(self, pool => {
+                sqlx::query_scalar(sql)
+                    .bind(&window.name)
+                    .bind(&matchers)
+                    .bind(time_to_db(window.starts_at))
+                    .bind(time_to_db(window.ends_at))
+                    .fetch_one(pool)
+                    .await?
+            });
+            Ok(id)
+        })
+        .await
     }
 
     /// Every stored window with its id, the earliest starting first.
@@ -82,11 +85,14 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn windows(&self) -> Result<Vec<(i64, StoredWindow)>> {
-        let sql = "SELECT id, name, matchers, starts_at, ends_at FROM maintenance_windows \
+        self.bounded(async {
+            let sql = "SELECT id, name, matchers, starts_at, ends_at FROM maintenance_windows \
                    ORDER BY starts_at, id";
-        with_pool!(self, pool => {
-            sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+            with_pool!(self, pool => {
+                sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect()
+            })
         })
+        .await
     }
 
     /// Deletes the window `id`; whether there was one.
@@ -95,14 +101,17 @@ impl Store {
     ///
     /// When the delete fails.
     pub async fn delete_window(&self, id: i64) -> Result<bool> {
-        let done = with_pool!(self, pool => {
-            sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
-                .bind(id)
-                .execute(pool)
-                .await?
-                .rows_affected()
-        });
-        Ok(done > 0)
+        self.bounded(async {
+            let done = with_pool!(self, pool => {
+                sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
+                    .bind(id)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            });
+            Ok(done > 0)
+        })
+        .await
     }
 }
 

@@ -11,15 +11,25 @@ use std::{
     future::Future,
     pin::Pin,
     process::Command,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::Duration,
 };
 
 use sqlx::{AssertSqlSafe, PgPool, error::ErrorKind};
 use tempfile::TempDir;
-use tokio::time::{Instant, sleep};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::{
+        TcpListener, TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    time::{Instant, sleep},
+};
 
-use crate::{Database, Pool, Store};
+use crate::{Database, Pool, PostgresUrl, Store};
 
 /// One case of the store suite, run against a backend's databases.
 pub type Case = for<'a> fn(&'a TestDb) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
@@ -128,6 +138,18 @@ impl TestDb {
         self.reopen().await
     }
 
+    /// A new, empty Postgres database, reached through a proxy that goes
+    /// silent once the returned flag is set; `None` on SQLite.
+    pub async fn fresh_behind_proxy(&self) -> Option<(PostgresUrl, Arc<AtomicBool>)> {
+        let Self::Postgres { server, .. } = self else { return None };
+        self.fresh().await.close().await;
+        let Self::Postgres { made, .. } = self else { return None };
+        let n = made.load(Ordering::SeqCst);
+        let (prefix, addr) = server.rsplit_once('@').unwrap();
+        let (proxy, silent) = silencing_proxy(addr.to_owned()).await;
+        Some((format!("{prefix}@{proxy}/test_{n}").parse().unwrap(), silent))
+    }
+
     /// The database the latest [`TestDb::fresh`] made, opened again.
     pub async fn reopen(&self) -> Store {
         let database = match self {
@@ -141,6 +163,40 @@ impl TestDb {
             }
         };
         Store::connect(&database).await.unwrap()
+    }
+}
+
+/// A TCP proxy on a loopback port, returned with a flag: it forwards to
+/// `upstream` both ways until the flag is set, and from then on reads and
+/// drops everything, as a dead route does, without closing anything.
+async fn silencing_proxy(upstream: String) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let silent = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&silent);
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let Ok(server) = TcpStream::connect(&upstream).await else { continue };
+            let ((client_read, client_write), (server_read, server_write)) =
+                (client.into_split(), server.into_split());
+            tokio::spawn(forward(client_read, server_write, Arc::clone(&flag)));
+            tokio::spawn(forward(server_read, client_write, Arc::clone(&flag)));
+        }
+    });
+    (addr, silent)
+}
+
+/// Copies `from` to `to`, dropping what it reads while `silent` is set.
+async fn forward(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, silent: Arc<AtomicBool>) {
+    let mut buf = vec![0; 8192];
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        if !silent.load(Ordering::SeqCst) && to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
     }
 }
 

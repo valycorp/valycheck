@@ -169,11 +169,15 @@ sessions), so the role needs to own the database or have `CREATE` on it. The URL
 takes the usual libpq options (`sslmode`, `sslrootcert`, `application_name`,
 ...); what it leaves out comes from the `PG*` environment variables. TLS is
 verified against the system's root certificates. Without an `sslmode` in the URL
-or `PGSSLMODE`, a server on another host is reached with `sslmode=verify-full`
-(one on `localhost`, a loopback address or a Unix socket keeps libpq's `prefer`);
-the mode in use is logged at startup. Each statement is cancelled after 2 minutes
+or a valid `PGSSLMODE`, a server on another host is reached with
+`sslmode=verify-full` (one on `localhost`, a loopback address or a Unix socket
+keeps libpq's `prefer`); where a `hostaddr` (URL or `PGHOSTADDR`) is set, that
+address decides it. A `PGSSLMODE` that is not a mode is ignored with a warning.
+The mode in use is logged at startup. Each statement is cancelled after 2 minutes
 and each lock wait after 5 seconds, unless the URL's `options` set
-`statement_timeout` or `lock_timeout`. The URL is never logged or
+`statement_timeout` or `lock_timeout`; and a call that gets no answer at all
+from the server, as over a dropped route, fails after 3 minutes and its
+connection is closed. The URL is never logged or
 printed in full: the password shows as `***`.
 
 There is no migration of data between the two backends: switching starts with an

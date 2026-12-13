@@ -3,7 +3,6 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -16,17 +15,20 @@ use hickory_resolver::{
 };
 use valycheck_core::{DnsCheck, Outcome, RecordType};
 
-use crate::{down, up, within};
+use crate::{down, quote, up, within};
 
 /// The most of the answer set a down reason quotes, in bytes: the server
 /// chooses how large its answer is.
 const MAX_SHOWN: usize = 256;
 
-/// The system's resolver configuration and options, read once per process
-/// and then kept. Reading them blocks (`/etc/resolv.conf`, or the system
-/// configuration API on macOS), so it must not run on an executor thread
-/// for every check. The cost is that a `resolv.conf` changed while valycheck
-/// runs, or missing at its first DNS check, is only picked up at restart.
+/// The system's resolver configuration and options.
+type SystemConf = (ResolverConfig, ResolverOpts);
+
+/// Reads the system's resolver configuration, afresh for every check that
+/// uses it: nothing is kept, so a `resolv.conf` that was missing at one
+/// check, or changed since (DHCP, a VPN), is what the next check uses.
+/// Reading it blocks (`/etc/resolv.conf`, or the system configuration API on
+/// macOS), so [`resolver`] runs it on the blocking pool.
 #[cfg_attr(
     all(unix, not(target_vendor = "apple"), not(target_os = "android")),
     expect(
@@ -34,13 +36,14 @@ const MAX_SHOWN: usize = 256;
         reason = "hickory's unix read_system_conf already returns NetError; apple, android and windows return ProtoError"
     )
 )]
-static SYSTEM: LazyLock<Result<(ResolverConfig, ResolverOpts), NetError>> =
-    LazyLock::new(|| read_system_conf().map_err(Into::into));
+fn system_conf() -> Result<SystemConf, NetError> {
+    read_system_conf().map_err(Into::into)
+}
 
 /// Looks up the check's name and judges the answer.
 pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
     let record = wire_type(check.record);
-    let resolver = match resolver(check.resolver, timeout) {
+    let resolver = match resolver(check.resolver, timeout, system_conf).await {
         Ok(resolver) => resolver,
         Err(err) => return down(format!("cannot set up the DNS resolver: {err}")),
     };
@@ -67,9 +70,13 @@ pub(crate) async fn run(check: &DnsCheck, timeout: Duration) -> Outcome {
 }
 
 /// A resolver for one lookup: `server`, over UDP then TCP, or the system's
-/// resolver when `None`. No cache and no hosts file, so every run asks the
-/// server.
-fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolver, NetError> {
+/// resolver, configured as `system` reads it, when `None`. No cache and no
+/// hosts file, so every run asks the server.
+async fn resolver(
+    server: Option<SocketAddr>,
+    timeout: Duration,
+    system: fn() -> Result<SystemConf, NetError>,
+) -> Result<TokioResolver, NetError> {
     let mut builder = match server {
         Some(addr) => {
             let connections = [ConnectionConfig::udp(), ConnectionConfig::tcp()]
@@ -85,7 +92,7 @@ fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolv
                 TokioRuntimeProvider::default(),
             )
         }
-        None => system_builder()?,
+        None => system_builder(system).await?,
     };
     let opts: &mut ResolverOpts = builder.options_mut();
     opts.timeout = timeout;
@@ -95,10 +102,14 @@ fn resolver(server: Option<SocketAddr>, timeout: Duration) -> Result<TokioResolv
     builder.build()
 }
 
-/// A builder for the system's resolver, from the configuration [`SYSTEM`]
-/// holds.
-fn system_builder() -> Result<ResolverBuilder<TokioRuntimeProvider>, NetError> {
-    let (config, options) = SYSTEM.clone()?;
+/// A builder for the system's resolver, from the configuration `system`
+/// reads on the blocking pool.
+async fn system_builder(
+    system: fn() -> Result<SystemConf, NetError>,
+) -> Result<ResolverBuilder<TokioRuntimeProvider>, NetError> {
+    let (config, options) = tokio::task::spawn_blocking(system).await.map_err(|err| {
+        NetError::from(format!("reading the system resolver configuration failed: {err}"))
+    })??;
     let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
     *builder.options_mut() = options;
     Ok(builder)
@@ -122,18 +133,9 @@ fn failure(check: &DnsCheck, record: WireType, answers: &[String]) -> Option<Str
         .map(String::as_str)
         .collect();
     (!missing.is_empty()).then(|| {
-        format!("{record} answer for {name} ({}) lacks {}", shown(answers), missing.join(", "))
+        let shown = quote::cut(&answers.join(", "), MAX_SHOWN);
+        format!("{record} answer for {name} ({shown}) lacks {}", missing.join(", "))
     })
-}
-
-/// `answers` joined with `, `, cut to [`MAX_SHOWN`] bytes at a character
-/// boundary and marked with `…` when cut.
-fn shown(answers: &[String]) -> String {
-    let all = answers.join(", ");
-    match all.get(..all.floor_char_boundary(MAX_SHOWN)) {
-        Some(cut) if cut.len() < all.len() => format!("{cut}…"),
-        _ => all,
-    }
 }
 
 fn same(answer: &str, expected: &str) -> bool {
@@ -232,7 +234,7 @@ mod tests {
 
     fn check(server: SocketAddr, name: &str, record: RecordType, expected: &[&str]) -> DnsCheck {
         DnsCheck {
-            name: name.into(),
+            name: name.parse().unwrap(),
             record,
             resolver: Some(server),
             expected: expected.iter().map(|&value| value.to_owned()).collect(),
@@ -335,10 +337,11 @@ mod tests {
     /// name it maps is still asked of the server.
     #[tokio::test]
     async fn the_resolver_never_reads_the_hosts_file() {
-        let chosen = resolver(Some("127.0.0.1:53".parse().unwrap()), SHORT).unwrap();
+        let chosen = resolver(Some("127.0.0.1:53".parse().unwrap()), SHORT, system_conf);
+        let chosen = chosen.await.unwrap();
         assert_eq!(chosen.options().use_hosts_file, ResolveHosts::Never);
         assert_eq!(chosen.options().cache_size, 0);
-        let system = resolver(None, SHORT).unwrap();
+        let system = resolver(None, SHORT, fixture_conf).await.unwrap();
         assert_eq!(system.options().use_hosts_file, ResolveHosts::Never);
         assert_eq!(system.options().cache_size, 0);
     }
@@ -376,8 +379,35 @@ mod tests {
 
     #[test]
     fn a_small_answer_set_is_quoted_whole() {
-        assert_eq!(shown(&["a".to_owned(), "b".to_owned()]), "a, b");
+        let dns = check("127.0.0.1:53".parse().unwrap(), "x.test.", RecordType::Txt, &["wanted"]);
+        let reason = failure(&dns, WireType::TXT, &["a".to_owned(), "b".to_owned()]).unwrap();
+        assert_eq!(reason, "TXT answer for x.test. (a, b) lacks wanted");
         let exact = "x".repeat(MAX_SHOWN);
-        assert_eq!(shown(std::slice::from_ref(&exact)), exact);
+        let reason = failure(&dns, WireType::TXT, std::slice::from_ref(&exact)).unwrap();
+        assert_eq!(reason, format!("TXT answer for x.test. ({exact}) lacks wanted"));
+    }
+
+    /// A system configuration that names one local name server.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it stands in for system_conf, so it has the reader's signature"
+    )]
+    fn fixture_conf() -> Result<SystemConf, NetError> {
+        let server = NameServerConfig::udp_and_tcp(Ipv4Addr::LOCALHOST.into());
+        Ok((ResolverConfig::from_name_servers(vec![server]), ResolverOpts::default()))
+    }
+
+    fn unreadable_conf() -> Result<SystemConf, NetError> {
+        Err(NetError::from("no /etc/resolv.conf"))
+    }
+
+    /// Nothing of a failed read is kept: the next check reads the
+    /// configuration again, and a readable one then works.
+    #[tokio::test]
+    async fn a_failed_system_read_is_retried_by_the_next_check() {
+        let failed = resolver(None, SHORT, unreadable_conf).await.err().map(|e| e.to_string());
+        assert_eq!(failed.as_deref(), Some("no /etc/resolv.conf"));
+        let read = resolver(None, SHORT, fixture_conf).await.unwrap();
+        assert_eq!(read.options().cache_size, 0);
     }
 }

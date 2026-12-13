@@ -35,7 +35,7 @@ const TEXT_FORMAT: &str = "text/plain; version=0.0.4; charset=utf-8";
 #[tokio::test]
 async fn own_metrics_snapshot() {
     let metrics = Metrics::default();
-    let tcp = Check::Tcp(TcpCheck { host: "db".to_owned(), port: 5432 });
+    let tcp = Check::Tcp(TcpCheck { host: "db".parse().unwrap(), port: 5432 });
     metrics.observe_check(&tcp, Duration::from_millis(30));
     metrics.observe_scheduler_lag(Duration::from_millis(2));
     metrics.observe_store_query("append_beat", Duration::from_micros(700));
@@ -97,12 +97,15 @@ async fn monitors_snapshot() {
     let db = monitor(
         "db",
         &[("env", "prod")],
-        Check::Tcp(TcpCheck { host: "db".to_owned(), port: 5432 }),
+        Check::Tcp(TcpCheck { host: "db".parse().unwrap(), port: 5432 }),
     );
     let fresh = monitor(
         "fresh",
         &[],
-        Check::Ping(PingCheck { host: "10.0.0.1".to_owned(), count: std::num::NonZero::<u8>::MIN }),
+        Check::Ping(PingCheck {
+            host: "10.0.0.1".parse().unwrap(),
+            count: std::num::NonZero::<u8>::MIN,
+        }),
     );
     let cron =
         monitor("cron", &[], Check::Push(PushCheck::new("t0ken-0123456789".to_owned()).unwrap()));
@@ -146,7 +149,7 @@ async fn requests_are_counted_by_matched_route() {
 
 #[test]
 fn series_labels_follow_monitor_and_kind_under_their_prometheus_names() {
-    let check = Check::Tcp(TcpCheck { host: "h".to_owned(), port: 1 });
+    let check = Check::Tcp(TcpCheck { host: "h".parse().unwrap(), port: 1 });
     let m = monitor("m", &[("a-b", "1"), ("9z", "3")], check);
     let labels = series_labels(&m);
     let names: Vec<&str> = labels.iter().map(|(n, _)| n.as_str()).collect();

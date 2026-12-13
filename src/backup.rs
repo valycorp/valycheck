@@ -17,7 +17,7 @@ use std::{
 };
 
 use jiff::Timestamp;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use valycheck_store::{Database, Store};
 
@@ -85,8 +85,11 @@ pub fn job(
     Some(scheduled(store.clone(), dir, every.as_duration(), keep, shutdown.clone()))
 }
 
-/// Backs up into `dir` every `every`, first one `every` from now, keeping
-/// the newest `keep`, until `shutdown`. A backup cut short by shutdown
+/// Backs up into `dir` every `every`, keeping the newest `keep`, until
+/// `shutdown`. The first one is due `every` after the newest scheduled
+/// backup already in `dir` (at once when there is none), not after the
+/// process started, so a process restarted more often than `every` still
+/// backs up every `every`. A backup cut short by shutdown
 /// leaves nothing: [`Store::backup`] removes its `.partial` file when it is
 /// dropped. Only a process that dies without running that, such as on a
 /// `SIGKILL`, leaves one, and the next run's rotation deletes those.
@@ -97,9 +100,13 @@ async fn scheduled(
     keep: NonZero<usize>,
     shutdown: CancellationToken,
 ) {
-    let mut ticks = tokio::time::interval(every);
+    let first = first_due(newest_backup(&dir).await, every, Timestamp::now());
+    if !first.is_zero() {
+        tracing::info!(in_ = ?first, "next scheduled backup");
+    }
+    let start = Instant::now();
+    let mut ticks = tokio::time::interval_at(start.checked_add(first).unwrap_or(start), every);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    ticks.tick().await; // the first tick is now: skip it
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return,
@@ -110,6 +117,28 @@ async fn scheduled(
             () = run_once(&store, &dir, keep, Timestamp::now()) => {}
         }
     }
+}
+
+/// How long after `now` the first scheduled backup is due: `every` after
+/// `newest`, the newest scheduled backup's time, or at once when there is
+/// none or it is older than that. One stamped in the future, by a clock
+/// that was ahead, counts as made now.
+fn first_due(newest: Option<Timestamp>, every: Duration, now: Timestamp) -> Duration {
+    let Some(newest) = newest else { return Duration::ZERO };
+    let age = Duration::try_from(now.duration_since(newest)).unwrap_or(Duration::ZERO);
+    every.saturating_sub(age)
+}
+
+/// The time of the newest scheduled backup in `dir`, if any; a directory
+/// that cannot be read has none (the backup will create or report it).
+async fn newest_backup(dir: &Path) -> Option<Timestamp> {
+    let mut entries = tokio::fs::read_dir(dir).await.ok()?;
+    let mut newest = None;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let time = entry.file_name().to_str().and_then(backup_time);
+        newest = newest.max(time);
+    }
+    newest
 }
 
 /// One backup at `now`, then the rotation; a failure is logged and the
@@ -179,9 +208,15 @@ fn is_partial(name: &str) -> bool {
 
 /// Whether `name` is a scheduled backup's file name.
 fn is_backup(name: &str) -> bool {
-    name.strip_prefix(PREFIX)
-        .and_then(|rest| rest.strip_suffix(SUFFIX))
-        .is_some_and(|time| jiff::fmt::strtime::parse(TIME, time).is_ok())
+    backup_time(name).is_some()
+}
+
+/// The UTC time in a scheduled backup's file name `name`, or `None` when
+/// it is not one.
+fn backup_time(name: &str) -> Option<Timestamp> {
+    let time = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    let datetime = jiff::fmt::strtime::parse(TIME, time).ok()?.to_datetime().ok()?;
+    jiff::tz::TimeZone::UTC.to_timestamp(datetime).ok()
 }
 
 /// The backup names to delete so the newest `keep` remain: the oldest,
@@ -311,6 +346,71 @@ mod tests {
         once(&sqlite(&data), &dest).unwrap();
         assert!(dest.exists());
         assert!(once(&sqlite(&data), &dest).is_err(), "an existing file is not overwritten");
+    }
+
+    #[test]
+    fn the_first_backup_is_due_an_interval_after_the_newest() {
+        let hour = Duration::from_hours(1);
+        let now = at("2026-12-13T12:00:00Z");
+        assert_eq!(first_due(None, hour, now), Duration::ZERO);
+        assert_eq!(first_due(Some(at("2026-12-13T10:00:00Z")), hour, now), Duration::ZERO);
+        assert_eq!(first_due(Some(at("2026-12-13T11:40:00Z")), hour, now), Duration::from_mins(40));
+        // Stamped ahead of the clock: as if made now.
+        assert_eq!(first_due(Some(at("2026-12-13T13:00:00Z")), hour, now), hour);
+        assert_eq!(backup_time("valycheck-20261213T114000Z.db"), Some(at("2026-12-13T11:40:00Z")));
+        assert_eq!(backup_time("valycheck-latest.db"), None);
+    }
+
+    /// The scheduled backups in `dir`, by name.
+    fn backups_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| is_backup(name))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Runs the job over `dir` holding one scheduled backup made `ago`,
+    /// for at most `within` or until a new backup appears; returns the
+    /// backups then in `dir`.
+    async fn after_restart(ago: Duration, every: Duration, within: Duration) -> Vec<String> {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(&data.path().join(DB_FILE)).await.unwrap();
+        let dir = data.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made =
+            Timestamp::now().checked_sub(jiff::SignedDuration::try_from(ago).unwrap()).unwrap();
+        std::fs::write(dir.join(format!("{PREFIX}{}{SUFFIX}", made.strftime(TIME))), "old")
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        let job =
+            tokio::spawn(scheduled(store.clone(), dir.clone(), every, keep(5), shutdown.clone()));
+        let deadline = Instant::now().checked_add(within).unwrap();
+        while backups_in(&dir).len() < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        shutdown.cancel();
+        job.await.unwrap();
+        store.close().await;
+        backups_in(&dir)
+    }
+
+    #[tokio::test]
+    async fn a_restart_backs_up_at_once_when_the_newest_backup_is_older_than_the_interval() {
+        // Restarted every few seconds with a daily interval: the old process
+        // never reached its first tick, but this one backs up at once.
+        let day = Duration::from_hours(24);
+        let backups = after_restart(Duration::from_hours(25), day, Duration::from_secs(10)).await;
+        assert_eq!(backups.len(), 2, "{backups:?}");
+    }
+
+    #[tokio::test]
+    async fn a_restart_does_not_back_up_early_when_the_newest_backup_is_fresh() {
+        let day = Duration::from_hours(24);
+        let backups = after_restart(Duration::from_mins(1), day, Duration::from_millis(500)).await;
+        assert_eq!(backups.len(), 1, "{backups:?}");
     }
 
     #[tokio::test]

@@ -16,10 +16,11 @@ use jiff::Timestamp;
 use maud::Markup;
 use valycheck_core::{Health, Monitor, MonitorId, Rollup};
 use valycheck_notify::MatcherError;
-use valycheck_store::{ChartRange, Store};
+use valycheck_store::{ChartRange, Store, UnloadableMonitor};
 
 use crate::views::charts::Bucket;
 use crate::views::monitors::{self, EVENTS_URL, Grouping, ListView, Row};
+use crate::views::{Flash, FlashKind};
 use crate::{AppState, sse, views};
 
 /// Seconds in an hour, the width of one uptime bar on the list.
@@ -69,15 +70,33 @@ async fn list(
 ) -> Result<Markup, (StatusCode, Markup)> {
     let view =
         view(query).map_err(|e| views::error_page(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    match rows(&state.store, Timestamp::now()).await {
-        Ok(rows) => {
-            let names: BTreeSet<&str> =
-                rows.iter().flat_map(|row| row.labels.keys().map(String::as_str)).collect();
-            let names: Vec<&str> = names.into_iter().collect();
-            Ok(monitors::list(&rows, &view, &names))
-        }
-        Err(e) => Err(views::internal("cannot list monitors", e)),
+    let failed = |e| views::internal("cannot list monitors", e);
+    let rows = rows(&state.store, Timestamp::now()).await.map_err(failed)?;
+    let unloadable = state.store.unloadable_monitors().await.map_err(failed)?;
+    let names: BTreeSet<&str> =
+        rows.iter().flat_map(|row| row.labels.keys().map(String::as_str)).collect();
+    let names: Vec<&str> = names.into_iter().collect();
+    let deletable: Vec<MonitorId> = unloadable.iter().filter_map(|u| u.id.clone()).collect();
+    Ok(monitors::list(&rows, &view, &names, unloadable_flash(&unloadable).as_ref(), &deletable))
+}
+
+/// The error flash naming each stored monitor that no longer loads, and so
+/// is not on the list and does not run, such as one an older version stored
+/// under rules that have since been tightened: without it the monitor would
+/// vanish with only a log line. `None` when every monitor loads.
+fn unloadable_flash(unloadable: &[UnloadableMonitor]) -> Option<Flash> {
+    if unloadable.is_empty() {
+        return None;
     }
+    let reasons: Vec<String> = unloadable.iter().map(|u| u.error.to_string()).collect();
+    Some(Flash::new(
+        FlashKind::Error,
+        format!(
+            "Stored monitors that no longer load are not running; delete each below and add \
+             it again, or fix its row in the database: {}",
+            reasons.join("; ")
+        ),
+    ))
 }
 
 /// The view a query asks for.
@@ -195,6 +214,34 @@ mod tests {
 
     use super::*;
     use crate::test_support::{monitor, state};
+
+    #[test]
+    fn unloadable_monitors_are_named_in_an_error_flash() {
+        assert_eq!(unloadable_flash(&[]), None);
+        let corrupt = UnloadableMonitor {
+            id: Some(MonitorId::new("ui-1")),
+            error: valycheck_store::Error::Corrupt {
+                row: Some(valycheck_store::CorruptRow {
+                    table: "monitors",
+                    key: "id = 'ui-1'".into(),
+                }),
+                column: "check_json",
+                reason: "header name \"A B\" is not valid".into(),
+            },
+        };
+        let flash = unloadable_flash(&[corrupt]).unwrap();
+        assert_eq!(flash.kind, FlashKind::Error);
+        assert!(flash.message.contains("not running"), "{}", flash.message);
+        assert!(
+            flash.message.contains(r#"where id = 'ui-1': header name "A B""#),
+            "{}",
+            flash.message
+        );
+        let ids = [MonitorId::new("ui-1")];
+        let page = monitors::list(&[], &ListView::default(), &[], Some(&flash), &ids).into_string();
+        assert!(page.contains("alert-error"), "{page}");
+        assert!(page.contains(r#"action="/monitors/ui-1/delete""#), "{page}");
+    }
 
     #[test]
     fn hours_merge_minutes_and_keep_gaps() {

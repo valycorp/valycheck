@@ -25,7 +25,7 @@
 //! flight: each is abandoned unlogged, so its group is flushed again after a
 //! restart.
 //!
-//! Storage ([`AlertStore`], implemented by [`Store`]) and sending are
+//! Storage ([`AlertStore`], implemented by [`Store`](valycheck_store::Store)) and sending are
 //! traits, and time comes from a [`Clock`]: the system's wall clock in
 //! production, one that follows tokio's clock in tests, which run under a
 //! paused clock with an in-memory store.
@@ -35,12 +35,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use valycheck_core::{Monitor, MonitorId, Transition};
-use valycheck_store::{SendRecord, Store, StoredAlert};
+use valycheck_core::MonitorId;
+#[cfg(test)]
+use valycheck_core::{Monitor, Transition};
+#[cfg(test)]
+use valycheck_store::Store;
 
+mod clock;
+mod handle;
+mod store;
+
+pub use self::clock::Clock;
+#[cfg(test)]
+use self::clock::deadline;
+use self::handle::Input;
+pub use self::handle::{DispatchHandle, Stopped};
+pub use self::store::AlertStore;
 use crate::group::{Batch, Groups, group_keys, later};
 use crate::{
     Alert, AlertState, Fingerprint, GroupKey, Notification, RouteTree, SendError, SendLog, Windows,
@@ -70,279 +83,6 @@ pub trait Notifier: Send + Sync + 'static {
         &self,
         notification: &Notification,
     ) -> impl Future<Output = Result<(), SendError>> + Send;
-}
-
-/// What the dispatcher stores: alerts and the notification log.
-///
-/// The dispatcher never retries a failed store call and never stops on one:
-/// it logs the error and carries on with what it holds in memory, as each
-/// method's `# Errors` section says.
-pub trait AlertStore: Send + Sync + 'static {
-    /// Stores `alert` of `monitor`, a new one or the end of a stored one.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when the write fails. The dispatcher logs it and
-    /// keeps the alert's new state in memory only, grouped and notified as
-    /// usual; it is not retried, so a restart loses that state.
-    fn save_alert(
-        &self,
-        monitor: &MonitorId,
-        alert: &Alert,
-    ) -> impl Future<Output = valycheck_store::Result<()>> + Send;
-    /// Every alert still firing.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when the read fails. The dispatcher reads this once
-    /// at start; on an error it logs it and starts with no open alerts: the
-    /// alerts the store holds as firing are not grouped or notified by this
-    /// run of the dispatcher.
-    fn open_alerts(
-        &self,
-    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Alert)>>> + Send;
-    /// The latest alert of each of `fingerprints` that has one.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when the read fails. The dispatcher reads this once
-    /// at start, for alerts resolved since a receiver was last told they
-    /// fired; on an error it logs it and those receivers are not told of the
-    /// resolution.
-    fn latest_alerts(
-        &self,
-        fingerprints: &[Fingerprint],
-    ) -> impl Future<Output = valycheck_store::Result<Vec<(MonitorId, Alert)>>> + Send;
-    /// Appends `send` to the notification log.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when the write fails. The dispatcher logs it and
-    /// still keeps a successful send in memory, so the group is not notified
-    /// again before its next interval, but a restart does not see the send.
-    /// It is not retried.
-    fn record_send(
-        &self,
-        send: &SendLog,
-    ) -> impl Future<Output = valycheck_store::Result<()>> + Send;
-    /// The latest successful send of each receiver and group that still
-    /// reported something firing.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when the read fails. The dispatcher reads this once
-    /// at start; on an error it logs it and starts with an empty log, so
-    /// every group with firing alerts is notified again.
-    fn last_sends(&self) -> impl Future<Output = valycheck_store::Result<Vec<SendLog>>> + Send;
-}
-
-fn alert_to_store(monitor: &MonitorId, alert: &Alert) -> StoredAlert {
-    StoredAlert {
-        monitor: monitor.clone(),
-        fingerprint: alert.fingerprint().get(),
-        labels: alert.labels().clone(),
-        annotations: alert.annotations().clone(),
-        started_at: alert.started_at(),
-        ended_at: alert.ended_at(),
-    }
-}
-
-fn alert_from_store(stored: StoredAlert) -> (MonitorId, Alert) {
-    let alert =
-        Alert::restore(stored.labels, stored.annotations, stored.started_at, stored.ended_at);
-    (stored.monitor, alert)
-}
-
-fn send_from_store(record: SendRecord) -> SendLog {
-    let fingerprints = |fps: Vec<u64>| fps.into_iter().map(Fingerprint::from_stored).collect();
-    SendLog {
-        receiver: record.receiver,
-        group_key: GroupKey::from_stored(record.group_key),
-        at: record.at,
-        firing: fingerprints(record.firing),
-        resolved: fingerprints(record.resolved),
-        error: record.error,
-    }
-}
-
-impl AlertStore for Store {
-    async fn save_alert(&self, monitor: &MonitorId, alert: &Alert) -> valycheck_store::Result<()> {
-        Self::save_alert(self, &alert_to_store(monitor, alert)).await
-    }
-
-    async fn open_alerts(&self) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-        Ok(Self::open_alerts(self).await?.into_iter().map(alert_from_store).collect())
-    }
-
-    async fn latest_alerts(
-        &self,
-        fingerprints: &[Fingerprint],
-    ) -> valycheck_store::Result<Vec<(MonitorId, Alert)>> {
-        let raw: Vec<u64> = fingerprints.iter().map(|fp| fp.get()).collect();
-        Ok(Self::latest_alerts(self, &raw).await?.into_iter().map(alert_from_store).collect())
-    }
-
-    async fn record_send(&self, send: &SendLog) -> valycheck_store::Result<()> {
-        let fingerprints = |fps: &BTreeSet<Fingerprint>| fps.iter().map(|fp| fp.get()).collect();
-        let record = SendRecord {
-            receiver: send.receiver.clone(),
-            group_key: send.group_key.as_str().to_owned(),
-            at: send.at,
-            firing: fingerprints(&send.firing),
-            resolved: fingerprints(&send.resolved),
-            error: send.error.clone(),
-        };
-        Self::record_send(self, &record).await
-    }
-
-    async fn last_sends(&self) -> valycheck_store::Result<Vec<SendLog>> {
-        Ok(Self::last_sends(self).await?.into_iter().map(send_from_store).collect())
-    }
-}
-
-/// The dispatcher's wall-clock time.
-///
-/// [`Clock::system`] reads the system's wall clock on every call, so it
-/// follows NTP steps and time lost while the host was suspended.
-/// [`Clock::starting_at`] reads a fixed origin plus however far tokio's
-/// clock has moved since, so under a paused tokio clock it moves only when
-/// tokio's does; it is meant for tests.
-///
-/// Deadlines are tokio (monotonic) instants, computed from the wall-clock
-/// distance at the moment they are set. A wall-clock step while the
-/// dispatcher sleeps towards one moves the wake-up by the step; the next
-/// wake-up reads the clock again, so the error does not accumulate.
-#[derive(Debug, Clone, Copy)]
-pub struct Clock(Source);
-
-#[derive(Debug, Clone, Copy)]
-enum Source {
-    System,
-    Tokio { origin: Timestamp, start: Instant },
-}
-
-impl Clock {
-    /// A clock that reads `origin` now and then follows tokio's clock.
-    #[must_use]
-    pub fn starting_at(origin: Timestamp) -> Self {
-        Self(Source::Tokio { origin, start: Instant::now() })
-    }
-
-    /// A clock that reads the system time.
-    #[must_use]
-    pub const fn system() -> Self {
-        Self(Source::System)
-    }
-
-    /// The time now.
-    #[must_use]
-    pub fn now(&self) -> Timestamp {
-        match self.0 {
-            Source::System => Timestamp::now(),
-            Source::Tokio { origin, start } => later(origin, start.elapsed()),
-        }
-    }
-
-    /// The tokio instant at which the clock reads `at`; now for a time in
-    /// the past.
-    fn instant(&self, at: Timestamp) -> Instant {
-        let ahead = Duration::try_from(at.duration_since(self.now())).unwrap_or_default();
-        deadline(Instant::now(), ahead)
-    }
-}
-
-/// The instant `ahead` of `now`; a year ahead when that is past the latest
-/// instant the platform can hold, and `now` when even that is.
-fn deadline(now: Instant, ahead: Duration) -> Instant {
-    now.checked_add(ahead)
-        .or_else(|| now.checked_add(Duration::from_hours(24 * 365)))
-        .unwrap_or(now)
-}
-
-/// The dispatcher has stopped and takes no more input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Stopped;
-
-impl std::fmt::Display for Stopped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the dispatcher has stopped")
-    }
-}
-
-impl std::error::Error for Stopped {}
-
-#[derive(Debug)]
-enum Input {
-    Transition(Box<Monitor>, Transition),
-    /// Answered once the alert is resolved and stored.
-    Resolve(MonitorId, Timestamp, oneshot::Sender<()>),
-    /// Answered once every alert is regrouped by the routes.
-    Routes(RouteTree, oneshot::Sender<()>),
-}
-
-/// The cheap, cloneable side of the dispatcher.
-#[derive(Debug, Clone)]
-pub struct DispatchHandle {
-    inputs: mpsc::Sender<Input>,
-}
-
-impl DispatchHandle {
-    /// Hands `monitor`'s `transition` to the dispatcher, which fires an
-    /// alert on a transition to down and resolves the open one on a
-    /// transition from down.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] when the dispatcher has stopped.
-    pub async fn transition(
-        &self,
-        monitor: &Monitor,
-        transition: Transition,
-    ) -> Result<(), Stopped> {
-        let input = Input::Transition(Box::new(monitor.clone()), transition);
-        self.inputs.send(input).await.map_err(|_| Stopped)
-    }
-
-    /// Resolves `monitor`'s open alert, if any, at `at`, and returns once
-    /// the dispatcher has handled it: the resolved alert is stored, or the
-    /// store write failed and was logged, the alert then resolved in memory
-    /// only (see [`AlertStore::save_alert`]). For a monitor that enters maintenance,
-    /// is paused or is removed: none of those emits a transition, and leaving
-    /// them starts again from up, so without this its alert would fire
-    /// forever. A monitor about to be deleted is resolved first, so the
-    /// write lands before its alerts are deleted with it.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] when the dispatcher has stopped. A failed store write is
-    /// not an error here: the dispatcher logs it and this returns `Ok`.
-    pub async fn resolve(&self, monitor: &MonitorId, at: Timestamp) -> Result<(), Stopped> {
-        let (done, stored) = oneshot::channel();
-        self.inputs.send(Input::Resolve(monitor.clone(), at, done)).await.map_err(|_| Stopped)?;
-        stored.await.map_err(|_| Stopped)
-    }
-
-    /// Routes every alert by `routes` from now on: the open alerts, and
-    /// the resolved ones not yet notified, are regrouped at once. A group
-    /// whose route keeps what it matches and where it sends keeps its
-    /// notification log, so it is not notified again, whatever position the
-    /// route moves to; a receiver that gains a group hears about it after
-    /// the group's `group_wait`, counted from each alert's start. A receiver
-    /// that loses a group is not told about it again, as Alertmanager does
-    /// on a reload.
-    ///
-    /// Returns once the dispatcher has regrouped the alerts, so no group
-    /// is flushed by the old routes from then on: a caller may retire what
-    /// only the old routes sent to.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] when the dispatcher has stopped.
-    pub async fn set_routes(&self, routes: RouteTree) -> Result<(), Stopped> {
-        let (done, regrouped) = oneshot::channel();
-        self.inputs.send(Input::Routes(routes, done)).await.map_err(|_| Stopped)?;
-        regrouped.await.map_err(|_| Stopped)
-    }
 }
 
 /// What woke the dispatcher.
@@ -444,8 +184,11 @@ impl<S: AlertStore, N: Notifier> Dispatcher<S, N> {
                     .covering(alert.labels(), now)
                     .map(|window| window.name().to_owned());
                 if let Some(window) = window {
-                    tracing::info!(%fingerprint, window, "alert muted by a maintenance window");
-                    self.muted.insert(fingerprint);
+                    // Once, as the alert enters `muted`: not again at each
+                    // recheck that finds it still covered.
+                    if self.muted.insert(fingerprint) {
+                        tracing::info!(%fingerprint, window, "alert muted by a maintenance window");
+                    }
                     return;
                 }
                 self.muted.remove(&fingerprint);

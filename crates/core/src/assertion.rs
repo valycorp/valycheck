@@ -16,9 +16,14 @@ use crate::{Interval, ParseError};
 pub enum Assertion {
     /// The status code is in this range.
     Status(StatusRange),
-    /// The body contains this text.
+    /// The body contains this text, which is never empty when deserialized:
+    /// an empty text would hold for every body, so it is refused at load.
+    #[serde(deserialize_with = "body_contains_text")]
     BodyContains(String),
-    /// The body does not contain this text.
+    /// The body does not contain this text, which is never empty when
+    /// deserialized: an empty text is in every body, so the check could
+    /// never pass, and it is refused at load.
+    #[serde(deserialize_with = "body_not_contains_text")]
     BodyNotContains(String),
     /// The JSON body has a value at `pointer` that compares to `value` with
     /// `op`.
@@ -41,6 +46,31 @@ pub enum Assertion {
         /// The minimum number of days left.
         days: u16,
     },
+}
+
+/// The text of a `body_contains` assertion, refused when empty.
+fn body_contains_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    non_empty_text(deserializer, "body_contains")
+}
+
+/// The text of a `body_not_contains` assertion, refused when empty.
+fn body_not_contains_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    non_empty_text(deserializer, "body_not_contains")
+}
+
+fn non_empty_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+    assertion: &str,
+) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    if text.is_empty() {
+        return Err(serde::de::Error::custom(format!("{assertion} text must not be empty")));
+    }
+    Ok(text)
 }
 
 /// A comparison used by [`Assertion::JsonPointer`].
@@ -225,6 +255,21 @@ mod tests {
 
     fn range(lo: u16, hi: u16) -> StatusRange {
         StatusRange { lo, hi }
+    }
+
+    #[test]
+    fn an_empty_body_text_is_refused_at_load() {
+        type One = std::collections::BTreeMap<String, Assertion>;
+        for kind in ["body_contains", "body_not_contains"] {
+            let err = toml::from_str::<One>(&format!(r#"assert = {{ {kind} = "" }}"#)).unwrap_err();
+            let expected = format!("{kind} text must not be empty");
+            assert!(err.message().contains(&expected), "{err}");
+            let json = format!(r#"{{"{kind}": ""}}"#);
+            let err = serde_json::from_str::<Assertion>(&json).unwrap_err().to_string();
+            assert!(err.contains(&expected), "{err}");
+            let json = format!(r#"{{"{kind}": "ok"}}"#);
+            assert!(serde_json::from_str::<Assertion>(&json).is_ok(), "{json}");
+        }
     }
 
     #[test]

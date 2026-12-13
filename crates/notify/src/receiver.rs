@@ -6,6 +6,7 @@ use lettre::Address;
 use serde::Deserialize;
 use valycheck_core::Interval;
 
+use crate::email::is_loopback;
 use crate::{BasicAuth, Headers, Retries, Template};
 
 /// A `[[receiver]]` table: a name routes refer to, and the receiver.
@@ -120,8 +121,12 @@ impl TryFrom<EmailDef> for EmailReceiver {
 }
 
 /// An Alertmanager-compatible webhook.
+///
+/// `basic_auth` over an `http://` URL is accepted only for a loopback host
+/// (`localhost`, `127.0.0.0/8`, `::1`), as `[smtp]` accepts a login over
+/// `tls = "none"`: the password would cross the network in clear text.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "WebhookDef")]
 pub struct WebhookReceiver {
     /// Where the body is posted.
     pub url: HttpUrl,
@@ -137,6 +142,46 @@ pub struct WebhookReceiver {
     /// How many times a failed send is tried again.
     #[serde(default)]
     pub retries: Retries,
+}
+
+/// A `webhook` table as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebhookDef {
+    url: HttpUrl,
+    body: Option<Template>,
+    #[serde(default)]
+    headers: Headers,
+    basic_auth: Option<BasicAuth>,
+    timeout: Option<Interval>,
+    #[serde(default)]
+    retries: Retries,
+}
+
+impl TryFrom<WebhookDef> for WebhookReceiver {
+    type Error = String;
+
+    fn try_from(def: WebhookDef) -> Result<Self, Self::Error> {
+        if def.basic_auth.is_some() {
+            // Parsed when the URL loaded, so this does not fail.
+            let parsed = reqwest::Url::parse(def.url.as_str()).map_err(|e| e.to_string())?;
+            let host = parsed.host_str().unwrap_or_default();
+            if parsed.scheme() == "http" && !is_loopback(host) {
+                return Err(format!(
+                    "webhook: `basic_auth` with an `http://` `url` would send the password in \
+                     clear text to `{host}`; use an `https://` url, or a receiver on localhost"
+                ));
+            }
+        }
+        Ok(Self {
+            url: def.url,
+            body: def.body,
+            headers: def.headers,
+            basic_auth: def.basic_auth,
+            timeout: def.timeout,
+            retries: def.retries,
+        })
+    }
 }
 
 /// An external Alertmanager.
@@ -381,6 +426,44 @@ alertmanager = { url = "http://alertmanager:9093" }
             let err = receivers(&format!("[[receiver]]\n{toml}")).unwrap_err();
             assert!(err.contains(needle), "{toml}: {err}");
         }
+    }
+
+    #[test]
+    fn basic_auth_over_http_is_refused_unless_the_receiver_is_local() {
+        let hook = |url: &str| {
+            parse(&format!(
+                "[[receiver]]\nname = \"h\"\nwebhook = {{ url = \"{url}\", \
+                 basic_auth = {{ username = \"u\", password = \"hunter2\" }} }}"
+            ))
+        };
+        for remote in [
+            "http://hooks.example.com/T0K3N",
+            "http://10.0.0.1:8080/hook",
+            "http://localhost.example.com/hook",
+            "http://[::2]/hook",
+        ] {
+            let err = hook(remote).unwrap_err();
+            assert!(
+                err.contains(
+                    "`basic_auth` with an `http://` `url` would send the password in clear text"
+                ),
+                "{remote}: {err}"
+            );
+        }
+        assert!(hook("http://hooks.example.com/x").unwrap_err().contains("`hooks.example.com`"));
+        for local in [
+            "http://localhost/hook",
+            "http://LOCALHOST:8080/hook",
+            "http://127.0.0.1:9000/hook",
+            "http://127.1.2.3/hook",
+            "http://[::1]:8080/hook",
+        ] {
+            assert!(matches!(hook(local), Ok(Receiver::Webhook(_))), "{local}");
+        }
+        // Over TLS a remote host is fine, and so is plain http without a login.
+        hook("https://hooks.example.com/hook").unwrap();
+        parse("[[receiver]]\nname = \"h\"\nwebhook = { url = \"http://hooks.example.com\" }")
+            .unwrap();
     }
 
     #[test]

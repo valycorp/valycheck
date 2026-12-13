@@ -162,6 +162,10 @@ fn a_taken_listen_address_is_named_in_the_startup_error_on_stderr() {
     let (stdout, stderr) = (text(out.stdout), text(out.stderr));
     assert!(stderr.contains(&format!("cannot listen on {addr}")), "{stderr}");
     assert!(stdout.is_empty(), "stdout carries results only: {stdout}");
+    // The store was closed on the way out, checkpointing its WAL into the
+    // database, so no WAL is left behind.
+    assert!(data.path().join("valycheck.db").exists());
+    assert!(!data.path().join("valycheck.db-wal").exists(), "the store was not closed");
 }
 
 /// `valycheck <args> backup <dest>` with `env` set of the `VALYCHECK_*`

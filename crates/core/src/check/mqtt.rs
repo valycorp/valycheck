@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{TlsPolicy, default_timeout, redact_url, url_scheme};
+use super::{TlsPolicy, default_timeout, redact_url, url_host, url_scheme};
 use crate::{Interval, RuleError};
 
 /// A connection to an MQTT broker that accepts it and, when it has a
@@ -44,10 +44,11 @@ impl MqttCheck {
     ///
     /// # Errors
     ///
-    /// `url` is not `mqtt://` or `mqtts://`; the error shows it as
-    /// [`redact_url`] does.
+    /// `url` is not `mqtt://` or `mqtts://`, or names no host; the error
+    /// shows it as [`redact_url`] does.
     pub fn new(url: String) -> Result<Self, RuleError> {
         url_scheme(&url, &["mqtt", "mqtts"])?;
+        url_host(&url)?;
         Ok(Self { url, subscription: None, timeout: Self::DEFAULT_TIMEOUT, tls: TlsPolicy::Verify })
     }
 

@@ -69,37 +69,40 @@ impl Store {
     /// [`Error::Encode`] when a value cannot be stored, or when a query
     /// fails.
     pub async fn append_beat(&self, beat: &Beat) -> Result<()> {
-        let message = match &beat.outcome.verdict {
-            Verdict::Up => None,
-            Verdict::Down { reason } => Some(reason.as_str()),
-        };
-        let latency = beat.outcome.latency.map(duration_to_db).transpose()?;
-        let (health, attempt) = health_to_db(beat.health);
-        let insert = "INSERT INTO beats (monitor_id, at, message, latency_us, cert_expires_at, \
+        self.bounded(async {
+            let message = match &beat.outcome.verdict {
+                Verdict::Up => None,
+                Verdict::Down { reason } => Some(reason.as_str()),
+            };
+            let latency = beat.outcome.latency.map(duration_to_db).transpose()?;
+            let (health, attempt) = health_to_db(beat.health);
+            let insert = "INSERT INTO beats (monitor_id, at, message, latency_us, cert_expires_at, \
                       health, attempt) VALUES ($1, $2, $3, $4, $5, $6, $7)";
-        with_pool!(self, pool => {
-            let mut tx = pool.begin().await?;
-            sqlx::query(insert)
-                .bind(beat.monitor.as_str())
-                .bind(time_to_db(beat.at))
-                .bind(message)
-                .bind(latency)
-                .bind(beat.outcome.cert_expires_at.map(time_to_db))
-                .bind(health)
-                .bind(attempt)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| Error::monitor_gone(e, &beat.monitor))?;
-            sqlx::query(UPSERT_STATE)
-                .bind(beat.monitor.as_str())
-                .bind(health)
-                .bind(attempt)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| Error::monitor_gone(e, &beat.monitor))?;
-            tx.commit().await?;
-        });
-        Ok(())
+            with_pool!(self, pool => {
+                let mut tx = pool.begin().await?;
+                sqlx::query(insert)
+                    .bind(beat.monitor.as_str())
+                    .bind(time_to_db(beat.at))
+                    .bind(message)
+                    .bind(latency)
+                    .bind(beat.outcome.cert_expires_at.map(time_to_db))
+                    .bind(health)
+                    .bind(attempt)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| Error::monitor_gone(e, &beat.monitor))?;
+                sqlx::query(UPSERT_STATE)
+                    .bind(beat.monitor.as_str())
+                    .bind(health)
+                    .bind(attempt)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| Error::monitor_gone(e, &beat.monitor))?;
+                tx.commit().await?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     /// The monitor's latest `limit` beats, newest first.
@@ -108,17 +111,20 @@ impl Store {
     ///
     /// When the query fails or a stored beat no longer decodes.
     pub async fn latest_beats(&self, id: &MonitorId, limit: u32) -> Result<Vec<Beat>> {
-        let sql = select_beats!("WHERE monitor_id = $1 ORDER BY at DESC, id DESC LIMIT $2");
-        with_pool!(self, pool => {
-            sqlx::query(sql)
-                .bind(id.as_str())
-                .bind(i64::from(limit))
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(decode)
-                .collect()
+        self.bounded(async {
+            let sql = select_beats!("WHERE monitor_id = $1 ORDER BY at DESC, id DESC LIMIT $2");
+            with_pool!(self, pool => {
+                sqlx::query(sql)
+                    .bind(id.as_str())
+                    .bind(i64::from(limit))
+                    .fetch_all(pool)
+                    .await?
+                    .iter()
+                    .map(decode)
+                    .collect()
+            })
         })
+        .await
     }
 
     /// Sets the monitor's current health without a beat, as pausing does.
@@ -128,17 +134,20 @@ impl Store {
     /// [`Error::NoMonitor`] when the monitor does not exist, or when the
     /// query fails.
     pub async fn set_state(&self, id: &MonitorId, health: Health) -> Result<()> {
-        let (name, attempt) = health_to_db(health);
-        with_pool!(self, pool => {
-            sqlx::query(UPSERT_STATE)
-                .bind(id.as_str())
-                .bind(name)
-                .bind(attempt)
-                .execute(pool)
-                .await
-                .map_err(|e| Error::monitor_gone(e, id))?;
-        });
-        Ok(())
+        self.bounded(async {
+            let (name, attempt) = health_to_db(health);
+            with_pool!(self, pool => {
+                sqlx::query(UPSERT_STATE)
+                    .bind(id.as_str())
+                    .bind(name)
+                    .bind(attempt)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| Error::monitor_gone(e, id))?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     /// The monitor's current health, or `None` before its first beat.
@@ -147,11 +156,14 @@ impl Store {
     ///
     /// When the query fails or the stored health no longer decodes.
     pub async fn state(&self, id: &MonitorId) -> Result<Option<Health>> {
-        let sql = "SELECT monitor_id, health, attempt FROM monitor_state WHERE monitor_id = $1";
-        with_pool!(self, pool => {
-            let row = sqlx::query(sql).bind(id.as_str()).fetch_optional(pool).await?;
-            Ok(row.as_ref().map(decode_state).transpose()?.map(|(_, health)| health))
+        self.bounded(async {
+            let sql = "SELECT monitor_id, health, attempt FROM monitor_state WHERE monitor_id = $1";
+            with_pool!(self, pool => {
+                let row = sqlx::query(sql).bind(id.as_str()).fetch_optional(pool).await?;
+                Ok(row.as_ref().map(decode_state).transpose()?.map(|(_, health)| health))
+            })
         })
+        .await
     }
 
     /// Every monitor's current health, by name, in one query; a monitor
@@ -161,6 +173,7 @@ impl Store {
     ///
     /// When the query fails or a stored health no longer decodes.
     pub async fn states(&self) -> Result<Vec<(MonitorId, Health)>> {
+        self.bounded(async {
         let sql = "SELECT monitor_id, health, attempt FROM monitor_state";
         let mut states: Vec<(MonitorId, Health)> = with_pool!(self, pool => {
             sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_state).collect::<Result<_>>()?
@@ -169,6 +182,7 @@ impl Store {
         // on the backend and, on Postgres, the collation.
         states.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
         Ok(states)
+        }).await
     }
 }
 

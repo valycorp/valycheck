@@ -187,29 +187,32 @@ impl Store {
     /// [`Error::HashTaken`] when another token is stored with the hash;
     /// otherwise when the insert fails.
     pub async fn insert_token(&self, token: &NewToken) -> Result<i64> {
-        if token.scopes.is_empty() {
-            return Err(Error::NoScopes);
-        }
-        check_rules(token)?;
-        let scopes = scopes_to_db(&token.scopes)?;
-        let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
+        self.bounded(async {
+            if token.scopes.is_empty() {
+                return Err(Error::NoScopes);
+            }
+            check_rules(token)?;
+            let scopes = scopes_to_db(&token.scopes)?;
+            let sql = "INSERT INTO api_tokens (name, hash, scopes, created_at) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
-        let id = with_pool!(self, pool => {
-            sqlx::query_scalar(sql)
-                .bind(&token.name)
-                .bind(&token.hash)
-                .bind(&scopes)
-                .bind(time_to_db(token.created_at))
-                .fetch_one(pool)
-                .await
-                // `hash` is the column's unique constraint; Postgres names it.
-                .map_err(|e| if is_violation_of(&e, "api_tokens_hash_key", "api_tokens.hash") {
-                    Error::HashTaken
-                } else {
-                    e.into()
-                })?
-        });
-        Ok(id)
+            let id = with_pool!(self, pool => {
+                sqlx::query_scalar(sql)
+                    .bind(&token.name)
+                    .bind(&token.hash)
+                    .bind(&scopes)
+                    .bind(time_to_db(token.created_at))
+                    .fetch_one(pool)
+                    .await
+                    // `hash` is the column's unique constraint; Postgres names it.
+                    .map_err(|e| if is_violation_of(&e, "api_tokens_hash_key", "api_tokens.hash") {
+                        Error::HashTaken
+                    } else {
+                        e.into()
+                    })?
+            });
+            Ok(id)
+        })
+        .await
     }
 
     /// Every token, the newest first.
@@ -218,8 +221,10 @@ impl Store {
     ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn tokens(&self) -> Result<Vec<ApiToken>> {
+        self.bounded(async {
         let sql = select_tokens!("ORDER BY created_at DESC, id DESC");
         with_pool!(self, pool => sqlx::query(sql).fetch_all(pool).await?.iter().map(decode).collect())
+        }).await
     }
 
     /// The token whose hash is `hash`, if any.
@@ -228,10 +233,12 @@ impl Store {
     ///
     /// When the query fails or the row no longer decodes.
     pub async fn token_by_hash(&self, hash: &str) -> Result<Option<ApiToken>> {
+        self.bounded(async {
         let sql = select_tokens!("WHERE hash = $1");
         with_pool!(self, pool => {
             sqlx::query(sql).bind(hash).fetch_optional(pool).await?.as_ref().map(decode).transpose()
         })
+        }).await
     }
 
     /// Records that the token `id` authenticated a request `at`, unless a
@@ -242,12 +249,15 @@ impl Store {
     ///
     /// When the update fails.
     pub async fn touch_token(&self, id: i64, at: Timestamp) -> Result<()> {
-        let sql = "UPDATE api_tokens SET last_used_at = $1 \
+        self.bounded(async {
+            let sql = "UPDATE api_tokens SET last_used_at = $1 \
                    WHERE id = $2 AND (last_used_at IS NULL OR last_used_at < $1)";
-        with_pool!(self, pool => {
-            sqlx::query(sql).bind(time_to_db(at)).bind(id).execute(pool).await?;
-        });
-        Ok(())
+            with_pool!(self, pool => {
+                sqlx::query(sql).bind(time_to_db(at)).bind(id).execute(pool).await?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     /// Whether any token may be used for `scope`.
@@ -256,20 +266,23 @@ impl Store {
     ///
     /// When the query fails.
     pub async fn any_token_allows(&self, scope: Scope) -> Result<bool> {
-        // Read in Rust: the two backends take a JSON array apart differently,
-        // and the table holds a handful of rows.
-        let sql = "SELECT id, scopes FROM api_tokens";
-        with_pool!(self, pool => {
-            for row in &sqlx::query(sql).fetch_all(pool).await? {
-                let names = decode_row(row, "api_tokens", |row| int_key(row, "id"), |row| {
-                    scope_names(&row.col::<String>("scopes")?)
-                })?;
-                if names.iter().any(|name| name == scope.as_str()) {
-                    return Ok(true);
+        self.bounded(async {
+            // Read in Rust: the two backends take a JSON array apart differently,
+            // and the table holds a handful of rows.
+            let sql = "SELECT id, scopes FROM api_tokens";
+            with_pool!(self, pool => {
+                for row in &sqlx::query(sql).fetch_all(pool).await? {
+                    let names = decode_row(row, "api_tokens", |row| int_key(row, "id"), |row| {
+                        scope_names(&row.col::<String>("scopes")?)
+                    })?;
+                    if names.iter().any(|name| name == scope.as_str()) {
+                        return Ok(true);
+                    }
                 }
-            }
-        });
-        Ok(false)
+            });
+            Ok(false)
+        })
+        .await
     }
 
     /// Deletes the token `id`, so it no longer authenticates; whether there
@@ -279,11 +292,14 @@ impl Store {
     ///
     /// When the delete fails.
     pub async fn delete_token(&self, id: i64) -> Result<bool> {
-        let sql = "DELETE FROM api_tokens WHERE id = $1";
-        let done = with_pool!(self, pool => {
-            sqlx::query(sql).bind(id).execute(pool).await?.rows_affected()
-        });
-        Ok(done > 0)
+        self.bounded(async {
+            let sql = "DELETE FROM api_tokens WHERE id = $1";
+            let done = with_pool!(self, pool => {
+                sqlx::query(sql).bind(id).execute(pool).await?.rows_affected()
+            });
+            Ok(done > 0)
+        })
+        .await
     }
 }
 

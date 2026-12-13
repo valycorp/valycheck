@@ -78,7 +78,7 @@ mod test_support;
 mod tokens;
 mod totp;
 
-use std::{path::Path, time::Duration};
+use std::{future::Future, io, path::Path, time::Duration};
 
 use sqlx::{
     PgPool, SqlitePool,
@@ -91,6 +91,7 @@ pub use alerts::{SendRecord, StoredAlert};
 pub use database::{Database, PostgresUrl, PostgresUrlError};
 pub use error::{CorruptRow, Error};
 pub use maintenance::StoredWindow;
+pub use monitors::UnloadableMonitor;
 pub use rollup::{Bucket, ChartRange, PruneReport, RollupReport};
 pub use sessions::Sessions;
 pub use tokens::{ApiToken, NewToken, Scope, UnknownScope};
@@ -108,15 +109,62 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_TIMEOUT: Duration = BUSY_TIMEOUT;
 
 /// How long a Postgres statement may run before the server cancels it, so a
-/// stalled server or query fails the call instead of hanging it. Set as the
-/// session's `statement_timeout`; generous, as a rollup or prune over a
-/// large table is one statement.
+/// slow query, or one stuck behind a server that is alive but stalled, fails
+/// the call instead of hanging it. Set as the session's `statement_timeout`;
+/// generous, as a rollup or prune over a large table is one statement.
+///
+/// The server enforces it, and has to send the cancellation back, so it
+/// cannot help when the server cannot be heard at all (a dropped route, an
+/// expired firewall or NAT entry, a host powered off): that is what the
+/// client-side [`ANSWER_WITHIN`] covers.
 const STATEMENT_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// How long a Postgres store call, or one statement of the rollup and
+/// retention jobs, waits for the database before failing with
+/// [`Error::NoAnswer`]: [`STATEMENT_TIMEOUT`] and a minute more, for the
+/// pool's connection wait (30 s at most) and the round trips around the
+/// statement. Enforced by the client, so it holds when the connection goes
+/// silent; the connection is then closed rather than reused. SQLite calls,
+/// on a local file with its own [`BUSY_TIMEOUT`], are not bounded this way;
+/// the migrations [`Store::connect`] runs have a bound of their own,
+/// [`MIGRATE_WITHIN`].
+const ANSWER_WITHIN: Duration = STATEMENT_TIMEOUT.saturating_add(Duration::from_mins(1));
+
+/// How long the Postgres migrations [`Store::connect`] runs may take, all
+/// together, before the start fails with [`Error::NoAnswer`]: without it, a
+/// connection that goes silent mid-migration hangs the start, with nothing
+/// logged, for as long as the kernel keeps the socket. Enforced by the
+/// client, like [`ANSWER_WITHIN`], and far above it, as one migration may
+/// rewrite a large table. A start that fails here is restarted by its
+/// supervisor; a migration cut short is rolled back with its transaction.
+const MIGRATE_WITHIN: Duration = Duration::from_mins(30);
 
 /// A handle to the database: a connection pool, cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Store {
     pool: Pool,
+    /// How long a Postgres call may wait for an answer: [`ANSWER_WITHIN`],
+    /// shorter in tests.
+    answer_within: Duration,
+}
+
+/// `call`, or [`Error::NoAnswer`] when it has not finished after `bound`.
+/// Dropping a call cut short drops its connection mid-query, which the
+/// pool's release ping then closes.
+async fn within<T, E: Into<Error>>(
+    bound: Duration,
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T> {
+    match tokio::time::timeout(bound, call).await {
+        Ok(done) => done.map_err(Into::into),
+        Err(_) => Err(Error::NoAnswer { within: bound }),
+    }
+}
+
+/// Brings the Postgres schema on `pool` up to date, failing with
+/// [`Error::NoAnswer`] when the migrations have not finished after `bound`.
+async fn migrate_postgres(pool: &PgPool, bound: Duration) -> Result<()> {
+    within(bound, sqlx::migrate!("./migrations-postgres").run(pool)).await
 }
 
 /// The connection pool of the backend in use.
@@ -133,18 +181,40 @@ impl Store {
     /// # Errors
     ///
     /// When the database cannot be opened or reached, or a migration or the
-    /// rewrite of legacy JSON pointers fails.
+    /// rewrite of legacy JSON pointers fails. On Postgres, migrations that
+    /// have not finished after 30 minutes fail with [`Error::NoAnswer`].
     pub async fn connect(database: &Database) -> Result<Self> {
         match database {
             Database::Sqlite(path) => Self::open(path).await,
-            Database::Postgres(url) => {
-                let options = url.options()?;
-                tracing::info!(database = %url, tls = ?options.get_ssl_mode(), "connecting to Postgres");
-                let pool = PgPoolOptions::new().connect_with(options).await?;
-                sqlx::migrate!("./migrations-postgres").run(&pool).await?;
-                Self::ready(Pool::Postgres(pool)).await
-            }
+            Database::Postgres(url) => Self::connect_postgres(url, ANSWER_WITHIN).await,
         }
+    }
+
+    /// Opens the Postgres database at `url`, whose calls wait at most
+    /// `answer_within` for an answer, and brings its schema up to date.
+    async fn connect_postgres(url: &PostgresUrl, answer_within: Duration) -> Result<Self> {
+        let options = url.options()?;
+        tracing::info!(database = %url, tls = ?options.get_ssl_mode(), "connecting to Postgres");
+        // sqlx pings a connection before taking it back, with no deadline,
+        // so one left silent by a call that timed out would hang there for
+        // good, holding its slot. Pinging first, within the bound, closes
+        // it instead.
+        let pool = PgPoolOptions::new()
+            .after_release(move |conn, _| {
+                Box::pin(async move {
+                    match tokio::time::timeout(answer_within, sqlx::Connection::ping(conn)).await {
+                        Ok(pinged) => pinged.map(|()| true),
+                        Err(_) => Err(sqlx::Error::Io(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "the connection did not answer a ping on release",
+                        ))),
+                    }
+                })
+            })
+            .connect_with(options)
+            .await?;
+        migrate_postgres(&pool, MIGRATE_WITHIN).await?;
+        Self::ready(Pool::Postgres(pool), answer_within).await
     }
 
     /// Opens the SQLite database at `path`, creating it when missing, and
@@ -183,14 +253,14 @@ impl Store {
             .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new().connect_with(options).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Self::ready(Pool::Sqlite(pool)).await
+        Self::ready(Pool::Sqlite(pool), ANSWER_WITHIN).await
     }
 
     /// The store on `pool`, whose schema is up to date, once the data fixes
     /// SQL migrations cannot express have run: the JSON pointers stored
     /// before they were validated are rewritten.
-    async fn ready(pool: Pool) -> Result<Self> {
-        let store = Self { pool };
+    async fn ready(pool: Pool, answer_within: Duration) -> Result<Self> {
+        let store = Self { pool, answer_within };
         let rewritten = store.rewrite_legacy_pointers().await?;
         if rewritten > 0 {
             tracing::info!(
@@ -199,6 +269,23 @@ impl Store {
             );
         }
         Ok(store)
+    }
+
+    /// `call`, failing with [`Error::NoAnswer`] when it runs on Postgres
+    /// and has no answer within [`ANSWER_WITHIN`]. Every store method that
+    /// queries wraps its body in it.
+    ///
+    /// `call` is boxed before the returned future is built: a body holding
+    /// a sqlx pool's `begin()` is about 25 KB, and stored inline it would
+    /// make every store method's future, and each of its callers', as large.
+    fn bounded<T>(&self, call: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        let call = Box::pin(call);
+        async move {
+            match self.pool {
+                Pool::Sqlite(_) => call.await,
+                Pool::Postgres(_) => within(self.answer_within, call).await,
+            }
+        }
     }
 
     /// Closes every connection, checkpointing a SQLite WAL.
@@ -244,6 +331,8 @@ mod tests {
             case(&db).await;
         }
         rollup::tests::a_run_blocked_on_the_lock_gives_up(&db).await;
+        a_call_on_a_silent_connection_fails_within_the_bound(&db).await;
+        migrations_on_a_silent_connection_fail_within_their_bound(&db).await;
         let store = db.fresh().await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("backup.db");
@@ -252,6 +341,50 @@ mod tests {
         assert!(err.to_string().contains("pg_dump"), "{err}");
         assert!(!dest.exists());
         store.close().await;
+    }
+
+    /// A Postgres call whose connection goes silent fails with
+    /// [`Error::NoAnswer`] once its bound is up, instead of hanging, and its
+    /// connection is closed rather than handed back to the pool. Run by the
+    /// crate's Postgres test.
+    async fn a_call_on_a_silent_connection_fails_within_the_bound(db: &TestDb) {
+        const BOUND: Duration = Duration::from_secs(1);
+        let (url, silent) = db.fresh_behind_proxy().await.expect("a Postgres TestDb");
+        let store = Store::connect_postgres(&url, BOUND).await.unwrap();
+        let Pool::Postgres(pool) = &store.pool else { panic!("not Postgres") };
+        assert_eq!(store.monitors().await.unwrap(), []);
+        let connections = pool.size();
+
+        silent.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let err = store.monitors().await.unwrap_err();
+        let waited = started.elapsed();
+        assert!((BOUND..BOUND.saturating_mul(5)).contains(&waited), "{waited:?}");
+        assert_matches!(err, Error::NoAnswer { within: BOUND });
+        assert_eq!(err.to_string(), "the database did not answer within 1s");
+
+        // Its release ping goes unanswered too, so the pool closes it.
+        let deadline = std::time::Instant::now().checked_add(BOUND.saturating_mul(10)).unwrap();
+        while pool.size() >= connections {
+            assert!(std::time::Instant::now() < deadline, "the silent connection is still pooled");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Postgres migrations whose connection goes silent fail with
+    /// [`Error::NoAnswer`] once their bound is up, instead of hanging the
+    /// start. Run by the crate's Postgres test.
+    async fn migrations_on_a_silent_connection_fail_within_their_bound(db: &TestDb) {
+        const BOUND: Duration = Duration::from_secs(1);
+        let (url, silent) = db.fresh_behind_proxy().await.expect("a Postgres TestDb");
+        let pool = PgPoolOptions::new().connect_with(url.options().unwrap()).await.unwrap();
+
+        silent.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let err = migrate_postgres(&pool, BOUND).await.unwrap_err();
+        let waited = started.elapsed();
+        assert!((BOUND..BOUND.saturating_mul(5)).contains(&waited), "{waited:?}");
+        assert_matches!(err, Error::NoAnswer { within: BOUND });
     }
 
     #[test]

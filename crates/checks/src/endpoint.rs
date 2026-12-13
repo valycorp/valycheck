@@ -19,7 +19,7 @@ use url::Url;
 use valycheck_core::TlsPolicy;
 
 use crate::{
-    Certificate,
+    Certificate, quote,
     tls::{self, Alpn},
 };
 
@@ -177,7 +177,7 @@ impl Endpoint {
         certificate: &mut Certificate,
     ) -> Result<Stream, ConnectError> {
         let tcp = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(|source| {
-            ConnectError::Tcp { addr: format!("{}:{}", self.host, self.port), source }
+            ConnectError::Tcp { addr: quote::address(&self.host, self.port), source }
         })?;
         if !self.tls {
             return Ok(Stream::Plain(tcp));

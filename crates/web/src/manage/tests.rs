@@ -36,6 +36,9 @@ enum Call {
 struct Recorder {
     calls: Mutex<Vec<Call>>,
     stopped: AtomicBool,
+    /// A store closed by the next `remove`, so what the handler stores
+    /// after it fails.
+    close_on_remove: Mutex<Option<Store>>,
 }
 
 impl Recorder {
@@ -72,7 +75,14 @@ impl MonitorControl for Recorder {
     }
 
     fn remove(&self, id: MonitorId) -> ControlFuture<'_> {
-        self.record(Call::Remove(id))
+        let closing = self.close_on_remove.lock().unwrap().take();
+        let removed = self.record(Call::Remove(id));
+        Box::pin(async move {
+            if let Some(store) = closing {
+                store.close().await;
+            }
+            removed.await
+        })
     }
 }
 
@@ -81,7 +91,7 @@ struct App {
     store: Store,
     control: Arc<Recorder>,
     cookie: String,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl App {
@@ -98,8 +108,7 @@ impl App {
         let password_hash = argon2.hash_password(PASSWORD.as_bytes()).unwrap().to_string();
         let admin = Admin { username: "admin".to_owned(), password_hash };
         assert!(store.create_admin(&admin).await.unwrap());
-        let mut app =
-            Self { router: router(state), store, control, cookie: String::new(), _dir: dir };
+        let mut app = Self { router: router(state), store, control, cookie: String::new(), dir };
         let response = app.post("/login", &format!("username=admin&password={PASSWORD}")).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let set = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
@@ -131,6 +140,16 @@ impl App {
 
     async fn post_fields(&self, uri: &str, fields: &[(&str, &str)]) -> Response {
         self.post(uri, &encode(fields)).await
+    }
+
+    /// Runs `sql` on the database as it is, past the store's own checks,
+    /// as a hand edit or an older version would write a row.
+    async fn execute(&self, sql: &'static str) {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.dir.path().join("valycheck.db"));
+        let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        sqlx::query(sql).execute(&pool).await.unwrap();
+        pool.close().await;
     }
 
     async fn only_monitor(&self) -> Monitor {
@@ -294,12 +313,21 @@ async fn a_push_monitor_gets_a_random_token_and_shows_its_url() {
     assert!(push.token().bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(push.grace, Some("5m".parse().unwrap()));
 
-    let html = body(app.get(&format!("/monitors/{}/edit", monitor.id)).await).await;
+    let response = app.get(&format!("/monitors/{}/edit", monitor.id)).await;
+    // The token is on the page, so the browser keeps no copy of it.
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let html = body(response).await;
     assert!(html.contains(&format!("https://status.example.com/push/{}", push.token())), "{html}");
+
+    // Shown again after a mistake, it is not stored either.
+    let path = format!("/monitors/{}/edit", monitor.id);
+    let wrong = [("kind", "push"), ("name", "cron"), ("interval", "often"), ("grace", "")];
+    let response = app.post_fields(&path, &wrong).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     // Editing keeps the token; a second monitor gets another.
     let edit = [("kind", "push"), ("name", "cron"), ("interval", "2h"), ("grace", "")];
-    let path = format!("/monitors/{}/edit", monitor.id);
     assert_eq!(app.post_fields(&path, &edit).await.status(), StatusCode::SEE_OTHER);
     let edited = app.only_monitor().await;
     assert_eq!(
@@ -352,6 +380,8 @@ async fn invalid_forms_are_shown_again_with_the_error_and_store_nothing() {
         }
         let response = app.post_fields("/monitors/new", &fields).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+        // What was typed, credentials included, is not kept by the browser.
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store", "{message}");
         let html = body(response).await;
         let escaped = message.replace('<', "&lt;");
         assert!(html.contains(&escaped), "{message}: {html}");
@@ -367,6 +397,7 @@ async fn invalid_forms_are_shown_again_with_the_error_and_store_nothing() {
     let unknown = [("kind", "smtp"), ("name", "mail")];
     let response = app.post_fields("/monitors/new", &unknown).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
 
     assert_eq!(app.store.monitors().await.unwrap().len(), 1);
     assert_eq!(app.control.take(), []);
@@ -493,6 +524,28 @@ async fn a_file_monitor_that_left_the_config_can_be_deleted() {
 }
 
 #[tokio::test]
+async fn a_monitor_that_no_longer_loads_can_be_deleted_from_the_list() {
+    let app = App::new().await;
+    app.post_fields("/monitors/new", &http_fields("api", &[])).await;
+    let id = app.only_monitor().await.id;
+    app.control.take();
+    // Below the 1s minimum, as an older version or a hand edit could store.
+    app.execute("UPDATE monitors SET interval = '500ms'").await;
+    assert_eq!(app.store.monitors().await.unwrap(), []);
+    assert_eq!(app.store.unloadable_monitors().await.unwrap().len(), 1);
+
+    let html = body(app.get("/").await).await;
+    let delete = format!("/monitors/{id}/delete");
+    assert!(html.contains(&format!(r#"action="{delete}""#)), "{html}");
+
+    let response = app.post(&delete, "").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+    assert!(app.store.unloadable_monitors().await.unwrap().is_empty());
+    assert_eq!(app.control.take(), [Call::Remove(id)]);
+}
+
+#[tokio::test]
 async fn unknown_monitors_are_not_found() {
     let app = App::new().await;
     assert_eq!(app.get("/monitors/nope/edit").await.status(), StatusCode::NOT_FOUND);
@@ -565,6 +618,22 @@ async fn deleting_while_the_scheduler_has_stopped_deletes_the_monitor() {
     assert_eq!(location(&response), "/");
     assert_eq!(app.store.monitors().await.unwrap(), []);
     assert_eq!(app.control.take(), [Call::Remove(id)]);
+}
+
+#[tokio::test]
+async fn a_delete_the_store_refuses_starts_the_stopped_monitor_again() {
+    let app = App::new().await;
+    app.post_fields("/monitors/new", &http_fields("api", &[])).await;
+    let id = app.only_monitor().await.id;
+    app.control.take();
+    *app.control.close_on_remove.lock().unwrap() = Some(app.store.clone());
+
+    let (_guard, logs) = capture_logs();
+    let response = app.post(&format!("/monitors/{id}/delete"), "").await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // Still stored, so started again rather than left stopped.
+    assert_eq!(app.control.take(), [Call::Remove(id.clone()), Call::Restart(id)]);
+    assert!(logs.text().contains("monitor management failed"), "{}", logs.text());
 }
 
 #[tokio::test]

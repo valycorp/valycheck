@@ -11,7 +11,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// derive `Debug`; the value is read only through [`Secret::expose`]. The
 /// buffer is wiped when the secret is dropped, so a reloaded or freed
 /// configuration leaves no password behind in freed memory.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+///
+/// The wipe is derived: `ZeroizeOnDrop` generates the `Drop` impl that
+/// zeroizes the string, so the marker and the wipe cannot drift apart, and
+/// `Zeroize` wipes the string the same way on demand.
+#[derive(Clone, PartialEq, Eq, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct Secret(String);
 
@@ -28,14 +32,6 @@ impl Secret {
         &self.0
     }
 }
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl ZeroizeOnDrop for Secret {}
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,9 +50,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secret_is_zeroized_on_drop() {
+    fn zeroize_wipes_the_secret() {
+        // The marker comes only from the derive, which also generates the
+        // `Drop` that wipes the string as `zeroize` does here.
         fn zeroizes_on_drop<T: ZeroizeOnDrop>() {}
         zeroizes_on_drop::<Secret>();
+        let mut secret = Secret::new("hunter2");
+        secret.zeroize();
+        assert_eq!(secret.expose(), "");
     }
 
     #[test]

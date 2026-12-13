@@ -353,7 +353,7 @@ impl MonitorForm {
     fn show_http(&mut self, http: &HttpCheck) {
         http.url().clone_into(&mut self.url);
         self.method = variant_name(&http.method);
-        self.headers = header_lines(&http.headers);
+        self.headers = header_lines(http.headers());
         self.timeout = http.timeout.to_string();
         self.tls = variant_name(&http.tls);
         self.follow_redirects = variant_name(&http.follow_redirects);
@@ -365,17 +365,17 @@ impl MonitorForm {
         match check {
             Check::Http(http) => self.show_http(http),
             Check::Tcp(tcp) => {
-                self.host.clone_from(&tcp.host);
+                self.host = tcp.host.to_string();
                 self.port = tcp.port.to_string();
             }
             Check::Dns(dns) => {
-                self.dns_name.clone_from(&dns.name);
+                self.dns_name = dns.name.to_string();
                 self.record = variant_name(&dns.record);
                 self.resolver = dns.resolver.map_or_default(|r| r.to_string());
                 self.expected = lines(dns.expected.iter().cloned());
             }
             Check::Ping(ping) => {
-                self.host.clone_from(&ping.host);
+                self.host = ping.host.to_string();
                 self.count = ping.count.to_string();
             }
             Check::Push(push) => {
@@ -425,7 +425,7 @@ impl MonitorForm {
     }
 
     fn show_snmp(&mut self, snmp: &SnmpCheck) {
-        self.host.clone_from(&snmp.host);
+        self.host = snmp.host.to_string();
         self.port = snmp.port.to_string();
         self.community.clone_from(&snmp.community);
         self.oid = snmp.oid.to_string();
@@ -436,7 +436,7 @@ impl MonitorForm {
     }
 
     fn show_smtp(&mut self, smtp: &SmtpCheck) {
-        self.host.clone_from(&smtp.host);
+        self.host = smtp.host.to_string();
         self.port = smtp.port.map_or_default(|p| p.to_string());
         self.smtp_tls = variant_name(&smtp.security.tls());
         self.tls = variant_name(&smtp.security.certificate());
@@ -461,12 +461,12 @@ impl MonitorForm {
         let check = match self.kind {
             Kind::Http => Check::Http(self.http()?),
             Kind::Tcp => Check::Tcp(TcpCheck {
-                host: required("Host", &self.host)?.to_owned(),
+                host: parsed("Host", required("Host", &self.host)?)?,
                 port: number("Port", required("Port", &self.port)?, "a number from 0 to 65535")?,
             }),
             Kind::Dns => Check::Dns(self.dns()?),
             Kind::Ping => Check::Ping(PingCheck {
-                host: required("Host", &self.host)?.to_owned(),
+                host: parsed("Host", required("Host", &self.host)?)?,
                 count: match self.count.trim() {
                     "" => NonZero::<u8>::MIN,
                     text => number("Count", text, "a number from 1 to 255")?,
@@ -499,7 +499,8 @@ impl MonitorForm {
         let url = required("URL", &self.url)?.to_owned();
         let mut http = HttpCheck::new(url).map_err(|rule| rule_error(&rule))?;
         http.method = variant("Method", &self.method)?;
-        http.headers = pairs("Headers", &self.headers, ':')?;
+        http.set_headers(pairs("Headers", &self.headers, ':')?)
+            .map_err(|rule| rule_error(&rule))?;
         http.timeout = optional(&self.timeout)
             .map_or(Ok(HttpCheck::DEFAULT_TIMEOUT), |t| duration("Timeout", t))?;
         http.tls = variant("TLS", &self.tls)?;
@@ -512,7 +513,7 @@ impl MonitorForm {
     }
 
     fn smtp(&self) -> Parsed<SmtpCheck> {
-        let host = required("Host", &self.host)?.to_owned();
+        let host = parsed("Host", required("Host", &self.host)?)?;
         let port = optional(&self.port)
             .map(|p| number("Port", p, "a number from 0 to 65535"))
             .transpose()?;
@@ -606,7 +607,7 @@ impl MonitorForm {
 
     fn snmp(&self) -> Parsed<SnmpCheck> {
         Ok(SnmpCheck {
-            host: required("Host", &self.host)?.to_owned(),
+            host: parsed("Host", required("Host", &self.host)?)?,
             port: optional(&self.port).map_or(Ok(SnmpCheck::DEFAULT_PORT), |port| {
                 number("Port", port, "a number from 0 to 65535")
             })?,
@@ -632,7 +633,7 @@ impl MonitorForm {
 
     fn dns(&self) -> Parsed<DnsCheck> {
         Ok(DnsCheck {
-            name: required("Name to look up", &self.dns_name)?.to_owned(),
+            name: parsed("Name to look up", required("Name to look up", &self.dns_name)?)?,
             record: match self.record.trim() {
                 "" => RecordType::default(),
                 record => variant("Record type", record)?,

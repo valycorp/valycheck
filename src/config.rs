@@ -25,7 +25,7 @@ use tracing_subscriber::{EnvFilter, filter::ParseError};
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
-use valycheck_web::{BaseUrl, StatusPage};
+use valycheck_web::{BaseUrl, StatusPage, StatusPageSet};
 use zeroize::Zeroizing;
 
 /// The SQLite database file, inside the data directory.
@@ -249,7 +249,7 @@ impl Settings {
         let none = || "(none)".to_owned();
         let names: Vec<&str> = file.monitors.iter().map(Monitor::name).collect();
         let receivers: Vec<&str> = file.alerting.receivers().keys().map(String::as_str).collect();
-        let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug.as_str()).collect();
+        let slugs: Vec<&str> = file.status_pages.iter().map(|p| p.slug().as_str()).collect();
         let windows: Vec<&str> = file.maintenance.iter().map(Window::name).collect();
         let proxies: Vec<String> = self.trusted_proxies.iter().map(ToString::to_string).collect();
         let mut out = String::new();
@@ -407,7 +407,7 @@ pub struct FileConfig {
     /// is one whenever there is an email receiver.
     pub smtp: Option<Smtp>,
     /// The `[[status_page]]` tables, in file order, with unique slugs.
-    pub status_pages: Vec<StatusPage>,
+    pub status_pages: StatusPageSet,
     /// The `[[maintenance]]` tables, in file order, with unique names.
     pub maintenance: Windows,
 }
@@ -457,7 +457,7 @@ impl FileConfig {
             monitors: def.monitor,
             alerting,
             smtp: def.smtp,
-            status_pages: def.status_page,
+            status_pages: StatusPageSet::new(def.status_page).map_err(|e| e.to_string())?,
             maintenance: def.maintenance.into_iter().collect(),
         };
         config.validate()?;
@@ -471,13 +471,6 @@ impl FileConfig {
             if !seen.insert(&monitor.id) {
                 return Err(format!("monitor name `{}` is used more than once", monitor.name()));
             }
-        }
-        let mut slugs = BTreeSet::new();
-        for page in &self.status_pages {
-            if !slugs.insert(&page.slug) {
-                return Err(format!("status page slug `{}` is used more than once", page.slug));
-            }
-            page.check().map_err(|e| format!("status page `{}`: {e}", page.slug))?;
         }
         let mut windows = BTreeSet::new();
         for window in &self.maintenance {

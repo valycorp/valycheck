@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use lettre::message::{Mailbox, MultiPart};
@@ -62,7 +63,9 @@ pub enum SmtpTls {
     Starttls,
     /// TLS from the start (SMTPS).
     Tls,
-    /// Plain text throughout, for a trusted local relay.
+    /// Plain text throughout, for a trusted local relay. A login over it is
+    /// accepted only for a loopback host (`localhost`, `127.0.0.0/8`,
+    /// `::1`), so a password never crosses the network in clear text.
     None,
 }
 
@@ -140,10 +143,25 @@ impl TryFrom<SmtpDef> for Smtp {
             }
             (None, Some(_)) => return Err("smtp: a password needs a `username`".to_owned()),
         };
+        if auth.is_some() && def.tls == SmtpTls::None && !is_loopback(&def.host) {
+            return Err(format!(
+                "smtp: `tls = \"none\"` with `username` would send the password in clear text \
+                 to `{}`; use `tls = \"starttls\"` or `\"tls\"`, or a relay on localhost",
+                def.host
+            ));
+        }
         let port = def.port.unwrap_or_else(|| def.tls.default_port());
         let timeout = def.timeout.map_or(DEFAULT_SMTP_TIMEOUT, Interval::as_duration);
         Ok(Self { host: def.host, port, tls: def.tls, from, auth, timeout })
     }
+}
+
+/// Whether `host` names this machine: `localhost` or a loopback address,
+/// IPv6 with or without brackets.
+pub(crate) fn is_loopback(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Why a [`Mailer`] could not be built.

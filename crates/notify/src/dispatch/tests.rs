@@ -11,6 +11,7 @@ use valycheck_core::Health;
 use valycheck_store::Error;
 
 use super::*;
+use crate::test_log::capture_logs;
 use crate::test_support::at;
 use crate::{Alerting, NamedReceiver, RouteDef};
 
@@ -1081,4 +1082,19 @@ fn deadline_with_no_year_left_is_now() {
     let edge = latest_instant();
     assert_eq!(edge.checked_add(YEAR), None);
     assert_eq!(deadline(edge, Duration::from_secs(1)), edge);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_muted_alert_is_logged_as_muted_once_not_at_every_recheck() {
+    // The test's runtime is single-threaded, so the dispatcher logs here.
+    let (_guard, logs) = capture_logs();
+    let (windows, maintenance) = watch::channel(db_window(600));
+    let h = Harness::muting(route(r#"group_wait = "10s""#), Arc::default(), origin(), maintenance);
+    h.down(&monitor("db", "db")).await;
+    // Five rechecks find the alert still covered by the window.
+    h.until(330).await;
+    assert_eq!(h.sent(), []);
+    assert_eq!(logs.count("alert muted by a maintenance window"), 1);
+    drop(windows);
+    h.stop().await;
 }

@@ -33,7 +33,7 @@ use valycheck_core::{Interval, Labels};
 use valycheck_store::StoredWindow;
 
 use crate::group::later;
-use crate::{Matcher, MatcherError};
+use crate::matcher::{Matcher, MatcherError};
 
 /// The longest a recurring window may last: a week, so a weekly window
 /// never overlaps its next run.
@@ -215,13 +215,16 @@ pub struct Recurrence {
     at: Time,
     length: Interval,
     tz: TimeZone,
-    /// The days it starts on; empty is every day.
+    /// The days it starts on, sorted Monday first with no repeats; empty
+    /// is every day.
     weekdays: Vec<Weekday>,
 }
 
 impl Recurrence {
     /// A recurrence starting at `at` local time in `tz` on `weekdays`
-    /// (empty: every day), lasting `length`.
+    /// (empty: every day), lasting `length`. The weekdays are kept sorted
+    /// Monday first with repeats removed, so the same days in any order
+    /// compare and display the same.
     ///
     /// # Errors
     ///
@@ -235,6 +238,9 @@ impl Recurrence {
         if length.as_duration() > MAX_LENGTH {
             return Err(WindowError::TooLong(length));
         }
+        let mut weekdays = weekdays;
+        weekdays.sort_by_key(|day| day.to_monday_one_offset());
+        weekdays.dedup();
         Ok(Self { at, length, tz, weekdays })
     }
 
@@ -383,14 +389,8 @@ impl TryFrom<RecurringDef> for Recurrence {
             .map_err(|e| format!("at `{}` is not a time of day such as 02:00 ({e})", def.at))?;
         let tz = TimeZone::get(&def.timezone)
             .map_err(|e| format!("timezone `{}` is unknown ({e})", def.timezone))?;
-        let mut weekdays = Vec::with_capacity(def.weekdays.len());
-        for name in &def.weekdays {
-            let day = weekday(name)?;
-            if !weekdays.contains(&day) {
-                weekdays.push(day);
-            }
-        }
-        weekdays.sort_by_key(|day| day.to_monday_one_offset());
+        // `Recurrence::new` sorts the days and drops repeats.
+        let weekdays = def.weekdays.iter().map(|name| weekday(name)).collect::<Result<_, _>>()?;
         Self::new(at, def.duration, tz, weekdays).map_err(|e| e.to_string())
     }
 }
@@ -422,6 +422,27 @@ mod tests {
 
     fn window(toml: &str) -> Result<Window, String> {
         toml::from_str(toml).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_recurrence_keeps_its_days_sorted_monday_first_without_repeats() {
+        use Weekday::{Monday, Sunday};
+        let recurrence = |days: Vec<Weekday>| {
+            Recurrence::new("02:00".parse().unwrap(), "2h".parse().unwrap(), TimeZone::UTC, days)
+                .unwrap()
+        };
+        let given = recurrence(vec![Sunday, Monday, Monday]);
+        let sorted = recurrence(vec![Monday, Sunday]);
+        assert_eq!(given, sorted);
+        assert_eq!(given.to_string(), sorted.to_string());
+        assert!(given.to_string().starts_with("mon, sun at 02:00"), "{given}");
+        // The same days read from the config build the same value.
+        let configured = window(
+            r#"name = "weekly"
+recurring = { at = "02:00", duration = "2h", timezone = "UTC", weekdays = ["sun", "monday", "mon"] }"#,
+        )
+        .unwrap();
+        assert_eq!(configured.schedule(), &Schedule::Recurring(given));
     }
 
     fn at(text: &str) -> Timestamp {
