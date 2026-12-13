@@ -1,10 +1,10 @@
 ---
 id: TASK-0386
 title: 'DUP: web and notify duplicate the global-subscriber test log capture'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:24'
-updated_date: '2026-12-13 00:28'
+updated_date: '2026-12-13 00:32'
 labels:
   - code-review-rust
   - DUP
@@ -31,5 +31,12 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One shared implementation of thread-local log capture over a global subscriber is used by both web and notify tests
+- [x] #1 One shared implementation of thread-local log capture over a global subscriber is used by both web and notify tests
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Moved the thread-local log capture over one global subscriber into valycheck_notify::test_log (cfg(any(test, feature = "test-util"))); notify's dispatch tests use it directly and web's test_support re-exports capture_logs through a dev-dependency on valycheck-notify with the test-util feature. Both now capture at DEBUG.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-0387
 title: 'code-review-plan-wave59'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-13 00:28'
-updated_date: '2026-12-13 00:28'
+updated_date: '2026-12-13 00:32'
 labels:
   - code-review-wave
 dependencies:
@@ -37,4 +37,8 @@ Share the thread-local log capture over a global subscriber between web and noti
 
 <!-- SECTION:NOTES:BEGIN -->
 Overlaps: none
+
+Branch: code-review/TASK-0387
+Worktree: /Users/rsvaleri/projects/.wave-TASK-0387
+
 <!-- SECTION:NOTES:END -->
