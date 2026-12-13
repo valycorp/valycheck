@@ -12,9 +12,7 @@ use crate::{
     error::{is_unique_violation, is_violation_of},
 };
 
-/// `SELECT <the columns decode reads> FROM monitors`, followed by ` $rest`
-/// when given, as one string literal: the column list is written once, here,
-/// beside the decoder that reads the columns by name.
+/// `SELECT <the columns decode reads> FROM monitors`, followed by ` $rest` when given.
 macro_rules! select_monitors {
     () => {
         "SELECT id, name, interval, retries, labels, source, badges, check_json FROM monitors"
@@ -24,7 +22,6 @@ macro_rules! select_monitors {
     };
 }
 
-/// A monitor's columns, encoded.
 struct Encoded {
     interval: String,
     labels: String,
@@ -41,8 +38,7 @@ impl Encoded {
     }
 }
 
-/// A stored monitor that does not decode, as [`Store::unloadable_monitors`]
-/// lists it.
+/// A stored monitor that does not decode.
 #[derive(Debug)]
 pub struct UnloadableMonitor {
     /// Its id; `None` only when the id itself cannot be read.
@@ -74,17 +70,13 @@ fn decode(row: &impl Columns) -> Result<Monitor> {
                 badges: row.col("badges")?,
                 check: json_from_db("check_json", &check)?,
             };
-            // A row written by hand, restored or saved by an older version
-            // can break the rules the web form and the config file enforce.
+            // Hand-written, restored or older rows can break today's rules.
             Monitor::new(parts).map_err(|rule| Error::corrupt("monitors", rule))
         },
     )
 }
 
-/// The stored `check_json` `json`, repaired and encoded again, when it no
-/// longer parses only because of a JSON pointer saved before pointers were
-/// validated, when the web form took any text (`status` for `/status`);
-/// `None` for a check that parses, or that the repair does not fix.
+/// `json` with pre-validation JSON pointers repaired; `None` when that does not help.
 fn repaired_check(json: &str) -> Option<String> {
     if serde_json::from_str::<Check>(json).is_ok() {
         return None;
@@ -97,11 +89,7 @@ fn repaired_check(json: &str) -> Option<String> {
     serde_json::to_string(&check).ok()
 }
 
-/// Rewrites each pointer of an HTTP check's `json_pointer` assertions (its
-/// `assert` list) that
-/// no longer parses; whether any was rewritten. Only HTTP checks have
-/// assertions, and only the `pointer` field is touched: the compared
-/// `value` is arbitrary JSON.
+/// Rewrites unparseable `json_pointer` assertion pointers of an HTTP check; whether any.
 fn repair_legacy_pointers(check: &mut serde_json::Value) -> bool {
     let Some(assertions) = check.pointer_mut("/http/assert").and_then(|a| a.as_array_mut()) else {
         return false;
@@ -121,28 +109,19 @@ fn repair_legacy_pointers(check: &mut serde_json::Value) -> bool {
     repaired
 }
 
-/// Whether `e` is a unique-constraint violation on `monitors.name` rather
-/// than on the id: Postgres names the constraint (`monitors_name_key`, the
-/// default name of the column's `UNIQUE`), SQLite only its message
-/// (`UNIQUE constraint failed: monitors.name`).
+/// Whether `e` violates the unique name rather than the id: Postgres names the
+/// constraint (`monitors_name_key`), SQLite only its message.
 fn is_name_violation(e: &sqlx::Error) -> bool {
     is_violation_of(e, "monitors_name_key", "monitors.name")
 }
 
-/// `e` as [`Error::NameTaken`] when it is a unique violation on the name of
-/// `monitor`.
 fn name_taken(monitor: &Monitor, e: sqlx::Error) -> Error {
     if is_name_violation(&e) { Error::NameTaken(monitor.name().to_owned()) } else { e.into() }
 }
 
 impl Store {
-    /// Rewrites every stored check whose JSON pointer assertions were saved
-    /// before pointers were validated with [`JsonPointer::from_legacy`];
-    /// how many monitors were rewritten. A check that does not parse for any
-    /// other reason is left as it is, and loading it reports it corrupt.
-    ///
+    /// Repairs stored checks with pre-validation pointers ([`JsonPointer::from_legacy`]); how many.
     /// # Errors
-    ///
     /// When a query fails.
     pub(crate) async fn rewrite_legacy_pointers(&self) -> Result<usize> {
         self.bounded(async {
@@ -171,11 +150,8 @@ impl Store {
     }
 
     /// Adds `monitor`.
-    ///
     /// # Errors
-    ///
-    /// [`Error::NameTaken`] when another monitor has the name; otherwise when
-    /// a monitor with the same id exists, or the query fails.
+    /// [`Error::NameTaken`] when the name is taken; otherwise on a duplicate id or query failure.
     pub async fn insert_monitor(&self, monitor: &Monitor) -> Result<()> {
         self.bounded(async {
             let enc = Encoded::new(monitor)?;
@@ -201,13 +177,9 @@ impl Store {
         .await
     }
 
-    /// Replaces the stored monitor that has `monitor.id`; false when there
-    /// is none.
-    ///
+    /// Replaces the stored monitor with `monitor.id`; false when there is none.
     /// # Errors
-    ///
-    /// [`Error::NameTaken`] when another monitor has the new name, or when
-    /// the query fails.
+    /// [`Error::NameTaken`] when another monitor has the new name, or when the query fails.
     pub async fn update_monitor(&self, monitor: &Monitor) -> Result<bool> {
         self.bounded(async {
             let enc = Encoded::new(monitor)?;
@@ -233,15 +205,10 @@ impl Store {
         .await
     }
 
-    /// Adds or updates a monitor declared in the config file, matched by
-    /// name, which is its id. Upserting an unchanged monitor changes
-    /// nothing, and an update keeps the monitor's beats and state.
-    ///
+    /// Upserts a config-file monitor by name (its id), keeping its beats and state.
     /// # Errors
-    ///
-    /// [`Error::NotFromFile`] when `monitor` is not file-sourced or its id
-    /// is not its name, [`Error::NameTaken`] when a UI monitor has the name,
-    /// or when the query fails.
+    /// [`Error::NotFromFile`] when `monitor` is not file-sourced or its id is not its name,
+    /// [`Error::NameTaken`] when a UI monitor has the name, or when the query fails.
     pub async fn upsert_file_monitor(&self, monitor: &Monitor) -> Result<()> {
         self.bounded(async {
             if monitor.source != Source::File || monitor.id.as_str() != monitor.name() {
@@ -282,9 +249,7 @@ impl Store {
     }
 
     /// The monitor with `id`, if any.
-    ///
     /// # Errors
-    ///
     /// When the query fails or the stored monitor no longer decodes.
     pub async fn monitor(&self, id: &MonitorId) -> Result<Option<Monitor>> {
         self.bounded(async {
@@ -302,12 +267,8 @@ impl Store {
         .await
     }
 
-    /// Whether the stored monitor with `id` comes from the config file,
-    /// read from its `source` column alone, so it answers for a monitor
-    /// that no longer decodes too; `None` when there is none.
-    ///
+    /// Whether monitor `id` is file-sourced, read from `source` alone so it works on bad rows.
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn monitor_from_file(&self, id: &MonitorId) -> Result<Option<bool>> {
         self.bounded(async {
@@ -322,16 +283,8 @@ impl Store {
         .await
     }
 
-    /// Every monitor that decodes, by name. A stored row that does not
-    /// (written by hand, restored, or saved by an older version under looser
-    /// rules) is logged with its row key and left out, so one bad row does
-    /// not take every other monitor down with it. [`Self::monitor`] still
-    /// reports it, [`Self::unloadable_monitors`] lists it for the monitor
-    /// list to show, and a file monitor's row is rewritten from the config
-    /// at the next sync.
-    ///
+    /// Every monitor that decodes, by name; one bad row is logged and left out.
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn monitors(&self) -> Result<Vec<Monitor>> {
         let (monitors, skipped) = self.decoded_monitors().await?;
@@ -341,25 +294,17 @@ impl Store {
         Ok(monitors)
     }
 
-    /// Each stored monitor that does not decode, and so is left out of
-    /// [`Self::monitors`] and does not run: such as a UI monitor an older
-    /// version stored with a header name holding a space, which the rules
-    /// refuse now. Each error names its row and the rule it breaks, never a
-    /// header's value.
-    ///
+    /// Each stored monitor that does not decode; errors never include a header value.
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn unloadable_monitors(&self) -> Result<Vec<UnloadableMonitor>> {
         Ok(self.decoded_monitors().await?.1)
     }
 
-    /// Every monitor that decodes, by name, and each row that does not.
     async fn decoded_monitors(&self) -> Result<(Vec<Monitor>, Vec<UnloadableMonitor>)> {
         self.bounded(async {
             let sql = select_monitors!();
-            // A row that does not decode keeps its id, when that much reads,
-            // so it can still be deleted by id.
+            // An undecodable row keeps its id when readable, so it can still be deleted.
             let decoded: Vec<Result<Monitor, UnloadableMonitor>> = with_pool!(self, pool => {
                 sqlx::query(sql)
                     .fetch_all(pool)
@@ -383,19 +328,15 @@ impl Store {
                     Err(UnloadableMonitor { error, .. }) => return Err(error),
                 }
             }
-            // Sorted here rather than by the database, whose text order depends
-            // on the backend and, on Postgres, the collation.
+            // Sorted here: database text order depends on the backend and collation.
             monitors.sort_unstable_by(|a, b| a.name().cmp(b.name()));
             Ok((monitors, skipped))
         })
         .await
     }
 
-    /// Deletes the monitor with `id` together with its beats, state and
-    /// rollups; false when there was none.
-    ///
+    /// Deletes the monitor with `id` and its beats, state and rollups; false when none.
     /// # Errors
-    ///
     /// When the query fails.
     pub async fn delete_monitor(&self, id: &MonitorId) -> Result<bool> {
         self.bounded(async {
@@ -458,9 +399,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// An HTTP monitor with JSON pointer assertions, and its `check_json`
-    /// as the web form stored it before pointers were validated: `status`
-    /// for `/status` and `/a~b` for `/a~0b`.
+    /// An HTTP monitor with JSON pointer assertions, and its pre-validation `check_json`.
     fn legacy_pointers() -> (Monitor, String) {
         let assertions = vec![
             Assertion::Status("2xx".parse().unwrap()),
@@ -489,7 +428,6 @@ pub(crate) mod tests {
         (monitor, stored)
     }
 
-    /// Overwrites the stored `check_json` of the monitor `id`.
     async fn set_check_json(store: &Store, id: &MonitorId, json: &str) {
         with_pool!(store, pool => {
             sqlx::query("UPDATE monitors SET check_json = $1 WHERE id = $2")
@@ -599,8 +537,7 @@ pub(crate) mod tests {
             let legacy = http_ui("ui-1", "legacy");
             store.insert_monitor(&legacy).await.unwrap();
             store.insert_monitor(&tcp("fine")).await.unwrap();
-            // The web form only trimmed header names, so an older version
-            // could store one with a space inside, which the rules refuse now.
+            // Older versions could store a header name with a space, refused now.
             let stored = serde_json::to_string(&legacy.check)
                 .unwrap()
                 .replace(r#""Accept""#, r#""Accept Language""#);
@@ -637,7 +574,6 @@ pub(crate) mod tests {
 
             assert_eq!(store.monitors().await.unwrap(), std::slice::from_ref(&fine));
             assert_matches!(store.monitor(&fast.id).await, Err(Error::Corrupt { .. }));
-            // Its source still reads, so it can still be deleted.
             assert_eq!(store.monitor_from_file(&fast.id).await.unwrap(), Some(true));
             assert_eq!(store.monitor_from_file(&MonitorId::new("nope")).await.unwrap(), None);
             assert!(store.delete_monitor(&fast.id).await.unwrap());

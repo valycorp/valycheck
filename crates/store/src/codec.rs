@@ -8,8 +8,7 @@ use valycheck_core::{Health, Source};
 
 use crate::{Error, Result};
 
-/// A column value both drivers decode, such as `String`, `i64`, `bool` or
-/// an `Option` of one.
+/// A column value both drivers decode.
 pub trait Value:
     for<'r> Decode<'r, Sqlite> + Type<Sqlite> + for<'r> Decode<'r, Postgres> + Type<Postgres>
 {
@@ -20,8 +19,7 @@ impl<T> Value for T where
 {
 }
 
-/// A result row of either backend, read by column name, so one decoder
-/// serves both.
+/// A result row of either backend, read by column name.
 pub trait Columns {
     /// The value of `column`.
     fn col<T: Value>(&self, column: &str) -> Result<T>;
@@ -39,8 +37,7 @@ impl Columns for PgRow {
     }
 }
 
-/// `decode(row)` for a `row` of `table`: a value in it that no longer
-/// decodes is reported with the row's key, which `key` builds only then.
+/// `decode(row)`, reporting an undecodable value with the row's key, built only then.
 pub fn decode_row<R: Columns, T>(
     row: &R,
     table: &'static str,
@@ -61,8 +58,7 @@ pub fn int_key(row: &impl Columns, column: &str) -> Result<String> {
     Ok(format!("{column} = {}", row.col::<i64>(column)?))
 }
 
-/// Whether `text` is blank as the schema's `CHECK (trim(text) <> '')` reads
-/// it: SQL's `trim` strips spaces only, not every whitespace character.
+/// Whether `text` is blank as the schema's `trim` reads it: spaces only.
 pub fn blank(text: &str) -> bool {
     text.trim_matches(' ').is_empty()
 }
@@ -112,9 +108,7 @@ pub fn source_from_db(source: &str) -> Result<Source> {
     }
 }
 
-/// A timestamp as microseconds since the Unix epoch.
-///
-/// Sub-microsecond precision is dropped.
+/// A timestamp as microseconds since the Unix epoch, dropping sub-microsecond precision.
 pub fn time_to_db(at: Timestamp) -> i64 {
     at.as_microsecond()
 }

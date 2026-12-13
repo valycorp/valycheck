@@ -1,21 +1,7 @@
 //! The rollup and retention jobs, and the chart query that reads their output.
 //!
-//! Raw beats roll up into minutely buckets, minutes into hours and hours into
-//! days, each level with core's [`Rollup`] maths. Every level keeps a
-//! watermark: all its buckets that start before it are final. A run carries
-//! each level from its watermark up to what the level below has finished, in
-//! transactions of a bounded number of buckets that each advance the
-//! watermark, so an interrupted run resumes where it stopped and a repeated
-//! run finds nothing to do.
-//!
-//! Times are microseconds since the Unix epoch, like every time column, and
-//! buckets are aligned to UTC minutes, hours and days.
-//!
-//! The steps run on one connection, inside the transaction of a chunk, and
-//! sqlx has no connection type both drivers share, so `rollup_steps!`
-//! compiles them once per backend, into the `sqlite` and `postgres` modules
-//! of [`steps`]. The backends differ only in how a run keeps concurrent runs
-//! out: each module's `begin_exclusive`.
+//! Each level (minutely, hourly, daily) keeps a watermark before which its buckets are
+//! final; runs advance it in bounded transactions, so they are resumable and idempotent.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -34,18 +20,14 @@ const MINUTE_US: i64 = 60_000_000;
 const HOUR_US: i64 = 3_600_000_000;
 const DAY_US: i64 = 86_400_000_000;
 
-/// How long after a minute ends its beats are rolled up. A beat is stamped
-/// when its check starts and stored when the check ends, so a minute's last
-/// beats land up to a check timeout after it; a beat stored later than this
-/// stays raw and is missing from the rollups.
+/// How long after a minute ends its beats are rolled up: beats are stamped at check start
+/// and stored at check end; one stored later than this stays out of the rollups.
 const SETTLE_US: i64 = 300_000_000;
 
 /// How many buckets of the level being filled one transaction covers.
 const CHUNK_BUCKETS: i64 = 60;
 
-/// How many rows of a table one [`Store::prune`] transaction deletes at
-/// most, so the write lock it takes is held briefly however large the
-/// backlog.
+/// Max rows one [`Store::prune`] transaction deletes, so the write lock is held briefly.
 const PRUNE_BATCH: i64 = 10_000;
 
 /// How long minutely buckets are kept: the 24 h chart reads them.
@@ -54,7 +36,6 @@ const KEEP_MINUTELY_US: i64 = 2 * DAY_US;
 /// How long hourly buckets are kept: the 7 d and 30 d charts read them.
 const KEEP_HOURLY_US: i64 = 32 * DAY_US;
 
-/// A rollup level: a table of buckets of one width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Level {
     Minutely,
@@ -62,8 +43,6 @@ enum Level {
     Daily,
 }
 
-/// The SQL `$head <table> $tail` for each level's table, as static text.
-/// `$head` is a literal or `select_rollups_from!()`.
 macro_rules! per_level {
     ($level:expr, $head:expr, $tail:literal) => {
         match $level {
@@ -75,7 +54,6 @@ macro_rules! per_level {
 }
 
 impl Level {
-    /// The table holding the level's buckets, as [`per_level!`] names it.
     const fn table(self) -> &'static str {
         match self {
             Self::Minutely => "rollup_minutely",
@@ -100,7 +78,6 @@ impl Level {
         }
     }
 
-    /// The level this one is rolled up from; `None` for raw beats.
     const fn source(self) -> Option<Self> {
         match self {
             Self::Minutely => None,
@@ -160,26 +137,19 @@ pub struct Bucket {
 /// How many buckets a [`Store::roll_up`] run wrote, per level.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RollupReport {
-    /// Minutely buckets written.
     pub minutely: u64,
-    /// Hourly buckets written.
     pub hourly: u64,
-    /// Daily buckets written.
     pub daily: u64,
 }
 
 /// How many rows a [`Store::prune`] run deleted, per table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PruneReport {
-    /// Raw beats deleted.
     pub beats: u64,
-    /// Minutely buckets deleted.
     pub minutely: u64,
-    /// Hourly buckets deleted.
     pub hourly: u64,
 }
 
-/// The start of the bucket of `width` holding `at`.
 fn floor(at: i64, width: i64) -> i64 {
     at.saturating_sub(at.rem_euclid(width))
 }
@@ -192,21 +162,17 @@ fn count(row: &impl Columns, column: &'static str) -> Result<u32> {
     u32::try_from(row.col::<i64>(column)?).map_err(|e| Error::corrupt(column, e))
 }
 
-/// `SELECT <the columns decode_rollup reads> FROM `, for [`per_level!`] to
-/// name the level's table after: the column list is written once, here,
-/// beside the decoder that reads the columns by name.
+/// `SELECT <the columns decode_rollup reads> FROM `, kept beside the decoder.
 macro_rules! select_rollups_from {
     () => {
         "SELECT monitor_id, bucket, up, down, excluded, latency_total_us, latency FROM "
     };
 }
 
-/// A bucket's key: its monitor and start, unique together.
 fn bucket_key(row: &impl Columns) -> Result<String> {
     Ok(format!("{} AND {}", text_key(row, "monitor_id")?, int_key(row, "bucket")?))
 }
 
-/// A row of `level`'s table, read with [`select_rollups_from!`].
 fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollup)> {
     decode_row(row, level.table(), bucket_key, |row| {
         let counts: Vec<u32> = json_from_db("latency", &row.col::<String>("latency")?)?;
@@ -224,8 +190,6 @@ fn decode_rollup(row: &impl Columns, level: Level) -> Result<(String, i64, Rollu
     })
 }
 
-/// The chart buckets of `level` in `rows`, in order; a row that does not
-/// decode is left out (see [`skip_undecodable`]).
 fn chart_buckets(rows: &[impl Columns], level: Level) -> Result<Vec<Bucket>> {
     let mut buckets = Vec::with_capacity(rows.len());
     for row in rows {
@@ -240,25 +204,16 @@ fn chart_buckets(rows: &[impl Columns], level: Level) -> Result<Vec<Bucket>> {
     Ok(buckets)
 }
 
-/// A beat the minutely rollup reads, or `None` when it does not decode
-/// (see [`skip_undecodable`]).
 fn decode_beat(row: &impl Columns) -> Result<Option<Beat>> {
     skip_undecodable(crate::beats::decode(row), "beats", || int_key(row, "id"))
 }
 
-/// A bucket of `level` that the next level's rollup reads, or `None` when
-/// it does not decode (see [`skip_undecodable`]).
 fn decode_source(row: &impl Columns, level: Level) -> Result<Option<(String, i64, Rollup)>> {
     skip_undecodable(decode_rollup(row, level), level.table(), || bucket_key(row))
 }
 
-/// `decoded`, a row of `table` that a rollup or a chart reads: when the
-/// row itself does not decode (a value out of range, a histogram of another
-/// length), it is logged with its key and left out as `None`. Failing the
-/// run instead would fail every later run at the same row, and with the
-/// watermark stuck there, stop the rollups and the pruning of beats for
-/// good; failing a chart would blank it while the row is kept. Any other
-/// error is returned.
+/// `decoded`, or `None` (logged with the row's key) when the row does not decode: failing
+/// would stick the watermark there, stopping rollups and beat pruning, or blank a chart.
 fn skip_undecodable<T>(
     decoded: Result<T>,
     table: &'static str,
@@ -285,16 +240,7 @@ type Buckets = BTreeMap<(String, i64), Rollup>;
 mod steps;
 
 impl Store {
-    /// Rolls beats up into minutely, hourly and daily buckets: every minute
-    /// that ended a settling delay (5 minutes) before `now`, every hour
-    /// whose minutes are all rolled up, and every day whose hours are.
-    ///
-    /// Resumable and idempotent: each level picks up at its watermark, so a
-    /// second run with the same `now` writes nothing.
-    ///
-    /// A stored beat or bucket that no longer decodes is logged, with its
-    /// row's key, and left out of the bucket it would count into; the level
-    /// still moves past it.
+    /// Rolls settled beats up into minutely, hourly and daily buckets, resumably and idempotently.
     ///
     /// # Errors
     ///
@@ -315,12 +261,8 @@ impl Store {
         }
     }
 
-    /// Deletes raw beats older than `retention`, minutely buckets older
-    /// than 2 days and hourly buckets older than 32 days, never anything
-    /// that is not yet rolled up into the next level. Daily buckets are kept.
-    ///
-    /// Deletes in transactions of a bounded number of rows, so writers
-    /// never wait on one long delete.
+    /// Deletes raw beats older than `retention` and minutely/hourly buckets past 2/32 days,
+    /// never anything not yet rolled up. Daily buckets are kept.
     ///
     /// # Errors
     ///
@@ -342,16 +284,8 @@ impl Store {
         }
     }
 
-    /// The monitor's buckets for a chart of `range` ending at `now`,
-    /// oldest first, read from the rollup tables only. A bucket with no
-    /// beats is absent, and the most recent stretch, not yet rolled up into
-    /// the range's level, is missing.
-    ///
-    /// A stored bucket that no longer decodes (a histogram of another
-    /// length, a count out of range) is logged with its row's key and left
-    /// out, as the rollup job does: failing the
-    /// chart instead would blank it for as long as the bucket is kept, for
-    /// good at the daily level.
+    /// The monitor's buckets for a chart of `range` ending at `now`, oldest first, from the
+    /// rollup tables only; undecodable buckets are logged and skipped.
     ///
     /// # Errors
     ///
@@ -398,9 +332,6 @@ pub(crate) mod tests {
         Timestamp::from_microsecond(us).unwrap()
     }
 
-    /// Beats from T0 to `end`: monitor `a` every `step_s` seconds, off the
-    /// minute, with failures, retries, a maintenance day, pauses and a
-    /// three-day gap; monitor `b` every five steps, always up.
     fn synthetic(end: i64, step_s: usize) -> Vec<Beat> {
         let mut beats = Vec::new();
         let start = T0.saturating_add(7 * SECOND_US);
@@ -482,8 +413,6 @@ pub(crate) mod tests {
         store
     }
 
-    /// What a level should hold: the beats in `[from, through)` rolled up
-    /// directly into buckets of `width`.
     fn expected(beats: &[Beat], width: i64, from: i64, through: i64) -> Buckets {
         let mut buckets = Buckets::new();
         for beat in beats {
@@ -579,7 +508,6 @@ pub(crate) mod tests {
             let since = floor(now - 30 * DAY_US, HOUR_US);
             assert_eq!(month, of_monitor(&expected(&beats, HOUR_US, since, hours), "a"));
 
-            // Running either job again changes nothing.
             assert_eq!(store.roll_up(at(now)).await.unwrap(), RollupReport::default());
             assert_eq!(store.prune(at(now), retention).await.unwrap(), PruneReport::default());
             assert_eq!(all_levels(&store).await, kept);
@@ -602,7 +530,6 @@ pub(crate) mod tests {
             let beats = synthetic(now, 60);
             let store = seeded(db, &beats).await;
             let a = MonitorId::new("a");
-            // Nothing is rolled up yet, so nothing is charted or pruned.
             assert_eq!(store.rollups(&a, ChartRange::Day, at(now)).await.unwrap(), []);
             assert_eq!(store.prune(at(now), Duration::ZERO).await.unwrap(), PruneReport::default());
 
@@ -711,9 +638,7 @@ pub(crate) mod tests {
             let end = T0 + 3 * HOUR_US;
             let beats = synthetic(end, 60);
             let store = seeded(db, &beats).await;
-            // A beat in the first minute whose certificate expiry is past
-            // jiff's range, and a minutely bucket of `b`, in a minute with no
-            // beat of `b` to overwrite it, whose histogram has 2 buckets.
+            // A beat whose certificate expiry is past jiff's range, and a 2-bucket histogram of `b`.
             let (health, attempt) = health_to_db(Health::Up);
             let beat = "INSERT INTO beats (monitor_id, at, cert_expires_at, health, attempt) \
                         VALUES ('a', $1, $2, $3, $4)";
@@ -741,8 +666,7 @@ pub(crate) mod tests {
             assert_eq!(report.hourly, 6, "three hours of two monitors: {report:?}");
             assert_eq!([stored(&store, Level::Minutely).await, stored(&store, Level::Hourly).await], want);
 
-            // Both bad rows are behind the watermarks, so prune deletes them
-            // with everything else rolled up.
+            // Both bad rows are behind the watermarks, so prune deletes them.
             let pruned = store.prune(at(T0 + 10 * DAY_US), Duration::ZERO).await.unwrap();
             assert_eq!(pruned.beats, u64::try_from(beats.len()).unwrap().saturating_add(1));
             assert_eq!(raw_beats(&store).await, 0);
@@ -762,8 +686,7 @@ pub(crate) mod tests {
             let sql = "INSERT INTO rollup_daily (monitor_id, bucket, up, down, excluded, \
                        latency_total_us, latency) VALUES ('a', $1, $2, 0, 0, 5, $3)";
             let good = serde_json::to_string(LatencyHistogram::default().counts().as_slice()).unwrap();
-            // A wrong-length latency array, as a release that changes the
-            // histogram's buckets would leave behind, between two good days.
+            // A wrong-length latency array between two good days.
             let days = [(T0 - 2 * DAY_US, 3_i64, good.as_str()), (T0 - DAY_US, 1, "[1, 2]"), (T0, 2, good.as_str())];
             with_pool!(store, pool => {
                 for (bucket, up, latency) in days {
@@ -777,9 +700,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// On Postgres, a run that cannot get the jobs' advisory lock, held by
-    /// another run, fails after the lock timeout instead of waiting forever.
-    /// Run by the crate's Postgres test.
+    /// On Postgres, a run blocked on the advisory lock gives up after the lock timeout.
     pub(crate) async fn a_run_blocked_on_the_lock_gives_up(db: &TestDb) {
         let store = db.fresh().await;
         let Pool::Postgres(pool) = &store.pool else { panic!("not Postgres") };
@@ -802,7 +723,6 @@ pub(crate) mod tests {
         store.close().await;
     }
 
-    /// The lines of SQLite's query plan for `sql`, bound to `from` and `to`.
     async fn plan(pool: &sqlx::SqlitePool, sql: &str, from: i64, to: i64) -> Vec<String> {
         use sqlx::Row;
 
@@ -817,10 +737,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The jobs filter by time across every monitor, so each of their range
-    /// reads and deletes is answered by the index that starts with the time,
-    /// not by a scan of the table or of `beats_monitor_at`. Only SQLite can
-    /// be asked for its plan; the migrations give Postgres the same indexes.
+    /// Each range read and delete of the jobs must use the time-first index, not a scan.
     #[tokio::test]
     async fn the_jobs_queries_search_by_time() {
         let (store, _dir) = crate::test_support::fresh().await;

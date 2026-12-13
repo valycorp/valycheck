@@ -7,15 +7,12 @@ use crate::codec::{
 };
 use crate::{Error, Result, Store};
 
-/// A one-off maintenance window as stored: its matchers are kept as the
-/// strings they parse from, since the matcher type lives in `notify`.
+/// A one-off maintenance window; matchers stay strings, as the matcher type lives in `notify`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredWindow {
-    /// What it is called.
     pub name: String,
     /// Label matchers, such as `team="db"`; none covers every monitor.
     pub matchers: Vec<String>,
-    /// When it starts.
     pub starts_at: Timestamp,
     /// When it ends; after `starts_at`.
     pub ends_at: Timestamp,
@@ -39,9 +36,7 @@ fn decode(row: &impl Columns) -> Result<(i64, StoredWindow)> {
     )
 }
 
-/// A window's name or times breaking a rule the `maintenance_windows`
-/// checks enforce. Checked before the insert, as a violated check cannot say
-/// which value it was about; the checks still refuse what slips past.
+/// Checked first, as a violated `maintenance_windows` check cannot say which value failed.
 fn check_rules(window: &StoredWindow) -> Result<()> {
     if window.name.is_empty() {
         Err(Error::Invalid { what: "window name", reason: "is blank" })
@@ -54,11 +49,8 @@ fn check_rules(window: &StoredWindow) -> Result<()> {
 
 impl Store {
     /// Stores `window` and returns its id.
-    ///
     /// # Errors
-    ///
-    /// [`Error::Invalid`] when the window has no name or ends at or before
-    /// it starts; otherwise when the insert fails.
+    /// [`Error::Invalid`] for no name or an end not after the start; otherwise on insert failure.
     pub async fn insert_window(&self, window: &StoredWindow) -> Result<i64> {
         self.bounded(async {
             check_rules(window)?;
@@ -80,9 +72,7 @@ impl Store {
     }
 
     /// Every stored window with its id, the earliest starting first.
-    ///
     /// # Errors
-    ///
     /// When the query fails or a stored row no longer decodes.
     pub async fn windows(&self) -> Result<Vec<(i64, StoredWindow)>> {
         self.bounded(async {
@@ -96,9 +86,7 @@ impl Store {
     }
 
     /// Deletes the window `id`; whether there was one.
-    ///
     /// # Errors
-    ///
     /// When the delete fails.
     pub async fn delete_window(&self, id: i64) -> Result<bool> {
         self.bounded(async {

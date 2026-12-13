@@ -10,9 +10,7 @@ use crate::Result;
 pub enum Error {
     /// The database refused or failed a query.
     Db(sqlx::Error),
-    /// The Postgres database did not answer a call within `within`: the
-    /// connection went silent, or the server is unreachable. The connection
-    /// is closed, not reused.
+    /// Postgres did not answer within `within`; the connection is closed, not reused.
     NoAnswer {
         /// The bound the call waited for.
         within: std::time::Duration,
@@ -21,65 +19,50 @@ pub enum Error {
     Migrate(sqlx::migrate::MigrateError),
     /// A stored value no longer decodes into its domain type.
     Corrupt {
-        /// The row holding the value; `None` only for a value decoded
-        /// outside a row decoder.
+        /// `None` only for a value decoded outside a row decoder.
         row: Option<CorruptRow>,
-        /// The column that failed.
         column: &'static str,
-        /// Why it failed.
         reason: String,
     },
     /// A value could not be encoded for storage.
     Encode {
         /// The value that failed.
         what: &'static str,
-        /// Why it failed.
         reason: String,
     },
-    /// Another monitor already has this name, which monitors cannot share:
-    /// a UI monitor, for a file monitor being upserted, or any other monitor,
-    /// for a monitor being inserted or renamed.
+    /// Another monitor already has this name.
     NameTaken(String),
     /// A monitor passed as file-sourced is not.
     NotFromFile(MonitorId),
-    /// A beat, a state or an alert was to be stored for a monitor that is
-    /// not there, deleted or never added.
+    /// A write named a monitor that is not there.
     NoMonitor(MonitorId),
-    /// The backend in use cannot do this, such as a `VACUUM INTO` backup
-    /// on Postgres; the text says what to do instead.
+    /// The backend cannot do this; the text says what to do instead.
     Unsupported(&'static str),
     /// A token to store has no scopes; it needs at least one.
     NoScopes,
     /// A token to store has the hash of one stored already.
     HashTaken,
-    /// Another episode of the alert with this fingerprint is open: an
-    /// alert's episodes follow one another.
+    /// Another episode of the alert with this fingerprint is open.
     EpisodeOpen(u64),
     /// The admin's second factor was to be stored before there is an admin.
     NoAdmin,
-    /// A value breaks a rule its table's checks enforce too. It is checked
-    /// before the query, as a violated check cannot say which value it was
-    /// about.
+    /// A value breaks a table check; checked first, as a violated check cannot name it.
     Invalid {
         /// The value, such as `token hash`.
         what: &'static str,
-        /// The rule it breaks, such as `is blank`.
         reason: &'static str,
     },
     /// A backup could not be written to `path`.
     Backup {
-        /// The backup file asked for.
         path: PathBuf,
         /// Why: it exists already, or a file operation failed.
         source: io::Error,
     },
 }
 
-/// The stored row holding a value that no longer decodes, so an operator
-/// can find it to fix or delete it.
+/// The stored row holding a value that no longer decodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorruptRow {
-    /// The table.
     pub table: &'static str,
     /// A SQL condition selecting the row by its key, such as `id = 'web'`.
     pub key: String,
@@ -90,9 +73,7 @@ impl Error {
         Self::Corrupt { row: None, column, reason: reason.to_string() }
     }
 
-    /// This error, naming the row of `table` selected by `key` when it is
-    /// a corrupt value that does not name its row yet; `key` is only built
-    /// then.
+    /// Names the row of a [`Error::Corrupt`] that lacks one; `key` is built lazily.
     pub(crate) fn in_row(self, table: &'static str, key: impl FnOnce() -> Result<String>) -> Self {
         match self {
             Self::Corrupt { row: None, column, reason } => {
@@ -107,29 +88,22 @@ impl Error {
         Self::Encode { what, reason: reason.to_string() }
     }
 
-    /// `e` as [`Self::NoMonitor`] for `monitor` when it is a foreign-key
-    /// violation, which for a write about a monitor means the monitor is not
-    /// there; `e` itself otherwise.
+    /// A foreign-key violation on a write about `monitor` means it is gone.
     pub(crate) fn monitor_gone(e: sqlx::Error, monitor: &MonitorId) -> Self {
         if is_foreign_key_violation(&e) { Self::NoMonitor(monitor.clone()) } else { e.into() }
     }
 }
 
-/// Whether `e` is a violation of a foreign key: the write names a row that
-/// is not there.
 pub(crate) fn is_foreign_key_violation(e: &sqlx::Error) -> bool {
     e.as_database_error().is_some_and(sqlx::error::DatabaseError::is_foreign_key_violation)
 }
 
-/// Whether `e` is a violation of a unique constraint, whichever one.
 pub(crate) fn is_unique_violation(e: &sqlx::Error) -> bool {
     e.as_database_error().is_some_and(sqlx::error::DatabaseError::is_unique_violation)
 }
 
-/// Whether `e` is a violation of the unique constraint Postgres names
-/// `name`, rather than of another one. SQLite names none of them, so there
-/// the message is matched for `sqlite`, which names the column, as in
-/// `api_tokens.hash`.
+/// Whether `e` violates the unique constraint Postgres names `name`. SQLite
+/// names none, so its message is matched for the column `sqlite` instead.
 pub(crate) fn is_violation_of(e: &sqlx::Error, name: &str, sqlite: &str) -> bool {
     e.as_database_error().is_some_and(|db| {
         db.is_unique_violation() && (db.constraint() == Some(name) || db.message().contains(sqlite))
@@ -171,11 +145,8 @@ impl fmt::Display for Error {
     }
 }
 
-/// The message of every variant already says what went wrong underneath
-/// (`database error: <the sqlx error>`), as callers log store errors with
-/// `{e}`; so no variant returns that cause again as its source, which would
-/// make a chain printer (`anyhow`'s `{:#}`, a tracing error layer) show it
-/// twice.
+/// Every message already includes its cause, as callers log with `{e}`; no
+/// `source()`, so chain printers do not show it twice.
 impl std::error::Error for Error {}
 
 impl From<sqlx::Error> for Error {

@@ -10,18 +10,13 @@ use crate::{
     },
 };
 
-/// Stores a monitor's health. A row already holding that health is left
-/// alone rather than rewritten, as it is on almost every beat: on Postgres a
-/// rewrite leaves a dead tuple behind each time.
+/// Leaves a row already holding that health alone: on Postgres a rewrite on
+/// every beat would leave a dead tuple each time.
 const UPSERT_STATE: &str = "INSERT INTO monitor_state (monitor_id, health, attempt) \
      VALUES ($1, $2, $3) \
      ON CONFLICT (monitor_id) DO UPDATE SET health = excluded.health, attempt = excluded.attempt \
      WHERE monitor_state.health <> excluded.health OR monitor_state.attempt <> excluded.attempt";
 
-/// `SELECT <the columns decode reads> FROM beats ` followed by `$rest`, as
-/// one string literal: the column list is written once, here, beside the
-/// decoder that reads the columns by name. The rollup job reads beats with it
-/// too.
 macro_rules! select_beats {
     ($rest:literal) => {
         concat!(
@@ -60,14 +55,9 @@ pub(crate) fn decode(row: &impl Columns) -> Result<Beat> {
 }
 
 impl Store {
-    /// Records `beat` and makes its health the monitor's current health,
-    /// both or neither.
-    ///
+    /// Records `beat` and makes its health current, atomically.
     /// # Errors
-    ///
-    /// [`Error::NoMonitor`] when the monitor does not exist,
-    /// [`Error::Encode`] when a value cannot be stored, or when a query
-    /// fails.
+    /// [`Error::NoMonitor`], [`Error::Encode`], or when a query fails.
     pub async fn append_beat(&self, beat: &Beat) -> Result<()> {
         self.bounded(async {
             let message = match &beat.outcome.verdict {
@@ -106,9 +96,7 @@ impl Store {
     }
 
     /// The monitor's latest `limit` beats, newest first.
-    ///
     /// # Errors
-    ///
     /// When the query fails or a stored beat no longer decodes.
     pub async fn latest_beats(&self, id: &MonitorId, limit: u32) -> Result<Vec<Beat>> {
         self.bounded(async {
@@ -128,11 +116,8 @@ impl Store {
     }
 
     /// Sets the monitor's current health without a beat, as pausing does.
-    ///
     /// # Errors
-    ///
-    /// [`Error::NoMonitor`] when the monitor does not exist, or when the
-    /// query fails.
+    /// [`Error::NoMonitor`], or when the query fails.
     pub async fn set_state(&self, id: &MonitorId, health: Health) -> Result<()> {
         self.bounded(async {
             let (name, attempt) = health_to_db(health);
@@ -151,9 +136,7 @@ impl Store {
     }
 
     /// The monitor's current health, or `None` before its first beat.
-    ///
     /// # Errors
-    ///
     /// When the query fails or the stored health no longer decodes.
     pub async fn state(&self, id: &MonitorId) -> Result<Option<Health>> {
         self.bounded(async {
@@ -166,11 +149,8 @@ impl Store {
         .await
     }
 
-    /// Every monitor's current health, by name, in one query; a monitor
-    /// before its first beat is left out.
-    ///
+    /// Every monitor's current health by name; one before its first beat is left out.
     /// # Errors
-    ///
     /// When the query fails or a stored health no longer decodes.
     pub async fn states(&self) -> Result<Vec<(MonitorId, Health)>> {
         self.bounded(async {
@@ -178,15 +158,13 @@ impl Store {
         let mut states: Vec<(MonitorId, Health)> = with_pool!(self, pool => {
             sqlx::query(sql).fetch_all(pool).await?.iter().map(decode_state).collect::<Result<_>>()?
         });
-        // Sorted here rather than by the database, whose text order depends
-        // on the backend and, on Postgres, the collation.
+        // Sorted here: the database's text order depends on backend and collation.
         states.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
         Ok(states)
         }).await
     }
 }
 
-/// A `monitor_state` row: the monitor and its health.
 fn decode_state(row: &impl Columns) -> Result<(MonitorId, Health)> {
     decode_row(
         row,
@@ -275,8 +253,7 @@ pub(crate) mod tests {
             let store = db.fresh().await;
             let id = MonitorId::new("a");
             store.insert_monitor(&tcp("a")).await.unwrap();
-            // The same health again, a new attempt of the same health, then a
-            // new health: each read back is the last one written.
+            // Same health, a new attempt of it, then a new health: each reads back.
             for health in [
                 Health::Up,
                 Health::Up,

@@ -1,9 +1,4 @@
-//! Databases for the store's tests: SQLite files in a temporary directory,
-//! or Postgres databases on a server in a throwaway Docker container.
-//!
-//! The Postgres run is `#[ignore]`d, so `ops test` needs no Docker; `ops qa`
-//! (and so CI) runs it through `test-ignored`. Without a Docker daemon it is
-//! skipped, saying so, except under CI (`CI` set), where that is a failure.
+//! Databases for the store's tests: SQLite in a temp dir, or Postgres in Docker.
 
 use std::{
     assert_matches,
@@ -34,30 +29,24 @@ use crate::{Database, Pool, PostgresUrl, Store};
 /// One case of the store suite, run against a backend's databases.
 pub type Case = for<'a> fn(&'a TestDb) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
 
-/// The Postgres container's superuser password.
 const PASSWORD: &str = "valycheck-test";
 
-/// How long the Postgres container may take to accept connections.
 const READY_WITHIN: Duration = Duration::from_secs(120);
 
-/// A store on a fresh SQLite database in a temporary directory, removed when
-/// the returned guard drops: for the tests of what only SQLite does.
+/// A store on a fresh SQLite database, removed when the guard drops.
 pub async fn fresh() -> (Store, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("valycheck.db")).await.unwrap();
     (store, dir)
 }
 
-/// Runs the statement `sql` on `store`'s database as it is, past the store's
-/// own checks, as a hand edit or an older version would write a row.
+/// Runs `sql` directly, past the store's own checks, as a hand edit would.
 pub async fn execute(store: &Store, sql: &str) -> Result<(), sqlx::Error> {
     let sql = AssertSqlSafe(sql.to_owned());
     with_pool!(store, pool => sqlx::query(sql).execute(pool).await.map(drop))
 }
 
-/// Asserts that the database refuses the statement `sql` for breaking a
-/// `CHECK` constraint, and not for some other failure, such as a typo in
-/// the SQL or a unique or foreign key constraint.
+/// Asserts the database refuses `sql` for breaking a `CHECK` constraint, not another error.
 pub async fn assert_check_refuses(store: &Store, sql: &str) {
     let result = execute(store, sql).await;
     assert_matches!(
@@ -67,8 +56,7 @@ pub async fn assert_check_refuses(store: &Store, sql: &str) {
     );
 }
 
-/// `bytes` as a literal of the backend's binary type: a SQLite blob or a
-/// Postgres `bytea`.
+/// `bytes` as a literal of the backend's binary type.
 pub fn blob(store: &Store, bytes: &[u8]) -> String {
     let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
         write!(hex, "{byte:02x}").unwrap();
@@ -80,10 +68,7 @@ pub fn blob(store: &Store, bytes: &[u8]) -> String {
     }
 }
 
-/// Runs `n` calls at once, each on a task of its own, and returns their
-/// results in call order. `call(i)` makes the `i`th. Each call gets a pooled
-/// connection of its own, so the database sees them concurrently, in no
-/// order the test chooses.
+/// Runs `n` calls at once, each on its own task and connection; results in call order.
 pub async fn concurrently<T, F>(n: usize, call: impl Fn(usize) -> F) -> Vec<T>
 where
     F: Future<Output = T> + Send + 'static,
@@ -97,12 +82,9 @@ where
     results
 }
 
-/// Where a case makes its databases: each [`TestDb::fresh`] is a new, empty
-/// one, and [`TestDb::reopen`] opens the latest again, as a restart does.
+/// Where a case makes its databases; [`TestDb::reopen`] reopens the latest, as a restart does.
 pub enum TestDb {
-    /// SQLite files in a temporary directory.
     Sqlite { dir: TempDir, made: AtomicU32 },
-    /// Databases on one Postgres server.
     Postgres { _container: Container, server: String, admin: PgPool, made: AtomicU32 },
 }
 
@@ -111,8 +93,7 @@ impl TestDb {
         Self::Sqlite { dir: tempfile::tempdir().unwrap(), made: AtomicU32::new(0) }
     }
 
-    /// A Postgres server in a new container; `None` when there is no Docker
-    /// daemon and the test should be skipped.
+    /// A Postgres server in a new container; `None` without a Docker daemon.
     pub async fn postgres() -> Option<Self> {
         let password = format!("POSTGRES_PASSWORD={PASSWORD}");
         // Every case opens a pool of its own, so allow plenty of connections.
@@ -138,8 +119,7 @@ impl TestDb {
         self.reopen().await
     }
 
-    /// A new, empty Postgres database, reached through a proxy that goes
-    /// silent once the returned flag is set; `None` on SQLite.
+    /// A new Postgres database behind a proxy silenced once the flag is set; `None` on SQLite.
     pub async fn fresh_behind_proxy(&self) -> Option<(PostgresUrl, Arc<AtomicBool>)> {
         let Self::Postgres { server, .. } = self else { return None };
         self.fresh().await.close().await;
@@ -166,9 +146,7 @@ impl TestDb {
     }
 }
 
-/// A TCP proxy on a loopback port, returned with a flag: it forwards to
-/// `upstream` both ways until the flag is set, and from then on reads and
-/// drops everything, as a dead route does, without closing anything.
+/// A loopback TCP proxy to `upstream` that, once the flag is set, silently drops traffic.
 async fn silencing_proxy(upstream: String) -> (String, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -186,7 +164,6 @@ async fn silencing_proxy(upstream: String) -> (String, Arc<AtomicBool>) {
     (addr, silent)
 }
 
-/// Copies `from` to `to`, dropping what it reads while `silent` is set.
 async fn forward(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, silent: Arc<AtomicBool>) {
     let mut buf = vec![0; 8192];
     loop {
@@ -200,7 +177,6 @@ async fn forward(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, silent: Arc<At
     }
 }
 
-/// Connects to `url` once the freshly started server accepts connections.
 async fn connect_when_ready(url: &str) -> PgPool {
     let start = Instant::now();
     loop {
@@ -220,8 +196,7 @@ pub struct Container {
 }
 
 impl Container {
-    /// Starts `image` with `env` and the command `args`, publishing `port`
-    /// on a free loopback port. `None` when there is no Docker daemon.
+    /// Starts `image`, publishing `port` on a free loopback port; `None` without Docker.
     fn start(image: &str, port: u16, env: &[&str], args: &[&str]) -> Option<Self> {
         if docker(&["version"]).is_err() {
             assert!(
@@ -253,7 +228,6 @@ impl Drop for Container {
     }
 }
 
-/// Runs `docker args`, returning its trimmed stdout or why it failed.
 fn docker(args: &[&str]) -> Result<String, String> {
     let output = Command::new("docker").args(args).output().map_err(|e| e.to_string())?;
     if output.status.success() {
@@ -263,8 +237,7 @@ fn docker(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The time `secs` seconds after a fixed instant in 2027, for tests that
-/// need distinct, ordered timestamps.
+/// `secs` seconds after a fixed instant, for distinct, ordered timestamps.
 pub fn at(secs: i64) -> jiff::Timestamp {
     jiff::Timestamp::from_second(secs.checked_add(1_800_000_000).unwrap()).unwrap()
 }

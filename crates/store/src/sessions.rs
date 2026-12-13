@@ -12,9 +12,7 @@ use tower_sessions_sqlx_store::{PostgresStore, SqliteStore};
 
 use crate::{ANSWER_WITHIN, Pool, Store};
 
-/// The login session store on the store's database: tower-sessions' own
-/// SQLite or Postgres store, whichever the store runs on. Their tables come
-/// with the migrations.
+/// tower-sessions' SQLite or Postgres store, whichever the store runs on.
 #[derive(Debug, Clone)]
 pub enum Sessions {
     /// Sessions in the SQLite table `tower_sessions`.
@@ -34,9 +32,7 @@ impl Store {
     }
 }
 
-/// `call` to the Postgres session store, or a backend error when the
-/// database has not answered it within [`ANSWER_WITHIN`], as for the
-/// store's own calls.
+/// `call`, or a backend error when Postgres has not answered within [`ANSWER_WITHIN`].
 async fn answered<T>(
     call: impl Future<Output = session_store::Result<T>>,
 ) -> session_store::Result<T> {
