@@ -5,10 +5,8 @@
 # Record a deliberate divergence under `[foundation.waivers]` in `.ops.toml`:
 # here, rust adds llvm-tools.
 #
-# The tools a Rust repo's gates and pipelines run, at the versions CI and
-# laptops share: forge's rust-ci installs exactly this file with
-# jdx/mise-action, and `mise install` gives a laptop the same. Kept at forge's
-# pins (forge docs/foundation.md, "Pipeline tools").
+#
+# CI (forge's rust-ci) and laptops install this same file.
 
 # Names mise's registry does not know, or knows by another name.
 [tool_alias]
@@ -18,17 +16,11 @@ cargo-machete = "github:bnjbvr/cargo-machete"
 cargo-edit = "cargo:cargo-edit"
 
 [tools]
-# The toolchain pin and the single source of truth for it (no
-# rust-toolchain.toml: mise exports RUSTUP_TOOLCHAIN, which would outrank it).
-# This is the newest toolchain the gates (`ops verify`, `ops qa`) are known
-# green on, not the MSRV: that is `rust-version` in Cargo.toml, which
-# `ops msrv` (part of `ops qa`) builds on.
+# The single toolchain pin (no rust-toolchain.toml: mise's RUSTUP_TOOLCHAIN would
+# outrank it): the newest the gates are green on. The MSRV is in Cargo.toml.
 rust = { version = "1.100.0", components = "rustfmt,clippy,llvm-tools" }
-# `llvm-tools` is not optional. The dev profile turns debuginfo off, so cargo
-# strips with the `rust-objcopy` the `rustc` component ships, and that binary
-# needs the libLLVM only `llvm-tools` installs. Without it every linked
-# artifact warns that stripping debug info failed and is left unstripped.
-# forge's rust-ci installs ops from this file, as every other gate tool.
+# llvm-tools: the dev profile strips debuginfo with rust-objcopy, which needs
+# the libLLVM only llvm-tools installs.
 ops = "0.102.0"
 cargo-nextest = { version = "0.9.152", version_prefix = "cargo-nextest-" }
 cargo-deny = "0.22.0"
@@ -38,21 +30,13 @@ cargo-edit = "0.13.14"
 trivy = "0.76.2"
 # `ops coverage`.
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.2"
-# `dist plan`, which `ops init --rust --release --check` (the qa
-# foundation-release gate) runs against release.yml, and `dist generate
-# --mode=ci` to regenerate it. At dist-workspace.toml's cargo-dist-version,
-# which the check holds this pin to. Not a foundation pin: added by this repo.
+# `dist plan` for the qa foundation-release check; held to dist-workspace.toml's
+# cargo-dist-version.
 "github:axodotdev/cargo-dist" = "0.34.0"
-# The compiler cache [env] below wraps rustc with. Not a foundation pin: added
-# by this repo.
 sccache = "0.19.0"
 
-# sccache as the rustc wrapper, set here rather than in .cargo/config.toml
-# (ops docs/foundation.md, "Compiler cache: sccache"): mise's [env] applies
-# only where mise is active, a laptop after `mise install` and CI that installs
-# this file, where the pin above puts sccache on PATH too. Release runners, the
-# Docker build and anything else without mise build without the wrapper, so
-# none of them needs an override. sccache caches at crate level; Cargo.toml
-# turns incremental off so workspace crates are cacheable too.
+# In mise's [env] rather than .cargo/config.toml so builds without mise (release
+# runners, Docker) need no override. Cargo.toml turns incremental off so
+# workspace crates are cacheable too.
 [env]
 RUSTC_WRAPPER = "sccache"
