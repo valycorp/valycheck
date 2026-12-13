@@ -1,13 +1,15 @@
 ---
 id: TASK-0386
 title: 'DUP: web and notify duplicate the global-subscriber test log capture'
-status: Triage
+status: To Do
 assignee: []
 created_date: '2026-12-13 00:24'
+updated_date: '2026-12-13 00:28'
 labels:
   - code-review-rust
   - DUP
 dependencies: []
+parent_task_id: 'TASK-0387'
 modified_files:
   - crates/web/src/lib.rs
   - crates/notify/src/dispatch/tests.rs
