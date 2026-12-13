@@ -296,8 +296,9 @@ impl Store {
     /// (written by hand, restored, or saved by an older version under looser
     /// rules) is logged with its row key and left out, so one bad row does
     /// not take every other monitor down with it. [`Self::monitor`] still
-    /// reports it, and a file monitor's row is rewritten from the config at
-    /// the next sync.
+    /// reports it, [`Self::unloadable_monitors`] lists it for the monitor
+    /// list to show, and a file monitor's row is rewritten from the config
+    /// at the next sync.
     ///
     /// # Errors
     ///
@@ -308,6 +309,19 @@ impl Store {
             tracing::error!(error = %e, "skipping a stored monitor that does not decode");
         }
         Ok(monitors)
+    }
+
+    /// The [`Error::Corrupt`] of each stored monitor that does not decode,
+    /// and so is left out of [`Self::monitors`] and does not run: such as a
+    /// UI monitor an older version stored with a header name holding a space,
+    /// which the rules refuse now. Each names its row and the rule it breaks,
+    /// never a header's value.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub async fn unloadable_monitors(&self) -> Result<Vec<Error>> {
+        Ok(self.decoded_monitors().await?.1)
     }
 
     /// Every monitor that decodes, by name, and the [`Error::Corrupt`] of
@@ -532,6 +546,29 @@ pub(crate) mod tests {
                 ("monitors", "id = 'it''s-broken'", "check_json")
             );
             assert!(err.to_string().contains("of the row where id = 'it''s-broken'"), "{err}");
+        }
+
+        async fn a_legacy_header_name_with_a_space_is_listed_as_unloadable(db) {
+            let store = db.fresh().await;
+            let legacy = http_ui("ui-1", "legacy");
+            store.insert_monitor(&legacy).await.unwrap();
+            store.insert_monitor(&tcp("fine")).await.unwrap();
+            // The web form only trimmed header names, so an older version
+            // could store one with a space inside, which the rules refuse now.
+            let stored = serde_json::to_string(&legacy.check)
+                .unwrap()
+                .replace(r#""Accept""#, r#""Accept Language""#);
+            assert!(stored.contains(r#""Accept Language""#), "{stored}");
+            set_check_json(&store, &legacy.id, &stored).await;
+            assert_eq!(store.rewrite_legacy_pointers().await.unwrap(), 0);
+
+            assert_eq!(store.monitors().await.unwrap(), [tcp("fine")]);
+            let unloadable = store.unloadable_monitors().await.unwrap();
+            let [err] = unloadable.as_slice() else { panic!("not one unloadable: {unloadable:?}") };
+            let shown = err.to_string();
+            assert!(shown.contains("of the row where id = 'ui-1'"), "{shown}");
+            assert!(shown.contains(r#"header name "Accept Language" is not valid"#), "{shown}");
+            assert!(!shown.contains("text/html"), "the header's value is shown: {shown}");
         }
 
         async fn a_rule_breaking_row_does_not_hide_the_others(db) {

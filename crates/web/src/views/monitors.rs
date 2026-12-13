@@ -21,7 +21,7 @@ use valycheck_notify::{MatchOp, Matcher};
 use super::charts::{Bucket, uptime_bars};
 use super::monitor_form::monitor_path;
 use super::status::Overall;
-use super::{encode, page};
+use super::{Flash, encode, page};
 
 /// Where the list's rows stream from.
 pub const EVENTS_URL: &str = "/monitors/events";
@@ -131,12 +131,13 @@ fn filter_text(matcher: &Matcher) -> String {
 
 /// The monitor list page: the `rows` that `view` selects, grouped as it
 /// says, under a form that changes the view. `names` are the label names
-/// the grouping can pick from.
+/// the grouping can pick from. `flash`, when given, is shown above the
+/// list, such as the stored monitors that no longer load.
 ///
 /// Groups are ordered by their labels, the unlabelled group last, and rows
 /// by name within a group.
 #[must_use]
-pub fn list(rows: &[Row], view: &ListView, names: &[&str]) -> Markup {
+pub fn list(rows: &[Row], view: &ListView, names: &[&str], flash: Option<&Flash>) -> Markup {
     let shown: Vec<&Row> = rows.iter().filter(|row| view.selects(&row.labels)).collect();
     let content = html! {
         section.monitors hx-ext="sse" sse-connect=(EVENTS_URL) {
@@ -173,7 +174,7 @@ pub fn list(rows: &[Row], view: &ListView, names: &[&str]) -> Markup {
             }
         }
     };
-    page("Monitors", None, &content)
+    page("Monitors", flash, &content)
 }
 
 /// The filter and grouping form, and the active filters, each with a link
@@ -513,13 +514,13 @@ mod tests {
 
     #[test]
     fn list_links_to_the_new_monitor_form() {
-        let html = list(&[], &ListView::default(), &[]).into_string();
+        let html = list(&[], &ListView::default(), &[], None).into_string();
         assert!(html.contains(r#"<a class="btn" href="/monitors/new">New monitor</a>"#), "{html}");
     }
 
     #[test]
     fn empty_list_says_so() {
-        let html = list(&[], &ListView::default(), &[]).into_string();
+        let html = list(&[], &ListView::default(), &[], None).into_string();
         assert!(html.contains("No monitors yet."), "{html}");
         assert!(html.contains(r#"href="/monitors/new">Add one</a>"#), "{html}");
         assert!(!html.contains("list-view"), "nothing to filter: {html}");
