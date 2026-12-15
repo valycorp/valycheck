@@ -42,7 +42,8 @@ github-build-setup = "../dist-build-setup.yml"
 "actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
 
 # Exactly what forge's workflows declare; dist's default leaves contents at none,
-# which fails the call.
+# which fails the call. No job publishes to Homebrew yet.
 [dist.github-custom-job-permissions]
+"publish-homebrew" = { contents = "read" }
 "publish-deb-dist" = { contents = "read" }
 "publish-ghcr" = { contents = "read", packages = "write" }
