@@ -18,18 +18,18 @@ cargo-edit = "cargo:cargo-edit"
 [tools]
 # The single toolchain pin (no rust-toolchain.toml: mise's RUSTUP_TOOLCHAIN would
 # outrank it): the newest the gates are green on. The MSRV is in Cargo.toml.
-rust = { version = "1.100.0", components = "rustfmt,clippy,llvm-tools" }
+rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools" }
 # llvm-tools: the dev profile strips debuginfo with rust-objcopy, which needs
 # the libLLVM only llvm-tools installs.
-ops = "0.102.0"
+ops = "0.104.1"
 cargo-nextest = { version = "0.9.152", version_prefix = "cargo-nextest-" }
-cargo-deny = "0.22.0"
+cargo-deny = "0.22.3"
 cargo-machete = "0.10.1"
 # No release binaries: mise compiles it.
 cargo-edit = "0.13.14"
-trivy = "0.76.2"
+trivy = "0.77.0"
 # `ops coverage`.
-"aqua:taiki-e/cargo-llvm-cov" = "0.9.2"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 # `dist plan` for the qa foundation-release check; held to dist-workspace.toml's
 # cargo-dist-version.
 "github:axodotdev/cargo-dist" = "0.34.0"
