@@ -565,15 +565,80 @@ pre {
 
 /* Sign-in and set-up pages. */
 
-.auth {
-    align-items: center;
-    margin-top: 3rem;
+/* The signed-out pages have no menu: the form is the page, set in the middle of
+   it, with the theme toggle in a corner. */
+.signed-out {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 24rem);
+    place-content: center;
+    min-height: 100dvh;
+    padding: 1rem;
+}
+
+/* Auto side margins would keep `main` to its content's width in the grid. */
+.signed-out main {
+    margin: 0;
+    padding: 0;
+}
+
+.signed-out .theme-toggle {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    margin-left: 0;
+}
+
+.auth-brand {
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
 }
 
 .auth .card {
     align-items: stretch;
-    width: 100%;
-    max-width: 24rem;
+}
+
+.auth .card > header {
+    margin-bottom: 0.5rem;
+}
+
+.auth .card > .btn {
+    align-self: stretch;
+}
+
+.auth .card > .hint {
+    text-align: center;
+}
+
+.auth-tagline {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: 0.875rem;
+    text-align: center;
+}
+
+/* Basecoat drops list markers, so the steps number themselves. */
+.auth-steps {
+    margin: 0;
+    padding: 0;
+    color: var(--muted-foreground);
+    counter-reset: step;
+}
+
+.auth-steps li {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.auth-steps li::before {
+    content: counter(step);
+    flex: none;
+    min-width: 1ch;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    counter-increment: step;
 }
 
 /* Account: the TOTP second factor. */

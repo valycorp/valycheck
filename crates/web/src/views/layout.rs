@@ -1,4 +1,5 @@
-//! The base layout every page renders into: head, navigation, flash slot.
+//! The layouts every page renders into: the head, then either the menu and flash
+//! slot of a signed-in page or the bare frame of a signed-out one.
 //! Pages with navigation load htmx and its SSE extension; a page opts in with `sse-connect`.
 
 use axum::http::{HeaderValue, header};
@@ -77,6 +78,39 @@ pub(crate) fn alert(kind: FlashKind, message: &str) -> Markup {
 /// out of band (`hx-swap-oob`) even when the page was rendered without one.
 #[must_use]
 pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
+    let head = html! {
+        // No inline <style> from htmx: the content security policy
+        // allows styles from the stylesheet only.
+        meta name="htmx-config" content=r#"{"includeIndicatorStyles":false}"#;
+        (head_assets())
+        script src=(assets::url(assets::HTMX)) defer {}
+        script src=(assets::url(assets::HTMX_SSE)) defer {}
+    };
+    let body = html! {
+        header.site-header { (nav()) }
+        main {
+            div #flash {
+                @if let Some(flash) = flash {
+                    (alert(flash.kind, &flash.message))
+                }
+            }
+            (content)
+        }
+    };
+    document(title, &head, &body)
+}
+
+/// A page for someone not signed in: no menu, since every link in it would only
+/// lead back here, and no htmx, so `content` shows its own flash.
+#[must_use]
+pub fn signed_out(title: &str, content: &Markup) -> Markup {
+    let body = html! {
+        body.signed-out { (theme_toggle()) main { (content) } }
+    };
+    document(title, &head_assets(), &body)
+}
+
+fn document(title: &str, head: &Markup, body: &Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -84,24 +118,9 @@ pub fn page(title: &str, flash: Option<&Flash>, content: &Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · valycheck" }
-                // No inline <style> from htmx: the content security policy
-                // allows styles from the stylesheet only.
-                meta name="htmx-config" content=r#"{"includeIndicatorStyles":false}"#;
-                (head_assets())
-                script src=(assets::url(assets::HTMX)) defer {}
-                script src=(assets::url(assets::HTMX_SSE)) defer {}
+                (head)
             }
-            body {
-                header.site-header { (nav()) }
-                main {
-                    div #flash {
-                        @if let Some(flash) = flash {
-                            (alert(flash.kind, &flash.message))
-                        }
-                    }
-                    (content)
-                }
-            }
+            (body)
         }
     }
 }
@@ -125,28 +144,34 @@ fn nav() -> Markup {
                 li { a href="/tokens" { "API tokens" } }
                 li { a href="/account" { "Account" } }
             }
-            button.btn.theme-toggle type="button" data-variant="outline" data-size="icon"
-                aria-label="Dark theme on or off" {
-                span.icon-sun {
-                    svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                        stroke-linejoin="round" aria-hidden="true" {
-                        circle cx="12" cy="12" r="4" {}
-                        path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" {}
-                    }
-                }
-                span.icon-moon {
-                    svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                        stroke-linejoin="round" aria-hidden="true" {
-                        path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" {}
-                    }
-                }
-            }
+            (theme_toggle())
             // A plain form: the browser sends a same-origin `Origin`, which
             // passes the CSRF check.
             form.logout method="post" action="/logout" {
-                button.btn type="submit" data-variant="outline" { "Log out" }
+                button.btn type="submit" data-variant="outline" { "Sign out" }
+            }
+        }
+    }
+}
+
+fn theme_toggle() -> Markup {
+    html! {
+        button.btn.theme-toggle type="button" data-variant="outline" data-size="icon"
+            aria-label="Dark theme on or off" {
+            span.icon-sun {
+                svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true" {
+                    circle cx="12" cy="12" r="4" {}
+                    path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" {}
+                }
+            }
+            span.icon-moon {
+                svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true" {
+                    path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" {}
+                }
             }
         }
     }
@@ -157,7 +182,7 @@ pub(crate) mod tests {
     use axum::http::{StatusCode, header};
     use maud::html;
 
-    use super::{Flash, FlashKind, no_store, page};
+    use super::{Flash, FlashKind, no_store, page, signed_out};
     use crate::assets::{self, HTMX, HTMX_SSE, STYLESHEETS, THEME_JS};
 
     /// The page as reviewable text: one tag per line, asset versions masked.
@@ -180,6 +205,15 @@ pub(crate) mod tests {
         let flash = Flash::new(FlashKind::Error, "Could not save <monitor>");
         let html = page("Monitors", Some(&flash), &html! { p { "Body & <text>" } }).into_string();
         insta::assert_snapshot!(reviewable(html));
+    }
+
+    #[test]
+    fn a_signed_out_page_has_no_menu() {
+        let html = signed_out("Sign in", &html! { p { "Body" } }).into_string();
+        assert!(html.contains("theme-toggle"), "{html}");
+        for signed_in_only in ["site-header", "/logout", "htmx", "Monitors"] {
+            assert!(!html.contains(signed_in_only), "{signed_in_only}: {html}");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 source: crates/web/src/views/layout.rs
-assertion_line: 182
+assertion_line: 200
 expression: reviewable(html)
 ---
 <!DOCTYPE html>
@@ -19,7 +19,6 @@ expression: reviewable(html)
 <script src="/assets/htmx-ext-sse.min.js?v=[version]" defer>
 </script>
 </head>
-<body>
 <header class="site-header">
 <nav aria-label="Main">
 <a class="brand" href="/">valycheck</a>
@@ -57,7 +56,7 @@ expression: reviewable(html)
 </span>
 </button>
 <form class="logout" method="post" action="/logout">
-<button class="btn" type="submit" data-variant="outline">Log out</button>
+<button class="btn" type="submit" data-variant="outline">Sign out</button>
 </form>
 </nav>
 </header>
@@ -66,5 +65,4 @@ expression: reviewable(html)
 </div>
 <p>Body &amp; &lt;text&gt;</p>
 </main>
-</body>
 </html>

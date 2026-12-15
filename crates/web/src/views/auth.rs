@@ -1,16 +1,20 @@
-//! The login page, its second-factor step and the one-time setup page.
+//! The login page, its second-factor step and the one-time setup page, all on the
+//! signed-out frame.
 
 use maud::{Markup, html};
 
-use super::{Flash, page};
+use super::layout::alert;
+use super::{Flash, signed_out};
 
 /// The login form, keeping the `username` already typed.
 #[must_use]
 pub fn login(flash: Option<&Flash>, username: &str) -> Markup {
-    let content = html! {
-        section.auth {
+    frame(
+        "Sign in",
+        &html! {
             form.card method="post" action="/login" {
-                header { h1 { "Log in" } }
+                (notice(flash))
+                header { h1 { "Sign in" } }
                 div.field {
                     label for="username" { "Username" }
                     input #username type="text" name="username" value=(username)
@@ -21,41 +25,45 @@ pub fn login(flash: Option<&Flash>, username: &str) -> Markup {
                     input #password type="password" name="password"
                         autocomplete="current-password" required;
                 }
-                button.btn type="submit" { "Log in" }
+                button.btn type="submit" { "Sign in" }
             }
-        }
-    };
-    page("Log in", flash, &content)
+        },
+    )
 }
 
 /// The second login step when TOTP is on: an app code or a recovery code.
 #[must_use]
 pub fn login_code(flash: Option<&Flash>) -> Markup {
-    let content = html! {
-        section.auth {
+    frame(
+        "Sign in",
+        &html! {
             form.card method="post" action="/login/code" {
+                (notice(flash))
                 header {
                     h1 { "Two-factor authentication" }
-                    p { "Enter the six-digit code from your authenticator app, or a recovery code." }
+                    p { "Your password was accepted. Enter the six-digit code from your "
+                        "authenticator app, or a recovery code." }
                 }
                 div.field {
                     label for="code" { "Code" }
                     input #code type="text" name="code" autocomplete="one-time-code"
                         required autofocus;
                 }
-                button.btn type="submit" { "Log in" }
+                button.btn type="submit" { "Sign in" }
+                p.hint { a href="/login" { "Start over" } }
             }
-        }
-    };
-    page("Log in", flash, &content)
+        },
+    )
 }
 
 /// The setup form that creates the admin account.
 #[must_use]
 pub fn setup(flash: Option<&Flash>, username: &str, min_password_chars: usize) -> Markup {
-    let content = html! {
-        section.auth {
+    frame(
+        "Set up",
+        &html! {
             form.card method="post" action="/setup" {
+                (notice(flash))
                 header {
                     h1 { "Set up valycheck" }
                     p { "Create the admin account. This page goes away once it exists." }
@@ -76,8 +84,57 @@ pub fn setup(flash: Option<&Flash>, username: &str, min_password_chars: usize) -
                         autocomplete="new-password" required;
                 }
                 button.btn type="submit" { "Create admin" }
+                section {
+                    h3 { "What happens next" }
+                    ol.auth-steps {
+                        li { "Add a monitor to watch." }
+                        li { "Add a receiver, so alerts have somewhere to go." }
+                    }
+                }
             }
-        }
-    };
-    page("Set up", flash, &content)
+        },
+    )
+}
+
+/// `body` on the signed-out page: the wordmark over it, what valycheck is under.
+fn frame(title: &str, body: &Markup) -> Markup {
+    signed_out(
+        title,
+        &html! {
+            section.auth {
+                p.auth-brand { "valycheck" }
+                (body)
+                p.auth-tagline { "Self-hosted uptime monitoring" }
+            }
+        },
+    )
+}
+
+/// `flash` as an alert, inside the form it is about.
+fn notice(flash: Option<&Flash>) -> Markup {
+    flash.map_or_else(|| html! {}, |flash| alert(flash.kind, &flash.message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Flash, login, setup};
+    use crate::views::{FlashKind, layout};
+
+    #[test]
+    fn login_shows_its_error_inside_the_form() {
+        let flash = Flash::new(FlashKind::Error, "Wrong username or password.");
+        let html = login(Some(&flash), "admin").into_string();
+        insta::assert_snapshot!(layout::tests::reviewable(html));
+    }
+
+    #[test]
+    fn setup_lists_what_happens_next() {
+        let html = setup(None, "", 12).into_string();
+        insta::assert_snapshot!(layout::tests::reviewable(html));
+    }
+
+    #[test]
+    fn login_without_a_flash_has_no_alert() {
+        assert!(!login(None, "").into_string().contains("alert"));
+    }
 }
