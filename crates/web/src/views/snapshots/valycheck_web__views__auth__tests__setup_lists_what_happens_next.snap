@@ -1,0 +1,67 @@
+---
+source: crates/web/src/views/auth.rs
+assertion_line: 133
+expression: "layout::tests::reviewable(html)"
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up · valycheck</title>
+<script src="/assets/theme.js?v=[version]">
+</script>
+<link rel="stylesheet" href="/assets/basecoat.cdn.min.css?v=[version]">
+<link rel="stylesheet" href="/assets/app.css?v=[version]">
+</head>
+<body class="signed-out">
+<button class="btn theme-toggle" type="button" data-variant="outline" data-size="icon" aria-label="Dark theme on or off">
+<span class="icon-sun">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<circle cx="12" cy="12" r="4">
+</circle>
+<path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1">
+</path>
+</svg>
+</span>
+<span class="icon-moon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z">
+</path>
+</svg>
+</span>
+</button>
+<main>
+<section class="auth">
+<p class="auth-brand">valycheck</p>
+<form class="card" method="post" action="/setup">
+<header>
+<h1>Set up valycheck</h1>
+<p>Create the admin account. This page goes away once it exists.</p>
+</header>
+<div class="field">
+<label for="username">Username</label>
+<input id="username" type="text" name="username" value="" autocomplete="username" required autofocus>
+</div>
+<div class="field">
+<label for="password">Password</label>
+<input id="password" type="password" name="password" minlength="12" autocomplete="new-password" required>
+</div>
+<div class="field">
+<label for="confirm">Confirm password</label>
+<input id="confirm" type="password" name="confirm" minlength="12" autocomplete="new-password" required>
+</div>
+<button class="btn" type="submit">Create admin</button>
+<section>
+<h3>What happens next</h3>
+<ol class="auth-steps">
+<li>Add a monitor to watch.</li>
+<li>Add a receiver, so alerts have somewhere to go.</li>
+</ol>
+</section>
+</form>
+<p class="auth-tagline">Self-hosted uptime monitoring</p>
+</section>
+</main>
+</body>
+</html>

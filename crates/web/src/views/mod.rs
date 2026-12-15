@@ -20,7 +20,7 @@ use jiff::Timestamp;
 use maud::{Markup, html};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-pub(crate) use layout::{Flash, FlashKind, no_store, page};
+pub(crate) use layout::{Flash, FlashKind, no_store, page, signed_out};
 
 /// Every byte but RFC 3986's unreserved ones (ASCII letters, digits and `-._~`).
 const NOT_UNRESERVED: &AsciiSet =
