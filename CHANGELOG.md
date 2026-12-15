@@ -2,6 +2,30 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.5.0](https://github.com/valycorp/valycheck/compare/2d0056bb66596898d4cd3d21c5596f723e1e295d..v0.5.0) - 2026-12-15
+#### Features
+- (**web**) give the signed-out pages their own frame - ([85b70d7](https://github.com/valycorp/valycheck/commit/85b70d7215c3c502d9c5bcce3002115e39c903e1)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Documentation
+- (**agents**) add a comment policy - ([2d0056b](https://github.com/valycorp/valycheck/commit/2d0056bb66596898d4cd3d21c5596f723e1e295d)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**comments**) cut comments in checks, core and notify crates - ([65a68a1](https://github.com/valycorp/valycheck/commit/65a68a1acf080dd02a61624c7f76d1700198e92a)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**store**) cut comments to what the code cannot say - ([edd8794](https://github.com/valycorp/valycheck/commit/edd8794b286544ee381e8394537b3b35bb6c11fa)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**web**) cut comments to what the code cannot say - ([59bdc98](https://github.com/valycorp/valycheck/commit/59bdc9889045e5d969d593c2043c29745d39bdcf)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Build system
+- trim comments in manifests, Dockerfile and tool configs - ([2f3d87b](https://github.com/valycorp/valycheck/commit/2f3d87b6f36fc8e724cbf8e4ac9bf7796e297838)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Continuous Integration
+- trim comments in workflows and packaging config - ([4f9d040](https://github.com/valycorp/valycheck/commit/4f9d04086e2770298407f47a4d224e5977f67e47)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Miscellaneous Chores
+- (**backlog**) record wave 61 cleanup notes - ([f617611](https://github.com/valycorp/valycheck/commit/f61761190414ecfb8bd4d28318853d3ca8fc2de6)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 60 - ([a82fe23](https://github.com/valycorp/valycheck/commit/a82fe23cfe41b26c1d26a1266f27cd6fc375af54)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 61 - ([0bf49c2](https://github.com/valycorp/valycheck/commit/0bf49c2ce28518bfcaa875340ccf383a1c748c49)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 62 member - ([ebc5111](https://github.com/valycorp/valycheck/commit/ebc5111556f3a81533baaf0ba3ffeddf6a923fa3)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) close code-review wave 62 - ([76516a3](https://github.com/valycorp/valycheck/commit/76516a3e11586122a270cef1e3aa0ff3f75e01ce)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**backlog**) file and triage comment-cleanup tasks - ([e4baf2f](https://github.com/valycorp/valycheck/commit/e4baf2f8afe7985e1d1bbb855fb8d9aec1db9dd7)) - [@rsvalerio](https://github.com/rsvalerio)
+- (**comments**) cut comments in the binary and e2e tests to what the code cannot say - ([402474d](https://github.com/valycorp/valycheck/commit/402474d3082a8703433f935d5d42280fc3ea5971)) - [@rsvalerio](https://github.com/rsvalerio)
+- move the tool pins up to the ops 0.104.1 templates - ([66cff30](https://github.com/valycorp/valycheck/commit/66cff30d751391f4f54596f81d50f55d4f783bd0)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.4.4](https://github.com/valycorp/valycheck/compare/5b94f781ce3b7288dd06595cd7545e1db3e38055..v0.4.4) - 2026-12-13
 #### Bug Fixes
 - (**alerting**) resolve a removed monitor's alert after its queued transitions - ([f7931d1](https://github.com/valycorp/valycheck/commit/f7931d1836e0ae1ad29718ae8da5da41d2cfeda1)) - [@rsvalerio](https://github.com/rsvalerio)
