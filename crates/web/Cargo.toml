@@ -20,6 +20,9 @@ maud = { workspace = true, features = ["axum"] }
 percent-encoding.workspace = true
 prometheus-client.workspace = true
 qrcode.workspace = true
+# Google login's token request: rustls on ring, as in notify.
+reqwest = { workspace = true, features = ["form", "rustls-no-provider"] }
+rustls = { workspace = true, features = ["ring"] }
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true

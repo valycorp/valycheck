@@ -41,7 +41,10 @@ use valycheck_notify::Receiver;
 use valycheck_store::Store;
 
 pub use crate::alerts::{AlertChanged, TestFuture, TestSender};
-pub use crate::auth::{AuthConfig, InvalidCredentials, check_credentials, hash_password};
+pub use crate::auth::{
+    AuthConfig, GoogleLogin, InvalidCredentials, InvalidGoogleLogin, check_credentials,
+    hash_password,
+};
 pub use crate::base_url::{BaseUrl, InvalidBaseUrl};
 pub use crate::control::{ControlError, ControlFuture, MonitorControl, SchedulerStopped};
 pub use crate::maintenance::{MaintenanceControl, MaintenanceFuture};
@@ -81,6 +84,8 @@ impl<T: Clone> Latest<T> {
 pub struct AppState {
     store: Store,
     auth: AuthConfig,
+    /// "Sign in with Google", when configured.
+    google: Option<GoogleLogin>,
     limiter: Arc<auth::Limiter>,
     metrics: Metrics,
     push: Arc<dyn PushSink>,
@@ -112,6 +117,7 @@ impl AppState {
         Self {
             store,
             auth,
+            google: None,
             limiter: Arc::default(),
             metrics: Metrics::default(),
             push: Arc::new(push::NoPushes),
@@ -165,6 +171,13 @@ impl AppState {
     #[must_use]
     pub fn with_base_url(mut self, base_url: BaseUrl) -> Self {
         self.base_url = Some(base_url);
+        self
+    }
+
+    /// Offers "Sign in with Google" on the login page, through `google`.
+    #[must_use]
+    pub fn with_google_login(mut self, google: GoogleLogin) -> Self {
+        self.google = Some(google);
         self
     }
 

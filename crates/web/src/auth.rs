@@ -5,6 +5,7 @@
 //! same-origin `Origin` on mutating requests: a cross-site page can send neither
 //! the cookie nor a custom header without a CORS preflight, which is never granted.
 
+mod google;
 mod limiter;
 mod second_factor;
 mod totp;
@@ -33,6 +34,7 @@ use tower_sessions::session_store::ExpiredDeletion;
 use tower_sessions::{Expiry, Session, SessionManagerLayer};
 use valycheck_store::{Admin, Sessions, Store};
 
+pub use self::google::{GoogleLogin, InvalidGoogleLogin};
 pub(crate) use self::limiter::Limiter;
 use crate::views::{self, Flash, FlashKind};
 use crate::{AppState, BaseUrl};
@@ -77,6 +79,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/logout", post(logout))
         .route("/setup", get(setup_page).post(setup))
         .merge(second_factor::routes())
+        .merge(google::routes())
 }
 
 /// The session layer: a `SameSite=Strict`, `HttpOnly` cookie over the store's session table.
@@ -141,10 +144,18 @@ async fn touch(clock: &dyn Clock, session: &Session) -> Result<(), Failure> {
 }
 
 fn is_public(path: &str) -> bool {
-    matches!(path, "/healthz" | "/login" | "/login/code" | "/setup" | "/metrics")
-        || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/", "/api/"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
+    matches!(
+        path,
+        "/healthz"
+            | "/login"
+            | "/login/code"
+            | google::START_PATH
+            | google::CALLBACK_PATH
+            | "/setup"
+            | "/metrics"
+    ) || ["/assets/", "/push/", "/metrics/", "/status/", "/badge/", "/api/"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
 
 fn is_htmx(headers: &HeaderMap) -> bool {
@@ -410,7 +421,7 @@ async fn login_page(State(state): State<AppState>, session: Session) -> Result<R
     if is_admin(&session).await? {
         return Ok(Redirect::to("/").into_response());
     }
-    Ok(views::auth::login(None, "").into_response())
+    Ok(views::auth::login(None, "", state.google.is_some()).into_response())
 }
 
 async fn login(
@@ -428,7 +439,8 @@ async fn login(
         Ok(attempt) => attempt,
         Err(wait) => {
             let flash = Flash::new(FlashKind::Error, "Too many failed logins. Try again later.");
-            return Ok(too_many_failures(wait, views::auth::login(Some(&flash), username)));
+            let page = views::auth::login(Some(&flash), username, state.google.is_some());
+            return Ok(too_many_failures(wait, page));
         }
     };
     // Hashed even for a wrong username, so both failures take the same time.
@@ -437,7 +449,7 @@ async fn login(
     if !(password_ok && username == admin.username) {
         attempt.fail();
         let flash = Flash::new(FlashKind::Error, "Wrong username or password.");
-        let page = views::auth::login(Some(&flash), username);
+        let page = views::auth::login(Some(&flash), username, state.google.is_some());
         return Ok((StatusCode::UNAUTHORIZED, page).into_response());
     }
     // With TOTP on, earlier failures stay until the code is right.

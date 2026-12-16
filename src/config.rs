@@ -81,6 +81,31 @@ pub struct Settings {
         value_parser = SecretParser,
     )]
     pub metrics_token: Option<Secret>,
+    /// The client ID of a Google OAuth web client: turns on "Sign in with Google",
+    /// with the redirect URI `<base_url>/login/google/callback`.
+    #[arg(
+        long,
+        env = "VALYCHECK_GOOGLE_CLIENT_ID",
+        requires_all = ["google_client_secret", "google_allowed_emails", "base_url"],
+    )]
+    pub google_client_id: Option<String>,
+    /// The Google OAuth client's secret.
+    #[arg(
+        long,
+        env = "VALYCHECK_GOOGLE_CLIENT_SECRET",
+        hide_env_values = true,
+        value_parser = SecretParser,
+        requires = "google_client_id",
+    )]
+    pub google_client_secret: Option<Secret>,
+    /// The Google accounts (emails, comma-separated) that sign in as the admin.
+    #[arg(
+        long = "google-allowed-email",
+        env = "VALYCHECK_GOOGLE_ALLOWED_EMAILS",
+        value_delimiter = ',',
+        requires = "google_client_id"
+    )]
+    pub google_allowed_emails: Vec<String>,
     /// Scheduled backups.
     #[command(flatten)]
     pub backup: BackupSettings,
@@ -249,6 +274,8 @@ impl Settings {
                 "metrics_token",
                 self.metrics_token.as_ref().map_or_else(none, |_| "(set)".to_owned()),
             ),
+            ("google_client_id", self.google_client_id.clone().unwrap_or_else(none)),
+            ("google_allowed_emails", self.google_allowed_emails.join(", ")),
             (
                 "backup_interval",
                 self.backup.backup_interval.as_ref().map_or_else(none, ToString::to_string),

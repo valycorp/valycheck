@@ -633,6 +633,17 @@ own random token.
   on start the dispatcher reads a key of the old form `<position>:{...}` as the key of the route now at that
   position when it still sends to the row's receiver, and drops it otherwise, so that group is notified again like
   any group without a log.
+- 2026-12-15: "Sign in with Google" for the single admin, hand-rolled on crates already in the tree (reqwest,
+  sha2, getrandom, data-encoding); no OAuth or OIDC crate. Off unless `VALYCHECK_GOOGLE_CLIENT_ID`,
+  `VALYCHECK_GOOGLE_CLIENT_SECRET`, `VALYCHECK_GOOGLE_ALLOWED_EMAILS` and `VALYCHECK_BASE_URL` are set. Why: the
+  crates measured (`openidconnect`/`axum-oidc` pull `rsa` with RUSTSEC-2023-0071; `openid` forces
+  `serde_json/preserve_order`; `oauth2` 5 needs reqwest 0.12) cost more than the flow. The ID token is read
+  without a signature check, as it comes straight from Google's token endpoint over TLS for the client secret
+  (OIDC Core 3.1.3.7, item 6); iss, aud, exp, nonce and a verified email on the allowlist are checked, and PKCE
+  and `state` bind the callback to the browser in a `SameSite=Lax` flow cookie, since the `Strict` session cookie
+  is not sent on the way back. The callback answers a page that moves on to `/` itself, so the session cookie it
+  sets is sent. The admin is still created on `/setup` with a password first, and TOTP, when on, is still asked
+  for after Google.
 
 ## Handoff: next session
 

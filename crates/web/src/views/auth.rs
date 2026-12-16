@@ -6,9 +6,9 @@ use maud::{Markup, html};
 use super::layout::alert;
 use super::{Flash, signed_out};
 
-/// The login form, keeping the `username` already typed.
+/// The login form, keeping the `username` already typed, with a Google button when `google`.
 #[must_use]
-pub fn login(flash: Option<&Flash>, username: &str) -> Markup {
+pub fn login(flash: Option<&Flash>, username: &str, google: bool) -> Markup {
     frame(
         "Sign in",
         &html! {
@@ -26,6 +26,26 @@ pub fn login(flash: Option<&Flash>, username: &str) -> Markup {
                         autocomplete="current-password" required;
                 }
                 button.btn type="submit" { "Sign in" }
+                @if google {
+                    a.btn href="/login/google" data-variant="outline" { "Sign in with Google" }
+                }
+            }
+        },
+    )
+}
+
+/// A page that moves on to `href` as it loads. After the cross-site redirect back from
+/// Google, a redirect would not carry the `SameSite=Strict` session cookie; a navigation
+/// this page starts does.
+#[must_use]
+pub fn continue_to(href: &str) -> Markup {
+    frame(
+        "Signing in",
+        &html! {
+            meta http-equiv="refresh" content={ "0;url=" (href) };
+            div.card {
+                header { h1 { "Signed in with Google" } }
+                a.btn href=(href) { "Continue" }
             }
         },
     )
@@ -123,7 +143,7 @@ mod tests {
     #[test]
     fn login_shows_its_error_inside_the_form() {
         let flash = Flash::new(FlashKind::Error, "Wrong username or password.");
-        let html = login(Some(&flash), "admin").into_string();
+        let html = login(Some(&flash), "admin", false).into_string();
         insta::assert_snapshot!(layout::tests::reviewable(html));
     }
 
@@ -135,6 +155,12 @@ mod tests {
 
     #[test]
     fn login_without_a_flash_has_no_alert() {
-        assert!(!login(None, "").into_string().contains("alert"));
+        assert!(!login(None, "", false).into_string().contains("alert"));
+    }
+
+    #[test]
+    fn login_offers_google_only_when_it_is_on() {
+        assert!(login(None, "", true).into_string().contains("/login/google"));
+        assert!(!login(None, "", false).into_string().contains("/login/google"));
     }
 }

@@ -97,6 +97,9 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
 | `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open; see [API tokens](#api-tokens)) |
+| `VALYCHECK_GOOGLE_CLIENT_ID` | Turns on "Sign in with Google" with this OAuth web client (default: off; needs `VALYCHECK_BASE_URL`, and the client's redirect URI `<base url>/login/google/callback`) |
+| `VALYCHECK_GOOGLE_CLIENT_SECRET` | That client's secret |
+| `VALYCHECK_GOOGLE_ALLOWED_EMAILS` | The Google accounts (comma-separated emails) that sign in as the admin |
 | `VALYCHECK_BACKUP_INTERVAL` | Back up into `<data dir>/backups` this often, such as `1d` (default: off) |
 | `VALYCHECK_BACKUP_KEEP` | How many scheduled backups to keep (default `7`) |
 

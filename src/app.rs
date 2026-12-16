@@ -17,7 +17,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use valycheck_notify::Clock;
 use valycheck_store::Store;
-use valycheck_web::{AppState, AuthConfig, Metrics};
+use valycheck_web::{AppState, AuthConfig, GoogleLogin, Metrics};
 
 pub use self::alerting::Resolver;
 use self::{
@@ -204,7 +204,7 @@ impl Parts {
             .with_maintenance(maintenance.subscribe())
             .with_clock(clock);
         let control = Control::new(handle.clone(), alerts.resolver());
-        let state = web_state(settings, file, store.clone(), control, metrics.clone());
+        let state = web_state(settings, file, store.clone(), control, metrics.clone())?;
         let state = alerts.wire_web(state).with_maintenance(Arc::new(maintenance.clone()));
         Ok(Self { metrics, maintenance, alerts, scheduler, handle, state })
     }
@@ -217,7 +217,7 @@ fn web_state(
     store: Store,
     control: Control,
     metrics: Metrics,
-) -> AppState {
+) -> Result<AppState, String> {
     let handle = control.scheduler();
     let auth = AuthConfig { secure_cookie: settings.secure_cookie };
     let mut state = AppState::new(store, auth)
@@ -233,7 +233,15 @@ fn web_state(
     if let Some(token) = &settings.metrics_token {
         state = state.with_metrics_token(token.expose());
     }
-    state
+    if let (Some(id), Some(secret), Some(base_url)) =
+        (&settings.google_client_id, &settings.google_client_secret, &settings.base_url)
+    {
+        let google =
+            GoogleLogin::new(id, secret.expose(), &settings.google_allowed_emails, base_url)
+                .map_err(|e| e.to_string())?;
+        state = state.with_google_login(google);
+    }
+    Ok(state)
 }
 
 /// Applies the config file to every running part on SIGHUP.
