@@ -58,16 +58,16 @@ repository = "https://github.com/valycorp/valycheck"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100.0"
-version = "0.5.0"
+version = "0.6.0"
 
 [workspace.dependencies]
 # `default-features = false` so a default feature added to a member later is
 # something each consumer opts into, not something every consumer inherits.
-valycheck-core = { path = "crates/core", version = "0.5.0", default-features = false }
-valycheck-checks = { path = "crates/checks", version = "0.5.0", default-features = false }
-valycheck-store = { path = "crates/store", version = "0.5.0", default-features = false }
-valycheck-notify = { path = "crates/notify", version = "0.5.0", default-features = false }
-valycheck-web = { path = "crates/web", version = "0.5.0", default-features = false }
+valycheck-core = { path = "crates/core", version = "0.6.0", default-features = false }
+valycheck-checks = { path = "crates/checks", version = "0.6.0", default-features = false }
+valycheck-store = { path = "crates/store", version = "0.6.0", default-features = false }
+valycheck-notify = { path = "crates/notify", version = "0.6.0", default-features = false }
+valycheck-web = { path = "crates/web", version = "0.6.0", default-features = false }
 
 # Features here only when every consumer needs them; a member adds its own.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }

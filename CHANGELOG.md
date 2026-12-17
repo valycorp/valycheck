@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.6.0](https://github.com/valycorp/valycheck/compare/a097eee7055e19ad67bbdcc214587386fe2499a4..v0.6.0) - 2026-12-17
+#### Features
+- (**web**) sign in with Google - ([a097eee](https://github.com/valycorp/valycheck/commit/a097eee7055e19ad67bbdcc214587386fe2499a4)) - [@rsvalerio](https://github.com/rsvalerio)
+#### Bug Fixes
+- (**web**) harden Google sign-in after review - ([0d4e90c](https://github.com/valycorp/valycheck/commit/0d4e90c6a7cd5e7a739e07ac27dcca2e3ccbc8ea)) - [@rsvalerio](https://github.com/rsvalerio)
+
+- - -
+
 ## [v0.5.0](https://github.com/valycorp/valycheck/compare/2d0056bb66596898d4cd3d21c5596f723e1e295d..v0.5.0) - 2026-12-15
 #### Features
 - (**web**) give the signed-out pages their own frame - ([85b70d7](https://github.com/valycorp/valycheck/commit/85b70d7215c3c502d9c5bcce3002115e39c903e1)) - [@rsvalerio](https://github.com/rsvalerio)
