@@ -110,6 +110,25 @@ fn scheduled_backups_need_sqlite() {
 }
 
 #[test]
+fn unusable_google_emails_fail_check_config() {
+    let google = |emails| {
+        [
+            ("VALYCHECK_GOOGLE_CLIENT_ID", "id.apps.googleusercontent.com"),
+            ("VALYCHECK_GOOGLE_CLIENT_SECRET", "s3cret"),
+            ("VALYCHECK_GOOGLE_ALLOWED_EMAILS", emails),
+            ("VALYCHECK_BASE_URL", "https://status.example.com"),
+        ]
+    };
+    let (ok, _, err) = run(&google("a@example.com,b@example.com"), &[]);
+    assert!(ok, "{err}");
+    for emails in ["admin", "a@example.com,"] {
+        let (ok, out, err) = run(&google(emails), &[]);
+        assert!(!ok, "{out}");
+        assert!(err.contains("VALYCHECK_GOOGLE_ALLOWED_EMAILS"), "{err}");
+    }
+}
+
+#[test]
 fn invalid_env_value_fails_startup() {
     let (ok, _, err) = run(&[("VALYCHECK_LISTEN", "nowhere")], &[]);
     assert!(!ok);

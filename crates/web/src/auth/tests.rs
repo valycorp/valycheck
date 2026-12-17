@@ -17,6 +17,7 @@ use tower_sessions::session::Id;
 use tower_sessions::session_store::SessionStore;
 use valycheck_store::{Admin, Store};
 
+mod google;
 mod totp;
 
 use super::limiter::MAX_FAILURES;

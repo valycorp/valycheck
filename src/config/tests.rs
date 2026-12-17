@@ -123,6 +123,26 @@ fn the_metrics_token_is_kept_out_of_debug_and_summary() {
 }
 
 #[test]
+fn google_login_needs_its_secret_emails_and_the_base_url() {
+    let full = [
+        "--google-client-id=id.apps.googleusercontent.com",
+        "--google-client-secret=s3cret",
+        "--google-allowed-email=a@example.com,b@example.com",
+        "--base-url=https://status.example.com",
+    ];
+    let s = settings(&full);
+    assert_eq!(s.google_allowed_emails, ["a@example.com", "b@example.com"]);
+    let summary = s.summary(&FileConfig::default());
+    assert!(summary.contains("google_client_id = id.apps.googleusercontent.com\n"), "{summary}");
+    assert!(!summary.contains("s3cret") && !format!("{s:?}").contains("s3cret"), "{summary}");
+    for left_out in 0..full.len() {
+        let args = full.iter().enumerate().filter(|(i, _)| *i != left_out).map(|(_, arg)| *arg);
+        let parsed = Settings::try_parse_from(std::iter::once("valycheck").chain(args));
+        assert!(parsed.is_err(), "parsed without {}", full[left_out]);
+    }
+}
+
+#[test]
 fn a_rejected_metrics_token_is_not_repeated_in_the_error() {
     for (value, why) in [("s3cret tail", "must not contain whitespace"), ("", "must not be empty")]
     {

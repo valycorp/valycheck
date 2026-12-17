@@ -19,7 +19,7 @@ use tracing_subscriber::{EnvFilter, filter::ParseError};
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
-use valycheck_web::{BaseUrl, StatusPage, StatusPageSet};
+use valycheck_web::{BaseUrl, GoogleLogin, InvalidGoogleLogin, StatusPage, StatusPageSet};
 use zeroize::Zeroizing;
 
 pub const DB_FILE: &str = "valycheck.db";
@@ -81,6 +81,31 @@ pub struct Settings {
         value_parser = SecretParser,
     )]
     pub metrics_token: Option<Secret>,
+    /// The client ID of a Google OAuth web client: turns on "Sign in with Google",
+    /// with the redirect URI `<base_url>/login/google/callback`.
+    #[arg(
+        long,
+        env = "VALYCHECK_GOOGLE_CLIENT_ID",
+        requires_all = ["google_client_secret", "google_allowed_emails", "base_url"],
+    )]
+    pub google_client_id: Option<String>,
+    /// The Google OAuth client's secret.
+    #[arg(
+        long,
+        env = "VALYCHECK_GOOGLE_CLIENT_SECRET",
+        hide_env_values = true,
+        value_parser = SecretParser,
+        requires = "google_client_id",
+    )]
+    pub google_client_secret: Option<Secret>,
+    /// The Google accounts (emails, comma-separated) that sign in as the admin.
+    #[arg(
+        long = "google-allowed-email",
+        env = "VALYCHECK_GOOGLE_ALLOWED_EMAILS",
+        value_delimiter = ',',
+        requires = "google_client_id"
+    )]
+    pub google_allowed_emails: Vec<String>,
     /// Scheduled backups.
     #[command(flatten)]
     pub backup: BackupSettings,
@@ -227,6 +252,20 @@ impl Settings {
         self.config.as_deref().map_or_else(|| Ok(FileConfig::default()), FileConfig::load)
     }
 
+    /// "Sign in with Google", when it is configured.
+    ///
+    /// # Errors
+    ///
+    /// When a Google setting cannot work.
+    pub fn google_login(&self) -> Result<Option<GoogleLogin>, InvalidGoogleLogin> {
+        let (Some(id), Some(secret), Some(base_url)) =
+            (&self.google_client_id, &self.google_client_secret, &self.base_url)
+        else {
+            return Ok(None);
+        };
+        GoogleLogin::new(id, secret.expose(), &self.google_allowed_emails, base_url).map(Some)
+    }
+
     pub fn summary(&self, file: &FileConfig) -> String {
         let none = || "(none)".to_owned();
         let names: Vec<&str> = file.monitors.iter().map(Monitor::name).collect();
@@ -249,6 +288,8 @@ impl Settings {
                 "metrics_token",
                 self.metrics_token.as_ref().map_or_else(none, |_| "(set)".to_owned()),
             ),
+            ("google_client_id", self.google_client_id.clone().unwrap_or_else(none)),
+            ("google_allowed_emails", self.google_allowed_emails.join(", ")),
             (
                 "backup_interval",
                 self.backup.backup_interval.as_ref().map_or_else(none, ToString::to_string),

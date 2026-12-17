@@ -97,6 +97,9 @@ Every flag can also be set through a `VALYCHECK_*` environment variable:
 | `VALYCHECK_RETENTION` | How long raw beats are kept (default `30d`) |
 | `VALYCHECK_SECURE_COOKIE` | Mark the session cookie `Secure` (default `true`; `false` for plain HTTP) |
 | `VALYCHECK_METRICS_TOKEN` | Bearer token `/metrics` and `/metrics/monitors` require (default: open; see [API tokens](#api-tokens)) |
+| `VALYCHECK_GOOGLE_CLIENT_ID` | Turns on "Sign in with Google" with this OAuth web client (default: off; needs `VALYCHECK_BASE_URL`, and the client's redirect URI `<base url>/login/google/callback`) |
+| `VALYCHECK_GOOGLE_CLIENT_SECRET` | That client's secret |
+| `VALYCHECK_GOOGLE_ALLOWED_EMAILS` | The Google accounts (comma-separated emails) that sign in as the admin |
 | `VALYCHECK_BACKUP_INTERVAL` | Back up into `<data dir>/backups` this often, such as `1d` (default: off) |
 | `VALYCHECK_BACKUP_KEEP` | How many scheduled backups to keep (default `7`) |
 
@@ -107,6 +110,12 @@ first start, or with `valycheck admin set-password --username <name>`, which rea
 password from standard input and also resets a lost one (ending every session).
 The admin can turn on a TOTP second factor on the Account page; an admin locked out
 of the authenticator app turns it off again with `valycheck admin disable-totp`.
+
+"Sign in with Google" signs in as that same admin, and TOTP is still asked for when it
+is on. Allow only Gmail or Google Workspace addresses: for any other address Google
+checked who owns the mailbox only when the Google account was made, so a former owner can
+still sign in. Taking an email off `VALYCHECK_GOOGLE_ALLOWED_EMAILS` stops new sign-ins
+but ends no open session; `valycheck admin set-password` ends them all.
 
 ## API tokens
 
