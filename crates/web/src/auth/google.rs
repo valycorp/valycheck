@@ -5,8 +5,9 @@
 //! 3.1.3.7, item 6). Nothing else may be handed the token to trust.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
 use axum::extract::{Query, State};
@@ -24,7 +25,7 @@ use tower_sessions::cookie::{Cookie, SameSite};
 use zeroize::Zeroizing;
 
 use super::second_factor::{self, unix_seconds};
-use super::{Failure, internal, sign_in};
+use super::{ClientIp, Failure, Limiter, internal, sign_in, too_many_failures};
 use crate::views::{self, Flash, FlashKind};
 use crate::{AppState, BaseUrl};
 
@@ -46,9 +47,12 @@ pub struct GoogleLogin {
     client_secret: Arc<Zeroizing<String>>,
     /// Lowercase.
     allowed_emails: Arc<[String]>,
+    start_url: Arc<str>,
     redirect_uri: Arc<str>,
     token_url: Arc<str>,
     http: reqwest::Client,
+    /// Apart from the password's, so failures at Google never lock the password out.
+    limiter: Arc<Limiter>,
 }
 
 impl fmt::Debug for GoogleLogin {
@@ -101,9 +105,11 @@ impl GoogleLogin {
             client_id: client_id.into(),
             client_secret: Arc::new(Zeroizing::new(client_secret.to_owned())),
             allowed_emails: allowed_emails.into(),
+            start_url: format!("{base_url}{START_PATH}").into(),
             redirect_uri: format!("{base_url}{CALLBACK_PATH}").into(),
             token_url: TOKEN_URL.into(),
             http,
+            limiter: Arc::default(),
         })
     }
 
@@ -111,6 +117,12 @@ impl GoogleLogin {
     pub(super) fn with_token_url(mut self, url: &str) -> Self {
         self.token_url = url.into();
         self
+    }
+
+    /// Where a sign-in starts. Absolute: the flow cookie must be set on the host Google
+    /// sends the browser back to, whatever host the login page was opened on.
+    pub(super) fn start_url(&self) -> &str {
+        &self.start_url
     }
 
     fn authorize_url(&self, flow: &Flow) -> String {
@@ -155,6 +167,43 @@ impl GoogleLogin {
         let body = response.bytes().await.map_err(|e| e.without_url().to_string())?;
         let token: TokenResponse = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
         Ok(token.id_token)
+    }
+
+    /// Whether Google confirms that the callback's browser holds an allowed account.
+    async fn verify(
+        &self,
+        client: Option<IpAddr>,
+        headers: &HeaderMap,
+        query: Callback,
+        now: SystemTime,
+    ) -> Result<(), Refused> {
+        let flow = Flow::from_headers(headers).ok_or(Refused::Stale)?;
+        if query.error.is_some() {
+            return Err(Refused::Cancelled);
+        }
+        let (Some(code), Some(returned)) = (query.code, query.state) else {
+            return Err(Refused::Stale);
+        };
+        if !bool::from(flow.state.as_bytes().ct_eq(returned.as_bytes())) {
+            return Err(Refused::Stale);
+        }
+        // Anyone can forge a matching cookie and `state`, so requests to Google are bounded
+        // here: an attempt counts as a failure until it is succeeded.
+        let attempt = self.limiter.attempt(client, Instant::now()).map_err(Refused::Limited)?;
+        let id_token = self.exchange(&code, &flow.verifier).await.map_err(|cause| {
+            tracing::warn!(%cause, "Google token exchange failed");
+            Refused::Unconfirmed
+        })?;
+        let Some(claims) = Claims::from_id_token(&id_token) else {
+            tracing::warn!("Google answered with an unreadable ID token");
+            return Err(Refused::Unconfirmed);
+        };
+        self.admit(&claims, &flow.nonce, now).map_err(|why| {
+            tracing::warn!(why, "Google sign-in refused");
+            Refused::NotAllowed
+        })?;
+        attempt.succeed();
+        Ok(())
     }
 
     /// The verified, allowed email `claims` name, or why they are refused.
@@ -349,6 +398,8 @@ enum Refused {
     Stale,
     Unconfirmed,
     NotAllowed,
+    /// Too many failed attempts; the time to wait.
+    Limited(Duration),
 }
 
 impl Refused {
@@ -357,6 +408,7 @@ impl Refused {
             Self::Cancelled | Self::Stale => StatusCode::BAD_REQUEST,
             Self::Unconfirmed => StatusCode::BAD_GATEWAY,
             Self::NotAllowed => StatusCode::FORBIDDEN,
+            Self::Limited(_) => StatusCode::TOO_MANY_REQUESTS,
         }
     }
 
@@ -366,29 +418,23 @@ impl Refused {
             Self::Stale => "Google sign-in expired or was started elsewhere. Try again.",
             Self::Unconfirmed => "Google did not confirm the sign-in. Try again.",
             Self::NotAllowed => "That Google account may not sign in here.",
+            Self::Limited(_) => "Too many failed Google sign-ins. Try again later.",
         }
     }
-}
 
-enum Stop {
-    Refused(Refused),
-    Failed(Failure),
-}
-
-impl From<Refused> for Stop {
-    fn from(refused: Refused) -> Self {
-        Self::Refused(refused)
-    }
-}
-
-impl From<Failure> for Stop {
-    fn from(failure: Failure) -> Self {
-        Self::Failed(failure)
+    fn page(self, google: &GoogleLogin) -> Response {
+        let flash = Flash::new(FlashKind::Error, self.message());
+        let page = views::auth::login(Some(&flash), "", Some(google.start_url()));
+        match self {
+            Self::Limited(wait) => too_many_failures(wait, page),
+            _ => (self.status(), page).into_response(),
+        }
     }
 }
 
 async fn callback(
     State(state): State<AppState>,
+    ClientIp(client): ClientIp,
     session: Session,
     headers: HeaderMap,
     Query(query): Query<Callback>,
@@ -396,13 +442,11 @@ async fn callback(
     let Some(google) = state.google.clone() else {
         return Err(Failure::NotFound);
     };
-    let mut response = match finish(&state, &google, &session, &headers, query).await {
-        Ok(next) => views::auth::continue_to(next).into_response(),
-        Err(Stop::Refused(refused)) => {
-            let flash = Flash::new(FlashKind::Error, refused.message());
-            (refused.status(), views::auth::login(Some(&flash), "", true)).into_response()
-        }
-        Err(Stop::Failed(failure)) => failure.into_response(),
+    let mut response = match google.verify(client, &headers, query, state.clock.now()).await {
+        Ok(()) => finish(&state, &session).await.map_or_else(IntoResponse::into_response, |next| {
+            views::auth::continue_to(next).into_response()
+        }),
+        Err(refused) => refused.page(&google),
     };
     let clear = flow_cookie(String::new(), state.auth.secure_cookie, CookieDuration::ZERO);
     let response_headers = response.headers_mut();
@@ -411,36 +455,8 @@ async fn callback(
     Ok(response)
 }
 
-/// Checks the callback and signs the admin in; the path to continue to.
-async fn finish(
-    state: &AppState,
-    google: &GoogleLogin,
-    session: &Session,
-    headers: &HeaderMap,
-    query: Callback,
-) -> Result<&'static str, Stop> {
-    let flow = Flow::from_headers(headers).ok_or(Refused::Stale)?;
-    if query.error.is_some() {
-        return Err(Refused::Cancelled.into());
-    }
-    let (Some(code), Some(returned)) = (query.code, query.state) else {
-        return Err(Refused::Stale.into());
-    };
-    if !bool::from(flow.state.as_bytes().ct_eq(returned.as_bytes())) {
-        return Err(Refused::Stale.into());
-    }
-    let id_token = google.exchange(&code, &flow.verifier).await.map_err(|cause| {
-        tracing::warn!(%cause, "Google token exchange failed");
-        Refused::Unconfirmed
-    })?;
-    let Some(claims) = Claims::from_id_token(&id_token) else {
-        tracing::warn!("Google answered with an unreadable ID token");
-        return Err(Refused::Unconfirmed.into());
-    };
-    google.admit(&claims, &flow.nonce, state.clock.now()).map_err(|why| {
-        tracing::warn!(why, "Google sign-in refused");
-        Refused::NotAllowed
-    })?;
+/// Signs the admin in once Google confirmed an allowed account; the path to continue to.
+async fn finish(state: &AppState, session: &Session) -> Result<&'static str, Failure> {
     if state.store.admin().await.map_err(internal)?.is_none() {
         return Ok("/setup");
     }

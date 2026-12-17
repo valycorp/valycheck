@@ -37,6 +37,10 @@ fn main() -> ExitCode {
     if let Err(err) = backup::check(&settings) {
         return fail(&err);
     }
+    // Built again for the web server; built here to check the Google settings.
+    if let Err(err) = settings.google_login() {
+        return fail(&err);
+    }
     // Built again by alerting; built here to check the SMTP password from the environment.
     if let Some(Err(err)) = file.smtp.as_ref().map(Mailer::new) {
         return fail(&err);

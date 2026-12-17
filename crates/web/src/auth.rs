@@ -414,6 +414,11 @@ async fn sign_in(store: &Store, session: &Session) -> Result<(), Failure> {
     session.insert(ADMIN_KEY, true).await.map_err(internal)
 }
 
+/// Where the login page's Google button leads, when Google login is on.
+fn google_url(state: &AppState) -> Option<&str> {
+    state.google.as_ref().map(GoogleLogin::start_url)
+}
+
 async fn login_page(State(state): State<AppState>, session: Session) -> Result<Response, Failure> {
     if state.store.admin().await.map_err(internal)?.is_none() {
         return Ok(Redirect::to("/setup").into_response());
@@ -421,7 +426,7 @@ async fn login_page(State(state): State<AppState>, session: Session) -> Result<R
     if is_admin(&session).await? {
         return Ok(Redirect::to("/").into_response());
     }
-    Ok(views::auth::login(None, "", state.google.is_some()).into_response())
+    Ok(views::auth::login(None, "", google_url(&state)).into_response())
 }
 
 async fn login(
@@ -439,7 +444,7 @@ async fn login(
         Ok(attempt) => attempt,
         Err(wait) => {
             let flash = Flash::new(FlashKind::Error, "Too many failed logins. Try again later.");
-            let page = views::auth::login(Some(&flash), username, state.google.is_some());
+            let page = views::auth::login(Some(&flash), username, google_url(&state));
             return Ok(too_many_failures(wait, page));
         }
     };
@@ -449,7 +454,7 @@ async fn login(
     if !(password_ok && username == admin.username) {
         attempt.fail();
         let flash = Flash::new(FlashKind::Error, "Wrong username or password.");
-        let page = views::auth::login(Some(&flash), username, state.google.is_some());
+        let page = views::auth::login(Some(&flash), username, google_url(&state));
         return Ok((StatusCode::UNAUTHORIZED, page).into_response());
     }
     // With TOTP on, earlier failures stay until the code is right.

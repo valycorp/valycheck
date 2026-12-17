@@ -643,7 +643,9 @@ own random token.
   and `state` bind the callback to the browser in a `SameSite=Lax` flow cookie, since the `Strict` session cookie
   is not sent on the way back. The callback answers a page that moves on to `/` itself, so the session cookie it
   sets is sent. The admin is still created on `/setup` with a password first, and TOTP, when on, is still asked
-  for after Google.
+  for after Google. The login page links to the start on `VALYCHECK_BASE_URL`, so the flow cookie is set on the host
+  Google returns to. Token requests are limited per client like passwords, in a window of their own, so failures at
+  Google never lock the password out.
 
 ## Handoff: next session
 

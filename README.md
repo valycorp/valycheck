@@ -111,6 +111,12 @@ password from standard input and also resets a lost one (ending every session).
 The admin can turn on a TOTP second factor on the Account page; an admin locked out
 of the authenticator app turns it off again with `valycheck admin disable-totp`.
 
+"Sign in with Google" signs in as that same admin, and TOTP is still asked for when it
+is on. Allow only Gmail or Google Workspace addresses: for any other address Google
+checked who owns the mailbox only when the Google account was made, so a former owner can
+still sign in. Taking an email off `VALYCHECK_GOOGLE_ALLOWED_EMAILS` stops new sign-ins
+but ends no open session; `valycheck admin set-password` ends them all.
+
 ## API tokens
 
 The **API tokens** page makes tokens for scripts: each has a name and scopes, is

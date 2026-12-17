@@ -17,7 +17,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use valycheck_notify::Clock;
 use valycheck_store::Store;
-use valycheck_web::{AppState, AuthConfig, GoogleLogin, Metrics};
+use valycheck_web::{AppState, AuthConfig, Metrics};
 
 pub use self::alerting::Resolver;
 use self::{
@@ -233,12 +233,7 @@ fn web_state(
     if let Some(token) = &settings.metrics_token {
         state = state.with_metrics_token(token.expose());
     }
-    if let (Some(id), Some(secret), Some(base_url)) =
-        (&settings.google_client_id, &settings.google_client_secret, &settings.base_url)
-    {
-        let google =
-            GoogleLogin::new(id, secret.expose(), &settings.google_allowed_emails, base_url)
-                .map_err(|e| e.to_string())?;
+    if let Some(google) = settings.google_login().map_err(|e| e.to_string())? {
         state = state.with_google_login(google);
     }
     Ok(state)

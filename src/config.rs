@@ -19,7 +19,7 @@ use tracing_subscriber::{EnvFilter, filter::ParseError};
 use valycheck_core::{Monitor, MonitorId, Source};
 use valycheck_notify::{Alerting, NamedReceiver, Receiver, RouteDef, Smtp, Window, Windows};
 use valycheck_store::{Database, PostgresUrl};
-use valycheck_web::{BaseUrl, StatusPage, StatusPageSet};
+use valycheck_web::{BaseUrl, GoogleLogin, InvalidGoogleLogin, StatusPage, StatusPageSet};
 use zeroize::Zeroizing;
 
 pub const DB_FILE: &str = "valycheck.db";
@@ -250,6 +250,20 @@ impl Settings {
     /// Loads [`Settings::config`], or an empty config when none is named.
     pub fn load_file(&self) -> Result<FileConfig, ConfigError> {
         self.config.as_deref().map_or_else(|| Ok(FileConfig::default()), FileConfig::load)
+    }
+
+    /// "Sign in with Google", when it is configured.
+    ///
+    /// # Errors
+    ///
+    /// When a Google setting cannot work.
+    pub fn google_login(&self) -> Result<Option<GoogleLogin>, InvalidGoogleLogin> {
+        let (Some(id), Some(secret), Some(base_url)) =
+            (&self.google_client_id, &self.google_client_secret, &self.base_url)
+        else {
+            return Ok(None);
+        };
+        GoogleLogin::new(id, secret.expose(), &self.google_allowed_emails, base_url).map(Some)
     }
 
     pub fn summary(&self, file: &FileConfig) -> String {

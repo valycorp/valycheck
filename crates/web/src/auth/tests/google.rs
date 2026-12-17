@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 
-use super::{App, body, location};
+use super::{App, PASSWORD, body, location};
 use crate::BaseUrl;
 use crate::auth::AuthConfig;
 use crate::auth::google::{CALLBACK_PATH, Claims, GoogleLogin, START_PATH};
+use crate::auth::limiter::MAX_FAILURES;
 use crate::auth::second_factor::unix_seconds;
 
 const CLIENT_ID: &str = "client.apps.googleusercontent.com";
@@ -187,7 +188,6 @@ async fn an_allowed_verified_account_signs_the_admin_in() {
 
 #[tokio::test]
 async fn claims_that_do_not_check_out_sign_nobody_in() {
-    let (app, fake) = google_app().await;
     let cases: [(&str, Change); 7] = [
         ("an email not on the list", |c| c["email"] = json!("someone@example.com")),
         ("an unverified email", |c| c["email_verified"] = json!(false)),
@@ -200,6 +200,7 @@ async fn claims_that_do_not_check_out_sign_nobody_in() {
         ("another attempt's nonce", |c| c["nonce"] = json!("not-the-nonce")),
     ];
     for (case, change) in cases {
+        let (app, fake) = google_app().await;
         let response = sign_in(&app, &fake, change).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{case}");
         assert_eq!(session(response.headers()), None, "{case}");
@@ -238,6 +239,27 @@ async fn a_callback_from_another_attempt_never_reaches_google() {
 }
 
 #[tokio::test]
+async fn repeated_failures_stop_reaching_google_but_leave_the_password_usable() {
+    let (app, fake) = google_app().await;
+    let unlisted: Change = |claims| claims["email"] = json!("someone@example.com");
+    for _ in 1..MAX_FAILURES {
+        assert_eq!(sign_in(&app, &fake, unlisted).await.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(sign_in(&app, &fake, |_| {}).await.status(), StatusCode::OK);
+    for _ in 0..MAX_FAILURES {
+        assert_eq!(sign_in(&app, &fake, unlisted).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    *fake.received.lock().unwrap() = None;
+    let response = sign_in(&app, &fake, |_| {}).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(session(response.headers()), None);
+    assert!(fake.received.lock().unwrap().is_none());
+    assert_eq!(app.login(PASSWORD).await.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn with_totp_on_google_sign_in_still_asks_for_the_code() {
     let (app, fake) = google_app().await;
     assert!(app.store.enable_totp(b"12345678901234567890", 0, &[]).await.unwrap());
@@ -267,7 +289,8 @@ async fn without_google_its_routes_are_not_found_and_the_login_page_omits_it() {
     assert_eq!(app.get(CALLBACK_PATH, None).await.status(), StatusCode::NOT_FOUND);
     assert!(!body(app.get("/login", None).await).await.contains(START_PATH));
     let (app, _) = google_app().await;
-    assert!(body(app.get("/login", None).await).await.contains(START_PATH));
+    let page = body(app.get("/login", None).await).await;
+    assert!(page.contains(r#"href="https://valycheck.test/login/google""#), "{page}");
 }
 
 #[test]
