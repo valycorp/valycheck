@@ -278,10 +278,10 @@ Use `ops`, not raw cargo. See [AGENTS.md](AGENTS.md) for the crate layout and wo
 ### Releasing
 
 Releases follow the conventional commits on `main`; nobody tags by hand. After CI
-passes on `main`, the Bump workflow (forge's `bump.yml`, configured by `cog.toml`)
-bumps the version when there is a `feat` or `fix` since the last tag, pushes the
-commit, the `v<version>` tag and `CHANGELOG.md` as the my-cloud-ci GitHub App, and
-dispatches the Release workflow. That one (cargo-dist, `dist-workspace.toml`)
+passes on `main`, the Bump workflow (forge's `bump.yml`, which runs `ops bump` with
+`[bump]` in `.ops.toml`) bumps the version when there is a `feat`, a `fix` or a
+breaking change since the last tag, pushes the commit, the `v<version>` tag and
+`CHANGELOG.md` as the my-cloud-ci GitHub App, and dispatches the Release workflow. That one (cargo-dist, `dist-workspace.toml`)
 builds the Linux binaries, creates the GitHub release, then publishes the .debs to
 the `rsvalerio/apt` pool (`publish-deb-dist.yml`, around forge's publish-deb-dist;
 its fields in `packaging/deb/package.yml`, shared with the CI `deb` job; the unit

@@ -88,3 +88,9 @@ allow = ["rsvalerio/forge/"]
 
 [output]
 theme = "studio"
+
+# `ops bump` releases this repo, run by forge's bump workflow. While the major is 0,
+# `feat` and a breaking change bump the minor and `fix` the patch; other types release
+# nothing alone.
+[bump]
+authors = { "Rodrigo Valeri" = "rsvalerio" }
