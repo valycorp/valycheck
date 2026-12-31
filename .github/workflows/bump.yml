@@ -1,7 +1,8 @@
 name: Bump
 
-# After CI passes on main, forge's bump.yml asks cocogitto (cog.toml) whether
-# the commits since the last tag call for a release, then tags and dispatches release.yml.
+# After CI passes on main, forge's bump.yml has `ops bump` ([bump] in .ops.toml)
+# decide whether the commits since the last tag call for a release, then tags and
+# dispatches release.yml.
 # It pushes straight to main as the GitHub App: a ruleset on main needs an App
 # bypass actor, or every bump fails at the push.
 on:
