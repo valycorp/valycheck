@@ -2,13 +2,15 @@ name: CI
 
 # `ops verify` and `ops qa` run through forge's rust-ci; add checks to .ops.toml,
 # not here. The `deb` job covers what neither gate does.
+# A change to Markdown or the backlog alone starts no run, and so no Bump. No check is
+# required, so a pull request without one can still merge.
 on:
   push:
     branches: [main]
-    paths-ignore: [".backlog/**"]
+    paths-ignore: [".backlog/**", "**.md"]
   pull_request:
     branches: [main]
-    paths-ignore: [".backlog/**"]
+    paths-ignore: [".backlog/**", "**.md"]
 
 permissions:
   contents: read
