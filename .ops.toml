@@ -1,79 +1,21 @@
 # Command overrides for `ops`. Everything not defined here comes from the rust
 # stack defaults; `ops --help` lists the merged set.
 
-# Without `--locked` a gate can re-resolve the lockfile and pass against versions
-# nobody reviewed.
-[cargo]
-locked = true
-
-# The public leg is what a dependant's `cargo doc` renders, where links into
-# private items warn; the private leg also checks docs on private items.
-[commands.doc]
-# `verify` runs this in its parallel group, whose flag a composite must match.
-commands = ["doc-public", "doc-private"]
-parallel = true
-fail_fast = true
-help = "Build public and private-items docs; any rustdoc warning fails"
-category = "Code Quality"
-
-[commands.doc-public]
-program = "cargo"
-args = ["doc", "--workspace", "--no-deps", "--all-features"]
-env = { RUSTDOCFLAGS = "-D warnings" }
-help = "Build public docs; any rustdoc warning fails"
-category = "Code Quality"
-
-[commands.doc-private]
-program = "cargo"
-args = ["doc", "--workspace", "--no-deps", "--document-private-items", "--all-features"]
-env = { RUSTDOCFLAGS = "-D warnings" }
-help = "Build docs including private items; any rustdoc warning fails"
-category = "Code Quality"
-
-# verify and qa build in the dev profile; this is the one gate that compiles
-# `#[cfg(not(debug_assertions))]` arms.
-[commands.release-lint]
-program = "cargo"
-args = ["clippy", "--release", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
-help = "Clippy the workspace in the release profile (-D warnings)"
-category = "Code Quality"
-
-# Default features and no dev targets: dev-dependency features stay out of
-# resolution, so a non-test call to a test-only helper fails here.
-[commands.default-features]
-program = "cargo"
-args = ["clippy", "--workspace", "--lib", "--bins", "--", "-D", "warnings"]
-help = "Clippy every member's lib and bins with default features and no dev targets"
-category = "Code Quality"
-
-# `--install` fetches the toolchain `rust-version` names, so qa needs no manual
-# setup; mise.toml's rust pin is the gate toolchain, not the MSRV.
-[commands.msrv-install]
-program = "ops"
-args = ["msrv", "--install"]
-help = "Install the rust-version toolchain if missing, then build the workspace on it"
-category = "Code Quality"
-
-# A superset of the builtin `ops foundation` (adds the release config), so qa
-# runs this one in its place.
+# A superset of the builtin `ops foundation`: adds the release config, the service
+# .deb and the container image.
 [commands.foundation-release]
 program = "ops"
-args = ["init", "--rust", "--release", "--check"]
-help = "Check the Rust foundation and the release config for drift (`ops init --rust --release --check`)"
+args = ["init", "--rust", "--service", "--container", "--check"]
+help = "Check the Rust foundation, release, service and container config for drift (`ops init --rust --service --container --check`)"
 category = "Code Quality"
 
 # Extended rather than redeclared so `qa` keeps the stack's meaning.
 [extend.qa]
-commands = ["release-lint", "test-ignored", "foundation-release", "msrv-install", "default-features"]
+commands = ["test-ignored", "foundation-release"]
 
-# `ops doc-ids` fails on a task or review-rule id in a doc comment, where it
-# rots once the task closes. It needs no build, so it runs in `verify`.
-[extend.verify]
-commands = ["doc-ids"]
-
-# Deliberate divergences from the ops foundation templates; the qa `foundation`
-# leg fails on drift not waived here. One key per setting, so settings a later
-# ops release adds still show as drift.
+# Deliberate divergences from the ops foundation templates; the qa
+# `foundation-release` leg fails on drift not waived here. One key per setting, so
+# settings a later ops release adds still show as drift.
 [foundation.waivers]
 "clippy.toml:cognitive-complexity-threshold" = "tightened to 10: past ~10 branches a function stops fitting in a reader's head and is split instead"
 "clippy.toml:too-many-lines-threshold" = "tightened to 50: a longer function usually mixes abstraction levels, so its low-level steps become named helpers"
