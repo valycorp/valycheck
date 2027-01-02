@@ -3,15 +3,27 @@
 # Base images are pinned by digest; bump the tag and digest together. The Rust
 # tag matches the toolchain mise.toml pins.
 
-FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS builder
+# `source` compiles the binary in the builder stage; `dist` copies a prebuilt one
+# from dist-bin/ in the build context, which the release fills. BuildKit skips the
+# stage not selected.
+ARG BINARY=source
+
+FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS builder
 WORKDIR /src
 COPY . .
 # target/ is a cache mount and not in the image, so the binary is copied out
 # in the same step.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --bin valycheck \
-    && cp target/release/valycheck /usr/local/bin/valycheck
+    cargo build --profile dist --locked --bin valycheck \
+    && cp target/dist/valycheck /usr/local/bin/valycheck
+
+FROM builder AS binary-source
+
+FROM scratch AS binary-dist
+COPY dist-bin/valycheck /usr/local/bin/valycheck
+
+FROM binary-${BINARY} AS binary
 
 # Debian slim rather than distroless: the HEALTHCHECK needs a shell (bash's
 # /dev/tcp stands in for curl), and the HTTP checks and receivers verify TLS
@@ -25,7 +37,7 @@ RUN apt-get update \
     && useradd --system --uid 10001 --user-group --home-dir /data --no-create-home valycheck \
     && mkdir /data \
     && chown valycheck:valycheck /data
-COPY --from=builder /usr/local/bin/valycheck /usr/local/bin/valycheck
+COPY --from=binary /usr/local/bin/valycheck /usr/local/bin/valycheck
 ENV VALYCHECK_DATA_DIR=/data \
     VALYCHECK_LISTEN=0.0.0.0:3001
 VOLUME ["/data"]
