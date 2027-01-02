@@ -30,6 +30,8 @@ publish-jobs = ["./publish-deb-dist", "./publish-ghcr"]
 # Releases are dispatched by forge's bump once the tag exists: the bump commit's
 # [skip ci] also suppresses the tag push, so a tag trigger would never fire.
 dispatch-releases = true
+# No `dist plan` run per pull request: `ops qa` runs it in foundation-release.
+pr-run-mode = "skip"
 # Relative to .github/workflows; the file sits outside it so GitHub does not
 # read it as a workflow.
 github-build-setup = "../dist-build-setup.yml"
